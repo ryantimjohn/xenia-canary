@@ -92,6 +92,12 @@ class NuiSystem {
   // elapsed or Shutdown() released the waiters first.
   bool WaitForFrame(uint64_t after_sequence, std::chrono::milliseconds timeout);
 
+  // Registers the callback invoked on every status change, replacing whatever
+  // was registered before. Once this returns, no invocation of the callback it
+  // replaced is running or can start, so the caller is free to destroy
+  // whatever that callback captured. Shutdown() gives the same guarantee.
+  // Precondition: a callback must never call this itself; it would wait for
+  // its own invocation to finish.
   void SetDeviceStatusCallback(DeviceStatusCallback callback);
 
  protected:
@@ -122,6 +128,11 @@ class NuiSystem {
   // Held only while reading or replacing the callback, never while invoking it.
   mutable std::mutex device_status_callback_mutex_;
   DeviceStatusCallback device_status_callback_;
+  // Number of SetDeviceStatus() calls currently inside the callback, and the
+  // variable a thread replacing the callback waits on for them to come out.
+  // Guarded by device_status_callback_mutex_.
+  uint32_t device_status_callbacks_in_flight_ = 0;
+  std::condition_variable device_status_callback_drained_;
 };
 
 }  // namespace nui

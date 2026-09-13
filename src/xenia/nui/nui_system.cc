@@ -42,8 +42,7 @@ void NuiSystem::Shutdown() {
     shutting_down_ = true;
   }
   frame_published_.notify_all();
-  std::lock_guard<std::mutex> lock(device_status_callback_mutex_);
-  device_status_callback_ = nullptr;
+  SetDeviceStatusCallback(nullptr);
 }
 
 std::shared_ptr<const DepthFrame> NuiSystem::AcquireLatestDepthFrame() const {
@@ -63,8 +62,16 @@ bool NuiSystem::WaitForFrame(uint64_t after_sequence,
 }
 
 void NuiSystem::SetDeviceStatusCallback(DeviceStatusCallback callback) {
-  std::lock_guard<std::mutex> lock(device_status_callback_mutex_);
+  std::unique_lock<std::mutex> lock(device_status_callback_mutex_);
   device_status_callback_ = std::move(callback);
+  // Anyone who was already past the lock in SetDeviceStatus() is still running
+  // the callback we just replaced, and our caller is about to destroy what
+  // that callback captured. Wait for those invocations to come back out. The
+  // wait is unbounded on purpose: a bounded one would hand back the object
+  // while a thread is still inside it, which is the bug this guards against.
+  device_status_callback_drained_.wait(lock, [this]() {
+    return device_status_callbacks_in_flight_ == 0;
+  });
 }
 
 void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
@@ -96,15 +103,28 @@ void NuiSystem::SetDeviceStatus(DeviceStatus status) {
   if (device_status_.exchange(status, std::memory_order_acq_rel) == status) {
     return;
   }
-  // Copy the callback out so that it is invoked without any of our locks held.
+  // Copy the callback out so that it is invoked without any of our locks held;
+  // it reaches into the kernel, which has locks of its own, and holding ours
+  // across that would put an ordering edge between them. Counting the
+  // invocation in while the lock is held is what lets
+  // SetDeviceStatusCallback() know it has to wait for us.
   DeviceStatusCallback callback;
   {
     std::lock_guard<std::mutex> lock(device_status_callback_mutex_);
     callback = device_status_callback_;
+    if (!callback) {
+      return;
+    }
+    ++device_status_callbacks_in_flight_;
   }
-  if (callback) {
-    callback(status);
+
+  callback(status);
+
+  {
+    std::lock_guard<std::mutex> lock(device_status_callback_mutex_);
+    --device_status_callbacks_in_flight_;
   }
+  device_status_callback_drained_.notify_all();
 }
 
 }  // namespace nui

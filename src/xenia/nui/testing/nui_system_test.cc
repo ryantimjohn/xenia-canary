@@ -11,8 +11,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -128,6 +130,60 @@ TEST_CASE("NuiSystem::Shutdown clears the device status callback",
   // The callback was cleared by Shutdown(), so this second status change
   // must not reach it.
   CHECK(callback_invocations == 1);
+}
+
+TEST_CASE("NuiSystem::SetDeviceStatusCallback drains an in-flight callback",
+          "[nui][nui_system]") {
+  using namespace std::chrono_literals;
+  TestNuiSystem system;
+
+  std::mutex latch_mutex;
+  std::condition_variable latch_released;
+  bool release_callback = false;
+  std::atomic<bool> callback_entered{false};
+  std::atomic<int> callback_invocations{0};
+
+  system.SetDeviceStatusCallback([&](NuiSystem::DeviceStatus) {
+    ++callback_invocations;
+    callback_entered = true;
+    // Hold the invocation open until the test lets it go, so that the
+    // unregistering thread below has something to wait for.
+    std::unique_lock<std::mutex> lock(latch_mutex);
+    latch_released.wait(lock, [&release_callback]() { return release_callback; });
+  });
+
+  std::thread notifier(
+      [&system]() { system.SetDeviceStatus(NuiSystem::DeviceStatus::kReady); });
+  while (!callback_entered.load()) {
+    std::this_thread::sleep_for(1ms);
+  }
+
+  std::atomic<bool> unregister_returned{false};
+  std::thread unregisterer([&system, &unregister_returned]() {
+    system.SetDeviceStatusCallback(nullptr);
+    unregister_returned = true;
+  });
+
+  // Unregistering must not come back while the old callback is still running;
+  // if it did, the caller would be free to destroy what that callback
+  // captured while the backend thread is still using it.
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(unregister_returned.load());
+
+  {
+    std::lock_guard<std::mutex> lock(latch_mutex);
+    release_callback = true;
+  }
+  latch_released.notify_all();
+
+  unregisterer.join();
+  notifier.join();
+  CHECK(unregister_returned.load());
+
+  // And once it has returned, no later status change may reach the callback
+  // that was just unregistered.
+  system.SetDeviceStatus(NuiSystem::DeviceStatus::kError);
+  CHECK(callback_invocations.load() == 1);
 }
 
 TEST_CASE("NuiSystem is safe to destroy by default", "[nui][nui_system]") {

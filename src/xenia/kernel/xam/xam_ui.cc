@@ -14,6 +14,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/ui/file_picker.h"
@@ -1115,6 +1116,83 @@ dword_result_t XamShowEditProfileUI_entry(dword_t user_index) {
       close);
 }
 DECLARE_XAM_EXPORT1(XamShowEditProfileUI, kUserProfiles, kImplemented);
+
+// The NUI variants of the shell dialogs are the same dialogs, opened from the
+// Kinect guide rather than from a controller. Xenia has no NUI shell, so the
+// ones that already exist are forwarded to and the rest just report success.
+dword_result_t XamShowNuiControllerRequiredUI_entry() {
+  LogNuiCall("NUI: XamShowNuiControllerRequiredUI()");
+
+  if (cvars::headless) {
+    return X_ERROR_SUCCESS;
+  }
+
+  std::string title = "Controller Required";
+  std::string desc = "The game is asking for a controller to carry on with.";
+
+  const Emulator* emulator = kernel_state()->emulator();
+  xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
+  xeXamDispatchDialog<MessageBoxDialog>(
+      new MessageBoxDialog(imgui_drawer, title, desc, {"OK"}, 0),
+      [](MessageBoxDialog*) -> X_RESULT { return X_ERROR_SUCCESS; }, 0);
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamShowNuiControllerRequiredUI, kUI, kStub);
+
+dword_result_t XamShowNuiFriendsUI_entry() {
+  LogNuiCall("NUI: XamShowNuiFriendsUI()");
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamShowNuiFriendsUI, kUI, kStub);
+
+dword_result_t XamShowNuiGamerCardUIForXUID_entry() {
+  LogNuiCall("NUI: XamShowNuiGamerCardUIForXUID()");
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamShowNuiGamerCardUIForXUID, kUI, kStub);
+
+dword_result_t XamShowNuiAchievementsUI_entry(dword_t user_index,
+                                              dword_t title_id) {
+  LogNuiCall("NUI: XamShowNuiAchievementsUI({}, {:08X})", user_index.value(),
+             title_id.value());
+  return XamShowAchievementsUI_entry(user_index, title_id);
+}
+DECLARE_XAM_EXPORT1(XamShowNuiAchievementsUI, kUI, kStub);
+
+dword_result_t XamShowNuiMarketplaceUI_entry(dword_t user_index,
+                                             dword_t ui_type, qword_t offer_id,
+                                             dword_t offer_type,
+                                             dword_t content_category,
+                                             dword_t title_id) {
+  LogNuiCall(
+      "NUI: XamShowNuiMarketplaceUI({}, {}, {:016X}, {:08X}, {:08X}, {:08X})",
+      user_index.value(), ui_type.value(), offer_id.value(), offer_type.value(),
+      content_category.value(), title_id.value());
+  return XamShowMarketplaceUI_entry(user_index, ui_type, offer_id, offer_type,
+                                    content_category, title_id);
+}
+DECLARE_XAM_EXPORT1(XamShowNuiMarketplaceUI, kUI, kStub);
+
+dword_result_t XamShowNuiDeviceSelectorUI_entry(
+    dword_t user_index, dword_t content_type, dword_t content_flags,
+    qword_t total_requested, lpdword_t device_id_ptr,
+    pointer_t<XAM_OVERLAPPED> overlapped) {
+  LogNuiCall(
+      "NUI: XamShowNuiDeviceSelectorUI({}, {:08X}, {:08X}, {}, {:08X}, {:08X})",
+      user_index.value(), content_type.value(), content_flags.value(),
+      total_requested.value(), device_id_ptr.guest_address(),
+      overlapped.guest_address());
+  return XamShowDeviceSelectorUI_entry(user_index, content_type, content_flags,
+                                       total_requested, device_id_ptr,
+                                       overlapped);
+}
+DECLARE_XAM_EXPORT1(XamShowNuiDeviceSelectorUI, kUI, kStub);
+
+void XamShowNuiDirtyDiscErrorUI_entry(dword_t user_index) {
+  LogNuiCall("NUI: XamShowNuiDirtyDiscErrorUI({})", user_index.value());
+  XamShowDirtyDiscErrorUI_entry(user_index);
+}
+DECLARE_XAM_EXPORT1(XamShowNuiDirtyDiscErrorUI, kUI, kStub);
 
 }  // namespace xam
 }  // namespace kernel

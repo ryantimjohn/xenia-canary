@@ -16,6 +16,10 @@ namespace xam {
 
 XamState::XamState(Emulator* emulator, KernelState* kernel_state)
     : kernel_state_(kernel_state) {
+  // The NUI state has to exist before the apps are registered, because the xam
+  // app routes its Kinect messages straight at it.
+  nui_state_ = std::make_unique<NuiState>(kernel_state);
+
   app_manager_ = std::make_unique<AppManager>();
 
   auto content_root = emulator->content_root();

@@ -12,6 +12,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_content_device.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xenumerator.h"
 
 /* Notes:
@@ -32,6 +33,14 @@ XamApp::XamApp(KernelState* kernel_state) : App(kernel_state, 0xFE) {}
 
 X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
+  // Everything the Kinect sends goes to the NUI state, which knows about the
+  // host sensor and logs whatever it does not understand yet.
+  if ((message & 0xFFFFF000) == 0x0002B000 ||
+      (message & 0xFFFFF000) == 0x0002C000) {
+    return kernel_state_->xam_state()->nui_state()->DispatchMessage(
+        message, buffer_ptr, buffer_length);
+  }
+
   // NOTE: buffer_length may be zero or valid.
   auto buffer = memory_->TranslateVirtual(buffer_ptr);
   switch (message) {
@@ -148,20 +157,6 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       *deployment_type = static_cast<uint32_t>(kernel_state_->deployment_type_);
       XELOGD("XTitleGetDeploymentType({:08X}, {:08X}",
              data->deployment_type_ptr.get(), data->overlapped_ptr.get());
-      return X_E_SUCCESS;
-    }
-    case 0x0002B003: {
-      // Games used in:
-      // 4D5309C9
-      // It only receives buffer
-      struct {
-        xe::be<uint64_t> unk1;
-        xe::be<uint64_t> unk2;
-        xe::be<uint64_t> unk3;
-      }* args = memory_->TranslateVirtual<decltype(args)>(buffer_ptr);
-
-      XELOGD("XamUnk2B003({:016X}, {:016X}, {:016X}), unimplemented",
-             args->unk1.get(), args->unk2.get(), args->unk3.get());
       return X_E_SUCCESS;
     }
     // Causes dashboard to correctly process language/region change. It does not

@@ -15,6 +15,7 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -488,6 +489,13 @@ dword_result_t XamContentOpenFile_entry(
     dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
     lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // Kinect titles load their calibration and speech data through here, so the
+  // arguments are worth seeing while the NUI work is going on.
+  const char* root_name_str = root_name;
+  const char* path_str = path;
+  LogNuiCall("NUI: XamContentOpenFile({}, {}, {}, {:08X})", user_index.value(),
+             root_name_str ? root_name_str : "(null)",
+             path_str ? path_str : "(null)", flags.value());
   // TODO(gibbed): arguments assumed based on XamContentCreate.
   return X_ERROR_FILE_NOT_FOUND;
 }

@@ -52,6 +52,12 @@ class KinectNuiSystem : public NuiSystem {
   X_STATUS Setup(kernel::KernelState* kernel_state) override;
   void Shutdown() override;
 
+  // False once the pump has been abandoned: that thread is still inside the
+  // driver and will come back to touch this object if the call ever returns.
+  bool IsSafeToDestroy() const override {
+    return !worker_abandoned_.load(std::memory_order_acquire);
+  }
+
   bool GetTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
 
@@ -100,8 +106,9 @@ class KinectNuiSystem : public NuiSystem {
   // Signalled by Shutdown() to get the worker out of its waits at once.
   void* shutdown_event_ = nullptr;
   // Set when the worker would not stop in time and was left running. Nothing
-  // it might still be using may be freed after that.
-  bool worker_abandoned_ = false;
+  // it might still be using may be freed after that, this object included, so
+  // it is read from the thread that owns us as well as from our own.
+  std::atomic<bool> worker_abandoned_ = {false};
 
   // Touched by the worker thread only.
   void* next_frame_event_ = nullptr;

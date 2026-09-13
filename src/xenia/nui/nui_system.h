@@ -57,6 +57,10 @@ class NuiSystem {
   // this object while it is being torn down. Overrides must call the base.
   virtual void Shutdown();
 
+  // Returns false when a backend thread could still touch this object after
+  // Shutdown(); the owner must then leak the object instead of destroying it.
+  virtual bool IsSafeToDestroy() const { return true; }
+
   DeviceStatus device_status() const {
     return device_status_.load(std::memory_order_acquire);
   }

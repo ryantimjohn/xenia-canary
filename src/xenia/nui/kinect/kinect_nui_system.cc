@@ -50,7 +50,7 @@ bool KinectNuiSystem::IsAvailable() {
 KinectNuiSystem::KinectNuiSystem() = default;
 
 KinectNuiSystem::~KinectNuiSystem() {
-  if (worker_abandoned_) {
+  if (worker_abandoned_.load(std::memory_order_acquire)) {
     // A pump that is stuck in the driver still owns the events and the
     // library, so they are deliberately left behind rather than pulled out
     // from under it.
@@ -117,7 +117,7 @@ void KinectNuiSystem::Shutdown() {
     // not come back is abandoned rather than waited on forever.
     if (threading::Wait(worker_thread_.get(), false, kWorkerJoinTimeout) !=
         threading::WaitResult::kSuccess) {
-      worker_abandoned_ = true;
+      worker_abandoned_.store(true, std::memory_order_release);
       XELOGE(
           "NUI: the Kinect pump did not stop within {} ms and is stuck in the "
           "sensor's driver. Leaving Kinect10.dll loaded so that it cannot "
@@ -126,7 +126,7 @@ void KinectNuiSystem::Shutdown() {
     }
     worker_thread_.reset();
   }
-  if (!worker_abandoned_) {
+  if (!worker_abandoned_.load(std::memory_order_acquire)) {
     // The worker closes the sensor on its way out, so this only has work to do
     // when the thread never ran.
     CloseSensor();

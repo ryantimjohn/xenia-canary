@@ -186,7 +186,17 @@ Emulator::~Emulator() {
   graphics_system_.reset();
   audio_system_.reset();
   audio_media_player_.reset();
-  nui_system_.reset();
+  if (nui_system_ && !nui_system_->IsSafeToDestroy()) {
+    // A backend thread is wedged somewhere we cannot reach it, and it will
+    // touch the system again if it ever comes back. Losing the memory beats
+    // freeing it out from under a thread that is still using it.
+    XELOGE(
+        "NUI: backend worker thread is stuck in the driver; leaking the NUI "
+        "system to avoid a use-after-free");
+    static_cast<void>(nui_system_.release());
+  } else {
+    nui_system_.reset();
+  }
 
   kernel_state_.reset();
   file_system_.reset();

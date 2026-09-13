@@ -130,6 +130,18 @@ TEST_CASE("NuiSystem::Shutdown clears the device status callback",
   CHECK(callback_invocations == 1);
 }
 
+TEST_CASE("NuiSystem is safe to destroy by default", "[nui][nui_system]") {
+  TestNuiSystem system;
+
+  // A backend with no thread of its own has nothing that could still reach
+  // into it, so the owner is free to destroy it. Only a backend that has
+  // given up on stopping a worker answers false here, which tells the owner
+  // to leak the object rather than free it under that worker.
+  CHECK(system.IsSafeToDestroy());
+  system.Shutdown();
+  CHECK(system.IsSafeToDestroy());
+}
+
 }  // namespace test
 }  // namespace nui
 }  // namespace xe

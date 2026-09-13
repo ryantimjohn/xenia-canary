@@ -40,6 +40,7 @@
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xconfig.h"
+#include "xenia/nui/nui_flags.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/graphics_provider.h"
 #include "xenia/ui/imgui_dialog.h"
@@ -248,6 +249,11 @@ void EmulatorWindow::SetupGraphicsSystemPresenterPainting() {
 }
 
 void EmulatorWindow::ShutdownGraphicsSystemPresenterPainting() {
+  // The preview's textures belong to the immediate drawer that is about to go
+  // away, so they have to go first.
+  if (nui_depth_preview_dialog_) {
+    nui_depth_preview_dialog_->ReleaseTextures();
+  }
   Profiler::SetUserIO(kZOrderProfiler, window_.get(), nullptr, nullptr);
   imgui_drawer_->SetPresenterAndImmediateDrawer(nullptr, nullptr);
   immediate_drawer_.reset();
@@ -263,6 +269,11 @@ void EmulatorWindow::OnEmulatorInitialized() {
            ->GetAccountCount()) {
     new NoProfileDialog(imgui_drawer_.get(), this);
     disable_hotkeys_ = true;
+  }
+
+  if (cvars::nui_show_depth_preview) {
+    nui_depth_preview_dialog_ =
+        std::make_unique<NuiDepthPreviewDialog>(imgui_drawer_.get(), emulator_);
   }
 
   emulator_initialized_ = true;

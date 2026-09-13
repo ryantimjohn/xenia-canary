@@ -70,12 +70,15 @@
 
 // Available NUI (Kinect) systems:
 #include "xenia/nui/nop/nop_nui_system.h"
+#if XE_PLATFORM_WIN32
+#include "xenia/nui/kinect/kinect_nui_system.h"
+#endif  // XE_PLATFORM_WIN32
 
 #if XE_PLATFORM_WIN32
 #define APU_OPTIONS "[any, nop, sdl, xaudio2]"
 #define GPU_OPTIONS "[any, d3d12, vulkan, null]"
 #define HID_OPTIONS "[any, nop, sdl, keyboard, xinput]"
-#define NUI_OPTIONS "[any, nop]"
+#define NUI_OPTIONS "[any, kinect, nop]"
 #elif XE_PLATFORM_LINUX
 #define APU_OPTIONS "[any, alsa, nop, sdl]"
 #define GPU_OPTIONS "[any, vulkan, null]"
@@ -489,6 +492,9 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorApp::CreateInputDrivers(
 
 std::unique_ptr<nui::NuiSystem> EmulatorApp::CreateNuiSystem() {
   Factory<nui::NuiSystem> factory;
+#if XE_PLATFORM_WIN32
+  factory.Add<nui::kinect::KinectNuiSystem>("kinect");
+#endif  // XE_PLATFORM_WIN32
   factory.Add<nui::nop::NopNuiSystem>("nop");
   return factory.Create(cvars::nui);
 }

@@ -1,0 +1,119 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Xenia Canary. All rights reserved.                          *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_NUI_KINECT_KINECT_NUI_SYSTEM_H_
+#define XENIA_NUI_KINECT_KINECT_NUI_SYSTEM_H_
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "xenia/base/threading.h"
+#include "xenia/nui/nui_system.h"
+
+namespace xe {
+namespace nui {
+namespace kinect {
+
+namespace api {
+struct Exports;
+}  // namespace api
+
+// A NUI system backed by a real Kinect sensor through the Kinect for Windows
+// runtime. The runtime is loaded by name at startup, so a host without it - or
+// without a sensor plugged in - simply reports that no device is present.
+//
+// Everything that talks to the runtime happens on one worker thread: opening
+// the sensor takes seconds, reading a frame blocks, and moving the tilt motor
+// blocks for up to a second and is rate limited by the driver, none of which
+// the guest's threads can afford to wait for.
+class KinectNuiSystem : public NuiSystem {
+ public:
+  KinectNuiSystem();
+  ~KinectNuiSystem() override;
+
+  // True when the Kinect for Windows runtime is installed. A sensor does not
+  // have to be attached: the backend keeps probing for one while it runs.
+  static bool IsAvailable();
+
+  static std::unique_ptr<NuiSystem> Create();
+
+  std::string name() const override { return "Kinect for Windows SDK"; }
+
+  X_STATUS Setup(kernel::KernelState* kernel_state) override;
+  void Shutdown() override;
+
+  bool GetTiltDegrees(int32_t* out_degrees) override;
+  bool SetTiltDegrees(int32_t degrees) override;
+
+ private:
+  // Frames handed to PublishFrame stay readable for as long as anyone holds a
+  // reference to them, so the pump cycles through a few of them instead of
+  // allocating 600 KiB per frame.
+  static constexpr size_t kFramePoolSize = 3;
+  // How often the pump says that it is still alive, in frames.
+  static constexpr uint64_t kFrameLogInterval = 300;
+
+  bool ResolveExports();
+  void ReleaseRuntime();
+
+  void WorkerThreadMain();
+  // Waits for the given duration unless the worker is asked to stop first.
+  // Returns false when it is time to leave the worker loop.
+  bool SleepWhileRunning(std::chrono::milliseconds duration);
+
+  // Probes for a sensor and opens its depth stream. Returns false when there
+  // is nothing to open yet; the device status is updated either way.
+  bool OpenSensor();
+  // Closes the depth stream and shuts the runtime down. Safe to call when the
+  // sensor was never opened.
+  void CloseSensor();
+  // Reads one frame from the open stream and publishes it. Returns false when
+  // the sensor should be torn down and probed for again.
+  bool PumpFrame();
+
+  void ApplyPendingTilt();
+  void ReadTiltAngle();
+
+  std::shared_ptr<DepthFrame> AcquirePoolFrame();
+
+  // Kinect10.dll, as an HMODULE. Kept opaque so that this header does not drag
+  // <windows.h> into everything that creates a backend.
+  void* library_ = nullptr;
+  std::unique_ptr<api::Exports> exports_;
+
+  std::unique_ptr<threading::Thread> worker_thread_;
+  std::atomic<bool> worker_running_ = {false};
+  // Signalled by Shutdown() to get the worker out of its waits at once.
+  void* shutdown_event_ = nullptr;
+
+  // Touched by the worker thread only.
+  void* next_frame_event_ = nullptr;
+  void* stream_handle_ = nullptr;
+  bool runtime_initialized_ = false;
+  uint64_t published_frame_count_ = 0;
+  std::array<std::shared_ptr<DepthFrame>, kFramePoolSize> frame_pool_;
+
+  // The angle the worker last read back from the sensor.
+  std::atomic<int32_t> tilt_degrees_ = {0};
+  std::atomic<bool> has_tilt_degrees_ = {false};
+  // The angle a title asked for, waiting to be handed to the motor by the
+  // worker.
+  std::atomic<int32_t> requested_tilt_degrees_ = {0};
+  std::atomic<bool> has_requested_tilt_ = {false};
+};
+
+}  // namespace kinect
+}  // namespace nui
+}  // namespace xe
+
+#endif  // XENIA_NUI_KINECT_KINECT_NUI_SYSTEM_H_

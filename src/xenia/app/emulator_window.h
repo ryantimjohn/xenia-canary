@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include "xenia/app/nui_depth_preview_dialog.h"
 #include "xenia/app/profile_dialogs.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/command_processor.h"
@@ -328,6 +329,9 @@ class EmulatorWindow {
   std::unique_ptr<ProfileConfigDialog> profile_config_dialog_;
 
   std::unique_ptr<XMPConfigDialog> xmp_config_dialog_;
+
+  // Only created when the nui_show_depth_preview cvar asks for it.
+  std::unique_ptr<NuiDepthPreviewDialog> nui_depth_preview_dialog_;
 
   std::vector<RecentTitleEntry> recently_launched_titles_;
 };

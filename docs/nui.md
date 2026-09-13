@@ -1,0 +1,329 @@
+# NUI (Kinect) protocol notes
+
+How Xbox 360 Kinect titles talk to the system, as recovered from Kinect
+Adventures (title 4D5308ED, NUI runtime 2.0.11775.7 / ST 2.0.11775.5) while
+adding Kinect support to xenia. Everything here was read out of the title's
+decrypted `default.xex` (load address 0x82000000; the addresses below are code
+addresses in that image) or observed in xenia's kernel log; nothing comes from
+SDK headers. Where a statement is an inference it says so.
+
+## Overview
+
+A Kinect title never touches USB itself. It statically links Microsoft's NUI
+runtime (`NuiApi`), which uses three channels:
+
+1. **xam exports and app-0xFE messages** (`XamNui*`, `XMsgInProcessCall` /
+   `XMsgSystemProcessCall` with message ids `0x0002Bxxx` and `0x0002Cxxx`) for
+   device status, the camera keep-alive, tilt, the Kinect guide/HUD and
+   identity. These are handled by `xe::kernel::xam::NuiState`
+   (`src/xenia/kernel/xam/nui_state.cc`) and `xam_nui.cc`.
+2. **`XamContentOpenFile`** to mount two STFS packages shipped in the disc root
+   (`Database.xmplr`, `NuiIdentity.bin.be`) so that the skeletal tracker (ST)
+   can read its exemplar database. Handled in `xam_content.cc`.
+3. **The xboxkrnl export `PsCamDeviceRequest`** (ordinal 0x30D), the depth and
+   colour camera transport. Every camera operation is one call with a pointer
+   to a request block whose first dword is the request code. Handled by
+   `NuiState::HandleCameraRequest` (`src/xenia/kernel/xboxkrnl/xboxkrnl_nui.cc`
+   forwards to it).
+
+Body-part classification and skeleton fitting run inside the title (Xenos
+shaders such as `ShadePixelExemplarClassify*`, see the strings at
+0x82040000–0x82049000), so xenia only has to deliver raw depth frames and the
+calibration data that turns them into millimetres; it never has to track
+skeletons itself.
+
+The host side of the sensor is `xe::nui::NuiSystem` (`src/xenia/nui/`), which
+publishes 640x480 16-bit millimetre frames from a Kinect for Windows sensor.
+Converting those to what the guest expects is Task 6 of the Kinect plan and is
+not implemented yet: today `PsCamDeviceRequest` reports "no camera".
+
+Two further pieces of the console that the runtime relies on are still missing
+in xenia and stop the title before it ever asks for a frame (see "Where the
+title stops today"): the xboxkrnl LZX decompression exports (`LDI*`), which the
+ST loader uses to inflate its database, and success answers to the identity
+messages (`0x2C009` at least).
+
+## Title startup sequence
+
+The game's Kinect manager constructor (0x82a55b70) is the only place NUI is
+brought up:
+
+```
+0x82a55be4: NuiInitialize(0x849, 5)                 ; 0x82d26c58
+0x82a55bf4: XMsgSystemProcessCall(0xFE, 0x2B001, &120000, 4)   ; camera keep-alive
+0x82a55c3c: g_KinectManager+20 = SUCCEEDED(hr) ? -1 : 0
+```
+
+**The title's whole notion of "Kinect available" is `SUCCEEDED(NuiInitialize)`.**
+The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
+
+1. `XamContentOpenFile(0xFF, "stexemplar", "update:\Database.xmplr", 0x43, 0, 0, 0)`,
+   falling back to `"game:\Database.xmplr"`; both failing returns
+   `0x8301000D` (`E_NUI_DATABASE_NOT_FOUND`). Before the mount was implemented
+   this is exactly where every run stopped: the title then sits on "Is anybody
+   there?" forever, with no further NUI traffic apart from the keep-alive.
+2. The same for `"nuiidentity"` and `NuiIdentity.bin.be`.
+3. `NuiInitializeInternal(flags, maxPlayers, "nuiidentity:\", "stexemplar:\", 0)`
+   (0x82d26510), which in order:
+   - validates `flags` (`flags & 0x33FFE704` must be 0; 0x849 = the flags this
+     title uses; bit 0x40 selects 640x480 colour, bit 0x2/0x40 enable colour
+     at all, bits 0x1/0x8 mean depth/player index and skeleton, 0x80000000 is
+     audio) and `maxPlayers` (must be < 6, -1 means 5);
+   - `EtxProducerRegister` (unimplemented in xenia; result ignored);
+   - `XamXStudioRequest(1, ...)` (X_E_FAIL in xenia, which is fine: success
+     would route camera requests through XStudio playback instead);
+   - `NtCreateEvent` for the worker's idle wait;
+   - **camera open** (0x82d254f8): allocates the frame rings and request
+     descriptors, see "Frame transport";
+   - `ExCreateThread` of the camera worker (0x82d25e60), suspended, base
+     priority 17, affinity 2;
+   - loads the ST database `stexemplar:\database.gmsodf` (0x82d49a90 →
+     0x82d65600): allocates a 35,579,018-byte physical buffer for the
+     decompressed data and inflates the file block by block with the xboxkrnl
+     LZX API, `LDICreateDecompression(&cbDataBlockMax = 0x8000,
+     &configuration = 0x80000, NULL, NULL, ..., &context)` (0x82d659d4),
+     `LDIDecompress(context, block + 2, u16 compressed size, dest, &size)`
+     per block with an expected size of at most 0x8000 (0x82d64e50,
+     0x82d650dc), `LDIDestroyDecompression(context)` (0x82d65a40);
+   - allocates three 8192-entry 16-bit lookup textures (`g+8648`,
+     `g+8704`, `g+8760`; `g` = the runtime's state block at 0x83896510);
+   - sends **message 0x2B003** `{u64 5, u64 11775, u32 flags, u32 0}` (this
+     and the two steps above are skipped when the database load fails);
+   - identity init (0x82d35860, run when the title uses ST): reads
+     `nuiidentity:\NuiIdentityDbVersion.txt`, registers about twenty identity
+     features with **message 0x2C00C**, loads `NuiIdentityNN.bin.be` and
+     `NuiIdentityPCA.bin.be`, calls `XamNuiIdentityGetSessionId`,
+     `XamGetCurrentTitleId`, `XMsgStartIORequest(0xFE, 0x2A005 / 0x2A006, 0,
+     buf, 0x18)`, starts an identity thread (0x82d35480) and finally sends
+     **message 0x2C009** with its callback; the result of 0x2C009 is the
+     result of the identity init (0x82d35948);
+   - tilt init: `XamNuiCameraTiltSetCallback(0x82d2d150)`;
+   - a first device probe (`PsCamDeviceRequest` code 0), sets
+     `g_NuiInitialized`, resumes the worker, `XamXStudioRequest(769, {flags,
+     maxPlayers})`.
+   On failure it resumes the worker, sends `XamXStudioRequest(770, 0)` and
+   **message 0x2B004** (no buffer), and tears down.
+4. `XamContentClose("stexemplar")` and `XamContentClose("nuiidentity")`: the
+   packages only need to be mounted for the duration of the call.
+
+### Where the title stops today
+
+With the mount in place (run `t5a` in the Kinect plan workspace), the log shows
+the whole sequence above up to `NtCreateFile(stexemplar:\database.gmsodf)`,
+then `undefined extern call to 835AFA64 LDICreateDecompression`: the ST loader
+gives up, no 0x2B003 is sent, the identity init runs and its 0x2C00C/0x2C009
+messages fail with xenia's `X_E_FAIL`, and `NuiInitialize` takes the failure
+path (`XamXStudioRequest(770)`, 0x2B004). The title therefore still shows "Is
+anybody there?". Reaching frames needs, in this order: the four `LDI*` exports
+(xenia already vendors mspack's LZX decoder for XEX loading, `src/xenia/cpu/lzx.cc`),
+success answers for 0x2C009 (and 0x2C00C, 0x2A005/0x2A006), and then the
+camera protocol below.
+
+## Message table (app 0xFE)
+
+| id | direction / call | buffer | meaning | xenia |
+|---|---|---|---|---|
+| 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
+| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | unhandled (`X_E_FAIL`, logged as a warning) |
+| 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back |
+| 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
+| 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
+| 0x2B006, 0x2B00C | `XamNuiCameraTiltReportStatus(id, block)` from the title (0x82d2c49c, 0x82d2d20c, ...) | block `{u32 status (values 3, 5, 6, 7 seen in the code), ..., +12/+16 float angle}` at 0x83898e70 / 0x83898e80 | the title reporting tilt progress/completion back to xam | `NuiState::HandleTiltStatusReport` logs the first dword |
+| 0x2A004, 0x2A005, 0x2A006 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b6988, 0x831b6918; sent during identity init) | 24 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity/biometric profile data | "Unimplemented XAM message" (fails; the init continues) |
+| 0x2C001 | `XMsgSystemProcessCall` (0x831b31c0) | 16 bytes `{u32 a, ...}` | identity | unhandled |
+| 0x2C003, 0x2C004 | `XMsgSystemProcessCall` (0x831b31f0, 0x831b3238) | 24 bytes `{u32, u32, u32, u32, u64}` | identity | unhandled |
+| 0x2C005 | `XMsgSystemProcessCall` (0x831b3280) | 12 bytes `{u32, u32, u32}` | identity | unhandled |
+| 0x2C009 | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32c0, sent from 0x82d35948 at the end of the identity init) | `{u32 callback}` (0x82d31f18 in this title) | registers the identity event callback; **its result is the identity init's result**, so it must return `S_OK` for `NuiInitialize` to succeed | unhandled (`X_E_FAIL`) — one of the two remaining gates |
+| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | registers an identity feature/classifier | unhandled (`X_E_FAIL`; the init continues) |
+| 0x2C00D | `XMsgInProcessCall` (0x831b3348) | 32 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity | unhandled |
+
+## Export table (as used by this title)
+
+| export | signature (from the call sites) | behaviour |
+|---|---|---|
+| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The call can land before or after the sensor becomes ready; the title behaves the same either way (it does not gate on it). |
+| `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); `X_ERROR_FILE_NOT_FOUND` if the path does not resolve, `X_ERROR_ALREADY_EXISTS` if the root is in use. |
+| `XamContentClose(root_name, 0)` | after init | closes the mount |
+| `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia only reports whether a sensor is present. |
+| `XamNuiCameraTiltGetStatus(void* block)` | 0x82d2d4b8; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | xenia zeroes the block and returns success with a sensor |
+| `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
+| `XamNuiCameraElevationGetAngle/SetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2cd4c, 0x82d2c408, ...) | implemented against the host sensor (angle) or presence stubs |
+| `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
+| `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
+| `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | unimplemented; calls return 0 (`--ignore_undefined_externs` default) |
+| `PsCamDeviceRequest(request)` | see below | camera transport |
+
+Exports the title imports but has not called in any run: `XamUserNuiGetUserIndex`,
+`XamUserNuiGetEnrollmentIndex`, `XamUserNuiEnableBiometric`,
+`XamShowNuiTroubleshooterUI`, the `XamShowNui*UI` family,
+`XamReadBiometricData`, `XamWriteBiometricData`.
+
+## Frame transport: `PsCamDeviceRequest`
+
+`NTSTATUS PsCamDeviceRequest(NuiCameraRequest* request)` (xboxkrnl ordinal
+0x30D). The runtime calls it through a function pointer at 0x8381e214 that is
+initialised to the import thunk (0x835af854) and only replaced by an XStudio
+playback shim when `XamXStudioRequest(1, ...)` succeeds. The common header
+(`src/xenia/kernel/xam/nui_camera_request.h`):
+
+```
++0  u32 code
++4  u32 arg0        code 0: receives the device state
++8  u32 arg1
++12 u32 arg2
++16 u32 context     opaque to the kernel
++20 u32 completion  guest routine(request, NTSTATUS status, u32 bytes)
++24 u32 image_type  code 5: 4 = depth, 2 = colour (YUV)
++28 u32 buffer      code 5
++32 u32 length      code 5
+```
+
+Return conventions (0x82d20e68, the runtime's synchronous submit helper): a
+negative NTSTATUS fails the request; `0x103` (STATUS_PENDING) means the
+completion routine will be called later with the final status; any other
+non-negative value is treated as completed synchronously. The runtime maps
+`0xC000009D` (STATUS_DEVICE_NOT_CONNECTED) and `0xC00000A3`
+(STATUS_DEVICE_NOT_READY) to "camera went away" (0x82d28c78).
+
+### Request codes
+
+| code | who | block | meaning (what the runtime does with the answer) |
+|---|---|---|---|
+| 0 | probe 0x82d24030, from the worker every 30 ms until usable | `{0, out state}` | `arg0` = device state: 1 not present (keep polling), 2 ready (start streaming without configuration), 3/5 present but unusable, 4 present (run the configuration below, then stream), 6/7 send code 2 and retry. Observed in run `t5b` from the worker thread right after `KeResumeThread`. |
+| 27 | configuration step 1 | `{27, ...}` with `+28 = 1 | (flags & 0x40 ? 2 : 0)` | enable streams: bit 0 depth, bit 1 640x480 colour |
+| 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter. Observed in run `t5b` from the identity thread: `23 00.. | +20 82D28AD0 | +28 80000000 | +32 2 | .. 1999 1999 CCCC CCCC 10000 ..` | colour auto-exposure control; not needed for depth |
+| 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
+| 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 "remap" table; on failure the runtime keeps the identity ramp it pre-filled |
+| 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
+| 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth calibration as a table; see "Calibration" |
+| 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
+| 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32 | timing parameters; the caller multiplies each by 50 |
+| 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}` (the u32s are the code-25 values divided by 50) | set timing; last step of the state-4 configuration |
+| 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`; `+92` buffer again, `+96` offset of the slot in the ring | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and call `completion(request, 0, bytes)`. `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
+| 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
+| 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
+
+### Buffers and rings (camera open, 0x82d254f8)
+
+- Depth: one physically contiguous 0x258000-byte allocation (`g+104`, via
+  0x82ae0658 → 0x831b2638 with attributes 0x8C9C0000, then
+  `MmSetAddressProtect(..., 4)`), split into **four 640x480 16-bit frames of
+  0x96000 bytes**; the whole allocation is also bound as a 1-D
+  `k_16_16_16_16` texture (format word 0x1A22005A, 307,200 texels) so the ST
+  shaders can sample any slot. Four 128-byte descriptors at `g+128 + 128*i`
+  hold the request block at `+8` (so `request = descriptor + 8`), the
+  completion routine 0x82d24360 at `+28`, image type 4 at `+32`, the slot
+  address at `+36` and `+100`, 0x96000 at `+40`, and the slot offset at `+104`.
+- Colour (only when the flags ask for it; this title does): a second ring of
+  four slots of `n*0x4B000` bytes (`n` = 2 for 640x480), bound as a
+  `k_8_8_8_8` texture (0x1A220086); descriptors at `g+648 + 128*i` with
+  completion 0x82d24708 and image type 2. 0x96000 = 640x480x2, i.e. YUV 4:2:2.
+- All four depth requests (and four colour requests) are queued at once when
+  the probe reports the camera usable; the runtime keeps one "latest frame"
+  (`g+124`), re-queues the previous latest frame as soon as a new one lands
+  unless a consumer holds it, and counts drops from the sequence numbers.
+- Signalling: the completion routine sets the KEVENT at `g+36`; the worker
+  (0x82d25e60) waits on `{g+52 frame returned, g+36 new frame, g+68 stop}`,
+  takes the latest frame (0x82d25ca8), unpacks it if needed, and feeds it to
+  ST (0x82d497d8 with the depth slot, the remap texture and the session id).
+  There is no polling of a shared status block and no notification involved:
+  **the transport is request/completion on `PsCamDeviceRequest`.**
+
+### Pixel format
+
+The ring holds 16-bit values that the ST shaders turn into depth through the
+8192-entry lookup texture at `g+8648` (`g_SamplerShiftToDepth`), so a raw
+value is a **table index below 8192**: the sensor's raw disparity ("shift"),
+which is 11 bits (0..2047) on a Kinect. The packed 11-bit frame size
+(0x67200 = 640 x 480 x 11 / 8) confirms 11 significant bits per pixel. How the
+11 bits sit inside the 16-bit slot (low-aligned, or shifted) has not been
+observed yet; the table lookup makes low-aligned the natural reading and Task
+6 must confirm it with a real frame (see Open questions). Orientation is
+row-major 640x480 (the texture width is 307,200 texels of 4 pixels).
+
+The lookup table's contents are built by the runtime from the calibration
+answer, so xenia controls both sides: it can deliver `shift =
+MmToShiftApprox(mm)` (`src/xenia/nui/nui_depth_convert.h`) as long as the
+table it hands back maps that shift to the same millimetres.
+
+### Calibration source
+
+Two paths, chosen by the code-13 version answer:
+
+- **Code 11 (table)**: the kernel returns thirteen doubles at `+8`, a
+  2048-entry u16 table at `+112` and a u16 `p` at `+4212`. The runtime builds
+  `LUT[shift]` (0x82d23794..0x82d23828) by walking the table: entry `i`
+  gives the shift at which depth step `i` starts, and all shifts up to the
+  next entry get `value = (int16)(4 * f2 * ((i & ~3) - 4p))` where `f2` is
+  the double at `+104`, i.e. `16 * f2 * (i/4 - p)`. Entries that are 0 or
+  >= 0x2000 are skipped; shifts past the last entry get the last value.
+- **Code 14 (parameters)**: with `a = +4240`, `b = +4232`, `c = +4256`,
+  `d = +4264` (doubles), `w = +4248`, `h = +4250` (u16):
+  `k = 1 / ((w/640) * h * a)`, then for `i` in 0..8191:
+  `LUT[i] = (u16) trunc(16 * (d*k*h * (1 - b*k*h / (i*k)) + c))`
+  (0x82d238d4..0x82d23994; the constant 16.0 is at 0x82017f20). The
+  runtime then derives a second table `g+8704[i] = LUT[remap[i]]` for
+  `0 < remap[i] < 4000`, else 0x8000 (0x82d23998..0x82d239f8), and computes
+  the shader constants at `g+8568..g+8644` from the remaining parameters
+  (0x82d23a98..0x82d23e60 via 0x82d20b98).
+
+Both paths therefore produce depth in units of 1/16 of whatever unit the
+parameters use; with millimetre parameters the 16-bit table holds `mm * 16`
+(4095 mm fits). The exact unit is an open question until a sensor answer is
+seen (see below). `XamNuiGetDepthCalibration` is not imported by this title.
+
+### Notification bits
+
+The title's notification handler (0x82aaa880) reacts to
+`kXNotificationSystemNUIHardwareStatusChanged` (0x00060019) unless the
+`NOCAMERA` setting is present: bit 0x4 of the parameter makes it call
+`XamShowNuiHardwareRequiredUI(1)` (0x831af920 is a jump to that import), and
+the parameter is then posted as an internal event (0x82aaa8fc..0x82aaaa28).
+So bit 0x4 means "the sensor needs attention"; xenia only ever sends 1 or 0. `kXNotificationSystemNUIPause` (0x0006001A) is
+handled at 0x82aaa9c4 and `kXNotificationSystemAvatarChanged` (0x00040017) at
+0x82aaa924. xenia broadcasts the hardware notification with 1 (ready) / 0 when
+the backend's status changes; nothing in the title waits for it before
+initialising NUI (that is gated on `NuiInitialize`, above).
+
+## Running
+
+```
+xenia_canary.exe <iso> --nui=kinect --nui_log_messages=true --log_level=3 --log_mask=10
+```
+
+`--nui=any` (default) uses a Kinect for Windows sensor when the SDK runtime
+(`Kinect10.dll`) and a sensor are present and the nop backend otherwise;
+`--nui=nop` never touches hardware; `--nui=kinect` aborts startup if the sensor
+cannot be opened. `--nui_log_messages=true` logs every NUI export call, every
+0x2Bxxx/0x2Cxxx message with a hex dump of its buffer, every `XamContentOpenFile`
+and every camera request (code 0 only when its answer changes, because the
+runtime polls it every 30 ms). `--nui_show_depth_preview=true` shows the host
+depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt and
+`--nui_allow_tilt=false` ignores tilt requests.
+
+Reverse-engineering helpers live in the Kinect plan workspace
+(`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not
+part of the tree.
+
+## Open questions
+
+1. Bit placement of the 11-bit shift inside the 16-bit ring slot, and the
+   depth unit of the calibration parameters (mm vs. m): needs one real code
+   11/14 answer or one real frame from a console, or an experiment in Task 6
+   (deliver `shift` low-aligned with a table in mm*16 and check that the
+   tracker sees a person at the right distance).
+2. What the code-25/15 timing values and the thirteen code-11 doubles mean;
+   Task 6 can start with zeros for timing and the parameter path (code 14) for
+   depth.
+3. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
+4. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
+5. Whether the colour ring must be fed for the title to progress (the runtime
+   queues it but the ST path only consumes depth).
+6. What xam answers to 0x2C00C, 0x2A005/0x2A006 and 0x2C009 beyond "success",
+   and whether the identity thread needs anything else before the title
+   tolerates a running NUI (the identity callback registered with 0x2C009 is
+   0x82d31f18; it has not been exercised).
+7. The exact `LDICreateDecompression` argument list (only the first two
+   pointers, the two null allocator callbacks and the context out-pointer are
+   certain) and whether `database.gmsodf` uses a single LZX stream reset per
+   block; to be settled while implementing the exports against mspack.

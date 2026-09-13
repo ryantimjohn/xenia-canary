@@ -17,6 +17,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/nui_camera_request.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
@@ -274,6 +275,45 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
     XELOGI("NUI: camera tilt status report {:08X} = {:08X}", message, value);
   }
   return X_E_SUCCESS;
+}
+
+X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {
+  if (!IsGuestRangeReadable(request_ptr, sizeof(NuiCameraRequest))) {
+    XELOGW("NUI: camera request at {:08X} is not readable", request_ptr);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* request =
+      kernel_state_->memory()->TranslateVirtual<NuiCameraRequest*>(request_ptr);
+  const uint32_t code = request->code;
+
+  X_STATUS result = X_STATUS_DEVICE_NOT_CONNECTED;
+  bool log = cvars::nui_log_messages;
+  switch (code) {
+    case kNuiCameraRequestQueryState: {
+      // There is no frame feed yet, so the camera is reported absent even when
+      // a sensor is attached. The runtime polls this every 30 ms until the
+      // state changes, so the answer is only logged when it changes.
+      const uint32_t state = kNuiCameraDeviceNotPresent;
+      request->arg0 = state;
+      result = X_STATUS_SUCCESS;
+      log = log && last_logged_camera_state_.exchange(
+                       state, std::memory_order_relaxed) != state;
+    } break;
+    default: {
+      // Anything else assumes the camera is there. Without one the runtime
+      // never gets this far, so seeing it is worth a warning.
+      XELOGW("NUI: camera request {} ({}) without a camera = {:08X} [{}]", code,
+             NuiCameraRequestCodeName(code), result,
+             DumpMessageBuffer(request_ptr, sizeof(NuiCameraRequest)));
+      log = false;
+    } break;
+  }
+  if (log) {
+    XELOGI("NUI: camera request {} ({}) at {:08X} = {:08X} [{}]", code,
+           NuiCameraRequestCodeName(code), request_ptr, result,
+           DumpMessageBuffer(request_ptr, sizeof(NuiCameraRequest)));
+  }
+  return result;
 }
 
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {

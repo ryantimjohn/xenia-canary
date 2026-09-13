@@ -16,7 +16,6 @@
 #include <string>
 
 #include "xenia/base/byte_order.h"
-#include "xenia/base/byte_order.h"
 #include "xenia/kernel/xam/nui_keepalive.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/xbox.h"
@@ -68,6 +67,12 @@ class NuiState {
   // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range.
   X_HRESULT DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
                                uint32_t buffer_length);
+
+  // Handles a depth camera request from the xboxkrnl export
+  // PsCamDeviceRequest; request_ptr points at a NuiCameraRequest. Until a
+  // frame feed exists the camera is reported as not present, which keeps the
+  // NUI runtime polling quietly instead of streaming.
+  X_STATUS HandleCameraRequest(uint32_t request_ptr);
 
   // True when a sensor is attached, ready, and not hidden by the user.
   bool IsDevicePresent() const;
@@ -151,6 +156,11 @@ class NuiState {
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;
   NuiKeepAlive keep_alive_;
+
+  // The device state last logged for a query-state camera request. The NUI
+  // runtime polls that request every 30 ms while no camera is present, so it
+  // is only logged when the answer changes.
+  std::atomic<uint32_t> last_logged_camera_state_ = {0};
 };
 
 }  // namespace xam

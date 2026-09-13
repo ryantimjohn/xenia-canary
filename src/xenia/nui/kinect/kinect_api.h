@@ -56,8 +56,8 @@ inline constexpr int kDepthPixelDistanceShift = 3;
 inline constexpr uint16_t kDepthDistanceUnknown = 0x0FFF;
 
 // NuiImageStreamGetNextFrame's way of saying that no frame is waiting yet.
-// The runtime signals the frame event as soon as the stream is open, so this
-// is the normal answer to the first read and is not an error.
+// The stream can signal before a frame has finished, so this is the normal
+// answer to a read that arrives too early, not an error.
 inline constexpr HRESULT kErrorFrameNoData = static_cast<HRESULT>(0x83010001L);
 
 // Where NuiImageStreamGetNextFrame's pixels live once a texture is locked.

@@ -304,6 +304,10 @@ class EmulatorWindow {
                                 std::string title_name);
 
   void ClearDialogs();
+  // Puts the depth preview overlay up, when the cvar asks for one. Called both
+  // when the emulator comes up and after every ClearDialogs(), which
+  // unregisters it along with everything else.
+  void EnsureNuiDepthPreviewDialog();
 
   Emulator* emulator_;
   ui::WindowedAppContext& app_context_;

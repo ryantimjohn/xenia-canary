@@ -271,10 +271,7 @@ void EmulatorWindow::OnEmulatorInitialized() {
     disable_hotkeys_ = true;
   }
 
-  if (cvars::nui_show_depth_preview) {
-    nui_depth_preview_dialog_ =
-        std::make_unique<NuiDepthPreviewDialog>(imgui_drawer_.get(), emulator_);
-  }
+  EnsureNuiDepthPreviewDialog();
 
   emulator_initialized_ = true;
   window_->SetMainMenuEnabled(true);
@@ -2484,7 +2481,22 @@ void EmulatorWindow::ClearDialogs() {
   }
 
   imgui_drawer_.get()->ClearDialogs();
+  // That unregistered every dialog, the depth preview included. The preview is
+  // meant to stay up for the whole session rather than vanish the first time a
+  // title launches, so it goes back up here.
+  EnsureNuiDepthPreviewDialog();
   emulator_->kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+}
+
+void EmulatorWindow::EnsureNuiDepthPreviewDialog() {
+  if (!cvars::nui_show_depth_preview) {
+    return;
+  }
+  // Dropping the old overlay before building the new one keeps exactly one of
+  // them registered with the drawer at a time.
+  nui_depth_preview_dialog_.reset();
+  nui_depth_preview_dialog_ =
+      std::make_unique<NuiDepthPreviewDialog>(imgui_drawer_.get(), emulator_);
 }
 
 }  // namespace app

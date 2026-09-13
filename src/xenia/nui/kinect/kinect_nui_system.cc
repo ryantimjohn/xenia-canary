@@ -29,6 +29,10 @@ static constexpr DWORD kFrameWaitMilliseconds = 100;
 static constexpr std::chrono::milliseconds kProbeInterval{1000};
 // How long to wait before picking a broken sensor back up.
 static constexpr std::chrono::milliseconds kErrorInterval{2000};
+// How long Shutdown() waits for the pump before it gives up on it.
+static constexpr std::chrono::milliseconds kWorkerJoinTimeout{5000};
+// How many identical failures to open the sensor to swallow between reports.
+static constexpr uint32_t kOpenFailureLogInterval = 30;
 
 std::unique_ptr<NuiSystem> KinectNuiSystem::Create() {
   return std::make_unique<KinectNuiSystem>();
@@ -46,6 +50,12 @@ bool KinectNuiSystem::IsAvailable() {
 KinectNuiSystem::KinectNuiSystem() = default;
 
 KinectNuiSystem::~KinectNuiSystem() {
+  if (worker_abandoned_) {
+    // A pump that is stuck in the driver still owns the events and the
+    // library, so they are deliberately left behind rather than pulled out
+    // from under it.
+    return;
+  }
   // Shutdown() is what tears the sensor down. This only catches an instance
   // that was dropped without one, such as a Setup() that failed early.
   ReleaseRuntime();
@@ -102,13 +112,26 @@ void KinectNuiSystem::Shutdown() {
     if (shutdown_event_) {
       SetEvent(static_cast<HANDLE>(shutdown_event_));
     }
-    threading::Wait(worker_thread_.get(), false);
+    // The join is bounded because the sensor's driver can block a call for
+    // good. Closing the emulator has to work even then, so a pump that will
+    // not come back is abandoned rather than waited on forever.
+    if (threading::Wait(worker_thread_.get(), false, kWorkerJoinTimeout) !=
+        threading::WaitResult::kSuccess) {
+      worker_abandoned_ = true;
+      XELOGE(
+          "NUI: the Kinect pump did not stop within {} ms and is stuck in the "
+          "sensor's driver. Leaving Kinect10.dll loaded so that it cannot "
+          "fault on its way out.",
+          kWorkerJoinTimeout.count());
+    }
     worker_thread_.reset();
   }
-  // The worker closes the sensor on its way out, so this only has work to do
-  // when the thread never ran.
-  CloseSensor();
-  ReleaseRuntime();
+  if (!worker_abandoned_) {
+    // The worker closes the sensor on its way out, so this only has work to do
+    // when the thread never ran.
+    CloseSensor();
+    ReleaseRuntime();
+  }
   NuiSystem::Shutdown();
 }
 
@@ -220,13 +243,27 @@ bool KinectNuiSystem::SleepWhileRunning(std::chrono::milliseconds duration) {
          worker_running_.load(std::memory_order_acquire);
 }
 
+void KinectNuiSystem::LogOpenFailure(const char* call, int32_t result) {
+  // A sensor that another process has claimed, or that is simply broken, fails
+  // the same way every couple of seconds for as long as the emulator runs, so
+  // saying so once is worth more than saying so hundreds of times.
+  if (result == last_open_failure_ &&
+      ++repeated_open_failures_ % kOpenFailureLogInterval != 0) {
+    return;
+  }
+  if (result != last_open_failure_) {
+    last_open_failure_ = result;
+    repeated_open_failures_ = 0;
+  }
+  XELOGE("NUI: {} failed with {:08X}.", call, static_cast<uint32_t>(result));
+}
+
 bool KinectNuiSystem::OpenSensor() {
   int sensor_count = 0;
   HRESULT result = exports_->NuiGetSensorCount(&sensor_count);
   if (FAILED(result) || sensor_count <= 0) {
     if (FAILED(result)) {
-      XELOGD("NUI: NuiGetSensorCount failed with {:08X}.",
-             static_cast<uint32_t>(result));
+      LogOpenFailure("NuiGetSensorCount", result);
     }
     SetDeviceStatus(DeviceStatus::kNotPresent);
     SleepWhileRunning(kProbeInterval);
@@ -236,8 +273,7 @@ bool KinectNuiSystem::OpenSensor() {
   SetDeviceStatus(DeviceStatus::kInitializing);
   result = exports_->NuiInitialize(api::kInitializeUsesDepth);
   if (FAILED(result)) {
-    XELOGE("NUI: NuiInitialize failed with {:08X}.",
-           static_cast<uint32_t>(result));
+    LogOpenFailure("NuiInitialize", result);
     SetDeviceStatus(DeviceStatus::kError);
     SleepWhileRunning(kErrorInterval);
     return false;
@@ -249,19 +285,23 @@ bool KinectNuiSystem::OpenSensor() {
       api::kImageTypeDepth, api::kResolution640x480, 0, api::kDepthFrameLimit,
       static_cast<HANDLE>(next_frame_event_), &stream_handle);
   if (FAILED(result) || !stream_handle) {
-    XELOGE("NUI: NuiImageStreamOpen failed with {:08X}.",
-           static_cast<uint32_t>(result));
+    LogOpenFailure("NuiImageStreamOpen", result);
     CloseSensor();
     SetDeviceStatus(DeviceStatus::kError);
     SleepWhileRunning(kErrorInterval);
     return false;
   }
   stream_handle_ = stream_handle;
+  // The sensor is up, so the next thing to go wrong deserves to be heard.
+  last_open_failure_ = 0;
+  repeated_open_failures_ = 0;
 
-  // Read the angle once so that a title asking for it before the motor has
-  // been touched gets the sensor's real position. A motor that will not answer
-  // only costs us the angle: the depth stream is what matters here, and asking
-  // again is not worth holding it up for, since the call can block.
+  // Read the angle so that a title asking for it before the motor has been
+  // touched gets the sensor's real position. This is the only
+  // NuiCameraElevationGetAngle call the backend makes: the second and later
+  // calls of a session have been seen to block inside the motor driver and
+  // never return, so every angle after this one is the angle we asked the
+  // motor for rather than one read back from it.
   ReadTiltAngle();
 
   SetDeviceStatus(DeviceStatus::kReady);
@@ -302,8 +342,14 @@ bool KinectNuiSystem::PumpFrame() {
            static_cast<uint32_t>(result));
     return false;
   }
-  if (!image_frame || !image_frame->texture) {
+  if (!image_frame) {
+    XELOGE("NUI: the runtime announced a depth frame but handed us nothing.");
+    return false;
+  }
+  if (!image_frame->texture) {
     XELOGE("NUI: the runtime handed us a depth frame without a texture.");
+    exports_->NuiImageStreamReleaseFrame(static_cast<HANDLE>(stream_handle_),
+                                         image_frame);
     return false;
   }
 
@@ -314,13 +360,22 @@ bool KinectNuiSystem::PumpFrame() {
     XELOGE("NUI: locking a depth frame failed with {:08X}.",
            static_cast<uint32_t>(result));
   } else {
-    // A short row would have us read past the end of the mapping, so a frame
-    // that does not have the geometry we asked for is dropped rather than
-    // published half filled.
+    // The copy below reads pitch bytes from each of 480 rows, so a frame whose
+    // geometry is not what we asked for is dropped rather than read past the
+    // end of the mapping and published half filled.
     const size_t row_bytes = size_t(DepthFrame::kWidth) * sizeof(uint16_t);
-    if (!locked_rect.bits || locked_rect.pitch < static_cast<INT>(row_bytes)) {
-      XELOGE("NUI: a depth frame arrived with an unusable pitch of {}.",
-             locked_rect.pitch);
+    const size_t mapped_bytes = size_t(locked_rect.pitch) * DepthFrame::kHeight;
+    if (image_frame->resolution != api::kResolution640x480) {
+      XELOGE("NUI: a depth frame arrived at resolution {}, not 640x480.",
+             image_frame->resolution);
+    } else if (!locked_rect.bits ||
+               locked_rect.pitch < static_cast<INT>(row_bytes) ||
+               locked_rect.size < 0 ||
+               static_cast<size_t>(locked_rect.size) < mapped_bytes) {
+      XELOGE(
+          "NUI: a depth frame arrived with an unusable pitch of {} and size of "
+          "{}.",
+          locked_rect.pitch, locked_rect.size);
     } else {
       frame = AcquirePoolFrame();
       const auto* source = static_cast<const uint8_t*>(locked_rect.bits);
@@ -340,7 +395,11 @@ bool KinectNuiSystem::PumpFrame() {
         target += DepthFrame::kWidth;
       }
     }
-    image_frame->texture->UnlockRect(0);
+    const HRESULT unlock_result = image_frame->texture->UnlockRect(0);
+    if (FAILED(unlock_result)) {
+      XELOGW("NUI: unlocking a depth frame failed with {:08X}.",
+             static_cast<uint32_t>(unlock_result));
+    }
   }
 
   const HRESULT release_result = exports_->NuiImageStreamReleaseFrame(
@@ -376,7 +435,12 @@ void KinectNuiSystem::ApplyPendingTilt() {
            static_cast<uint32_t>(result));
     return;
   }
-  ReadTiltAngle();
+  // Report the angle we asked for instead of reading it back. Do not put a
+  // NuiCameraElevationGetAngle call here: the second and later calls of a
+  // session have been seen to block inside the motor driver and never return,
+  // which would stop the pump dead and hang shutdown behind it.
+  tilt_degrees_.store(degrees, std::memory_order_release);
+  has_tilt_degrees_.store(true, std::memory_order_release);
 }
 
 void KinectNuiSystem::ReadTiltAngle() {

@@ -66,6 +66,10 @@ class KinectNuiSystem : public NuiSystem {
   bool ResolveExports();
   void ReleaseRuntime();
 
+  // Reports a failure to bring the sensor up, quietly when it is the same
+  // failure we have already reported.
+  void LogOpenFailure(const char* call, int32_t result);
+
   void WorkerThreadMain();
   // Waits for the given duration unless the worker is asked to stop first.
   // Returns false when it is time to leave the worker loop.
@@ -95,12 +99,19 @@ class KinectNuiSystem : public NuiSystem {
   std::atomic<bool> worker_running_ = {false};
   // Signalled by Shutdown() to get the worker out of its waits at once.
   void* shutdown_event_ = nullptr;
+  // Set when the worker would not stop in time and was left running. Nothing
+  // it might still be using may be freed after that.
+  bool worker_abandoned_ = false;
 
   // Touched by the worker thread only.
   void* next_frame_event_ = nullptr;
   void* stream_handle_ = nullptr;
   bool runtime_initialized_ = false;
   uint64_t published_frame_count_ = 0;
+  // The last failure to open the sensor and how many times it has repeated
+  // since, so that a sensor that stays broken is not reported over and over.
+  int32_t last_open_failure_ = 0;
+  uint32_t repeated_open_failures_ = 0;
   std::array<std::shared_ptr<DepthFrame>, kFramePoolSize> frame_pool_;
 
   // The angle the worker last read back from the sensor.

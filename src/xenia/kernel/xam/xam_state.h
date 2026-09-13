@@ -15,7 +15,6 @@
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/app_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
-#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
@@ -34,10 +33,14 @@ namespace xe {
 namespace kernel {
 namespace xam {
 
+class NuiState;
+
 class XamState {
  public:
   XamState(Emulator* emulator, KernelState* kernel_state);
-  ~XamState() = default;
+  // Out of line so that nui_state.h, and with it the whole host NUI system,
+  // stays out of every translation unit that reaches KernelState.
+  ~XamState();
 
   AppManager* app_manager() const { return app_manager_.get(); }
   ContentManager* content_manager() const { return content_manager_.get(); }

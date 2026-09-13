@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/xam/nui_state.h"
 
 namespace xe {
 namespace kernel {
@@ -40,6 +41,8 @@ XamState::XamState(Emulator* emulator, KernelState* kernel_state)
 
   AppManager::RegisterApps(kernel_state, app_manager_.get());
 }
+
+XamState::~XamState() = default;
 
 void XamState::LoadLanguageLocaleFallback() {
   const std::array<std::u16string, 18> locale_data = {

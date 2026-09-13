@@ -21,12 +21,6 @@
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
 
-// <windows.h> defines DispatchMessage as DispatchMessageW, which would rename
-// the method below in any translation unit that pulls the Win32 headers in.
-#ifdef DispatchMessage
-#undef DispatchMessage
-#endif
-
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -74,7 +68,9 @@ NuiState::NuiState(KernelState* kernel_state) : kernel_state_(kernel_state) {
 }
 
 NuiState::~NuiState() {
-  // Make sure the backend cannot call into this object while it is going away.
+  // Unregistering waits for any status callback that is already running to
+  // come back out, so the backend cannot be inside this object once this
+  // returns. See the contract on NuiSystem::SetDeviceStatusCallback.
   auto* system = nui_system();
   if (system) {
     system->SetDeviceStatusCallback(nullptr);
@@ -95,8 +91,14 @@ bool NuiState::IsDevicePresent() const {
     return false;
   }
   // The user can hide an attached sensor from the guest with the dashboard's
-  // Kinect switch, which lives in the retail flags.
-  const uint32_t retail_flags = kernel_state_->xconfig()->ReadSetting<uint32_t>(
+  // Kinect switch, which lives in the retail flags. The kernel builds XamState
+  // before it builds the xconfig, so there is a window where there is nothing
+  // to ask.
+  auto* xconfig = kernel_state_->xconfig();
+  if (!xconfig) {
+    return false;
+  }
+  const uint32_t retail_flags = xconfig->ReadSetting<uint32_t>(
       X_CONFIG_CATEGORY::XCONFIG_USER_CATEGORY, XCONFIG_USER_RETAIL_FLAGS);
   return (retail_flags & X_RETAIL_FLAGS::KinectDisabled) == 0;
 }
@@ -175,8 +177,8 @@ void NuiState::MarkKinectInitialized() {
   XELOGI("NUI: marked Kinect as initialized in xconfig");
 }
 
-X_HRESULT NuiState::DispatchMessage(uint32_t message, uint32_t buffer_ptr,
-                                    uint32_t buffer_length) {
+X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
+                                      uint32_t buffer_length) {
   X_HRESULT result = X_E_FAIL;
   bool known = true;
   switch (message) {
@@ -207,7 +209,8 @@ X_HRESULT NuiState::DispatchMessage(uint32_t message, uint32_t buffer_ptr,
 X_HRESULT NuiState::HandleCameraKeepAlive(uint32_t buffer_ptr,
                                           uint32_t buffer_length) {
   uint32_t timeout_ms = 0;
-  if (buffer_ptr && NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B001))) {
+  if (NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B001)) &&
+      IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2B001))) {
     const auto* args =
         kernel_state_->memory()->TranslateVirtual<const NuiMsg2B001*>(
             buffer_ptr);
@@ -228,7 +231,8 @@ X_HRESULT NuiState::HandleCameraKeepAlive(uint32_t buffer_ptr,
 
 X_HRESULT NuiState::HandleHudInitialize(uint32_t buffer_ptr,
                                         uint32_t buffer_length) {
-  if (buffer_ptr && NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B003))) {
+  if (NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B003)) &&
+      IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2B003))) {
     const auto* args =
         kernel_state_->memory()->TranslateVirtual<const NuiMsg2B003*>(
             buffer_ptr);
@@ -261,7 +265,8 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
                                            uint32_t buffer_ptr,
                                            uint32_t buffer_length) {
   uint32_t value = 0;
-  if (buffer_ptr && NuiMessageBufferFits(buffer_length, sizeof(uint32_t))) {
+  if (NuiMessageBufferFits(buffer_length, sizeof(uint32_t)) &&
+      IsGuestRangeReadable(buffer_ptr, sizeof(uint32_t))) {
     value = xe::load_and_swap<uint32_t>(
         kernel_state_->memory()->TranslateVirtual(buffer_ptr));
   }
@@ -269,6 +274,18 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
     XELOGI("NUI: camera tilt status report {:08X} = {:08X}", message, value);
   }
   return X_E_SUCCESS;
+}
+
+bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {
+  if (!address || !length) {
+    return false;
+  }
+  auto* heap = kernel_state_->memory()->LookupHeap(address);
+  if (!heap) {
+    return false;
+  }
+  return heap->QueryRangeAccess(address, address + length - 1) !=
+         xe::memory::PageAccess::kNoAccess;
 }
 
 std::string NuiState::DumpMessageBuffer(uint32_t buffer_ptr,
@@ -282,15 +299,23 @@ std::string NuiState::DumpMessageBuffer(uint32_t buffer_ptr,
   }
 
   // The dump is at least kMinimumDumpBytes long, because a pointer-style
-  // message arrives with a length of zero, but it never runs past the end of
-  // the heap the buffer lives in.
+  // message arrives with a length of zero. It stops at the end of the heap and
+  // at the end of the page the buffer starts on, which keeps a long buffer
+  // from needing several pages to all be readable at once.
   const uint64_t heap_end =
       static_cast<uint64_t>(heap->heap_base()) + heap->heap_size();
-  const uint64_t available = heap_end > buffer_ptr ? heap_end - buffer_ptr : 0;
+  const uint64_t page_end =
+      (static_cast<uint64_t>(buffer_ptr) / heap->page_size() + 1) *
+      heap->page_size();
+  const uint64_t limit = std::min(heap_end, page_end);
+  const uint64_t available = limit > buffer_ptr ? limit - buffer_ptr : 0;
   const uint32_t length = static_cast<uint32_t>(std::min<uint64_t>(
       std::max(buffer_length, kMinimumDumpBytes), available));
   if (!length) {
     return "<empty>";
+  }
+  if (!IsGuestRangeReadable(buffer_ptr, length)) {
+    return "<unreadable>";
   }
 
   const auto* bytes =

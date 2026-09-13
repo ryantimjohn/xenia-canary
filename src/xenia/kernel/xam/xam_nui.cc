@@ -12,6 +12,7 @@
 #include "xenia/kernel/kernel_flags.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/nui_log.h"
 #include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -235,8 +236,8 @@ dword_result_t XamNuiCameraTiltReportStatus_entry(dword_t message,
   // The title reports tilt progress back to xam as a plain 0x2Bxxx message.
   LogNuiCall("NUI: XamNuiCameraTiltReportStatus({:08X}, {:08X})",
              message.value(), data.guest_address());
-  return nui_state()->DispatchMessage(message, data.guest_address(),
-                                      sizeof(uint32_t));
+  return nui_state()->DispatchNuiMessage(message, data.guest_address(),
+                                         sizeof(uint32_t));
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraTiltReportStatus, kNone, kImplemented);
 
@@ -290,6 +291,7 @@ dword_result_t XamNuiIsDeviceReady_entry() {
      - 0x0004
      - 0x0040
   */
+  LogNuiCall("NUI: XamNuiIsDeviceReady()");
   return nui_state()->IsDevicePresent() ? 1 : 0;
 }
 DECLARE_XAM_EXPORT1(XamNuiIsDeviceReady, kNone, kImplemented);
@@ -373,6 +375,7 @@ dword_result_t XamNuiHudIsEnabled_entry() {
      - only returns true if one check fails and allows for other NUI functions
      to progress
   */
+  LogNuiCall("NUI: XamNuiHudIsEnabled()");
   return nui_state()->hud_enabled();
 }
 DECLARE_XAM_EXPORT1(XamNuiHudIsEnabled, kNone, kImplemented);

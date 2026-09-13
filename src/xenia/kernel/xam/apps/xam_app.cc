@@ -11,6 +11,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xenumerator.h"
@@ -37,7 +38,7 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
   // host sensor and logs whatever it does not understand yet.
   if ((message & 0xFFFFF000) == 0x0002B000 ||
       (message & 0xFFFFF000) == 0x0002C000) {
-    return kernel_state_->xam_state()->nui_state()->DispatchMessage(
+    return kernel_state_->xam_state()->nui_state()->DispatchNuiMessage(
         message, buffer_ptr, buffer_length);
   }
 

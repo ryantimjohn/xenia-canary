@@ -8,7 +8,7 @@
  */
 
 #include "xenia/kernel/util/shim_utils.h"
-#include "xenia/kernel/xam/nui_state.h"
+#include "xenia/kernel/xam/nui_log.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/xbox.h"
 

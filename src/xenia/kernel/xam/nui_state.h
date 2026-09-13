@@ -14,19 +14,12 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <string_view>
 
-#include "xenia/base/logging.h"
+#include "xenia/base/byte_order.h"
+#include "xenia/base/byte_order.h"
 #include "xenia/kernel/xam/nui_keepalive.h"
-#include "xenia/nui/nui_flags.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/xbox.h"
-
-// <windows.h> defines DispatchMessage as DispatchMessageW, which would rename
-// the method below in any translation unit that pulls the Win32 headers in.
-#ifdef DispatchMessage
-#undef DispatchMessage
-#endif
 
 namespace xe {
 namespace kernel {
@@ -37,16 +30,6 @@ class KernelState;
 namespace xe {
 namespace kernel {
 namespace xam {
-
-// Logs a NUI export call and its arguments, but only while nui_log_messages is
-// set. Every NUI entry point uses it so that a Kinect trace shows the whole
-// conversation between the title and xam.
-template <typename... Args>
-void LogNuiCall(std::string_view format, const Args&... args) {
-  if (cvars::nui_log_messages) {
-    XELOGI(format, args...);
-  }
-}
 
 // Filled in by XamNuiGetDeviceStatus.
 /* Notes:
@@ -83,8 +66,8 @@ class NuiState {
   ~NuiState();
 
   // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range.
-  X_HRESULT DispatchMessage(uint32_t message, uint32_t buffer_ptr,
-                            uint32_t buffer_length);
+  X_HRESULT DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
+                               uint32_t buffer_length);
 
   // True when a sensor is attached, ready, and not hidden by the user.
   bool IsDevicePresent() const;
@@ -149,6 +132,11 @@ class NuiState {
   // Hex dump of the message buffer, at least 32 bytes long.
   std::string DumpMessageBuffer(uint32_t buffer_ptr,
                                 uint32_t buffer_length) const;
+
+  // True when length bytes can really be read from the guest at address. A
+  // message pointer comes from the title unvetted, and an address inside a
+  // heap can still sit on pages that are not committed or not readable.
+  bool IsGuestRangeReadable(uint32_t address, uint32_t length) const;
 
   KernelState* kernel_state_;
 

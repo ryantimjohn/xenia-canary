@@ -14,7 +14,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
-#include "xenia/kernel/xam/nui_state.h"
+#include "xenia/kernel/xam/nui_log.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/ui/file_picker.h"
@@ -1129,6 +1129,10 @@ dword_result_t XamShowNuiControllerRequiredUI_entry() {
 
   std::string title = "Controller Required";
   std::string desc = "The game is asking for a controller to carry on with.";
+
+  // xeXamDispatchDialog only clears this on close; putting it up is the
+  // caller's job, and XamIsNuiUIActive reads it.
+  kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
 
   const Emulator* emulator = kernel_state()->emulator();
   xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();

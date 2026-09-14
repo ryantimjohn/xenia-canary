@@ -111,13 +111,31 @@ TEST_CASE("The LUT calibration anchors the guest depth window",
   // w / 640 collapse its scale factor to zero.
   CHECK(kLutCalibration.w == 640);
   CHECK(kLutCalibration.h == 480);
-  // The two ends of the window the encoding is designed for.
+  // The two ends of the window the encoding is designed for. One table entry
+  // is a sixteenth of the calibration's unit, so the near end lands within
+  // one of those of 400 mm rather than exactly on it.
   CHECK(LutDepthMmFromIndex(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
-  CHECK(LutDepthMmFromIndex(kLutIndexMax) == kLutDepthMinMm);
+  CHECK(std::abs(static_cast<int32_t>(LutDepthMmFromIndex(kLutIndexMax)) -
+                 static_cast<int32_t>(kLutDepthMinMm)) <=
+        kLutDepthUnitMm / kLutEntriesPerUnit + 1.0);
   // The runtime's remap rule rejects 0 and anything from kLutIndexLimit up,
   // so they have to read as "no reading" on this side as well.
   CHECK(LutDepthMmFromIndex(0) == 0);
   CHECK(LutDepthMmFromIndex(kLutIndexLimit) == 0);
+}
+
+TEST_CASE("Every table entry stays inside the guest's signed ceiling",
+          "[nui][depth_convert]") {
+  // The runtime binds its lookup tables as signed 16-bit integers, so an
+  // entry above kLutEntryMax reaches the tracker as a negative depth, and
+  // -32768 is the runtime's own "no reading" marker. Nothing in the window
+  // may land there.
+  for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
+       index += kLutIndexStep) {
+    const uint16_t entry = LutEntryFromIndex(index);
+    CAPTURE(index, entry);
+    REQUIRE(entry <= kLutEntryMax);
+  }
 }
 
 TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
@@ -131,7 +149,10 @@ TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
     CHECK(mm <= previous_mm);
     previous_mm = mm;
   }
-  CHECK(previous_mm == kLutDepthMinMm);
+  // As above, the near end is within one table entry of 400 mm.
+  CHECK(std::abs(static_cast<int32_t>(previous_mm) -
+                 static_cast<int32_t>(kLutDepthMinMm)) <=
+        kLutDepthUnitMm / kLutEntriesPerUnit + 1.0);
 }
 
 TEST_CASE("LutIndexFromDepthMm round-trips within one lookup-table step",
@@ -174,10 +195,11 @@ TEST_CASE("LutEntryFromIndex matches the closed form of the runtime's formula",
       16.0 * kLutCalibration.d * k * kLutCalibration.b * kLutCalibration.h;
   for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
        index += kLutIndexStep) {
-    const double expected = a_term - b_term / static_cast<double>(index);
+    const double expected = std::trunc(a_term - b_term / index);
     CAPTURE(index, expected);
-    // The two arrangements can disagree by one unit in the last place of the
-    // sixteenth-millimetre entry, which is 1/16 mm of depth.
+    // Both sides are truncated the way the runtime truncates; the two
+    // arrangements can still disagree by one unit in the last place, which is
+    // a sixteenth of the calibration's unit.
     CHECK(std::abs(static_cast<double>(LutEntryFromIndex(index)) - expected) <=
           1.0);
   }

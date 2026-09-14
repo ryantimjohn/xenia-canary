@@ -116,12 +116,15 @@ run), queues its four depth and four colour buffers, and the kernel completes
 each of them with a converted host frame -- 3277 depth frames in 110 seconds,
 one per sensor frame and none dropped.
 
-One request the title issues has not been decoded: **code 36** (0x24), sent
-three times by the identity thread through the synchronous submit helper, with
-two function pointers in the block (`+24` and `+28`, one of them the identity
-thread's own entry). The kernel fails it with `STATUS_DEVICE_NOT_CONNECTED`;
-the caller turns that into `ERROR_DEVICE_NOT_CONNECTED` and carries on, and
-the frame feed is unaffected.
+One more request appears in a sensor run: **code 36** (0x24), the read-back
+counterpart of code 35. Both senders are inside the colour auto-exposure
+manager (0x82d28508 and 0x82d28844): they set only `+0 = 36` and `+20 = 0` in
+a 144-byte block, submit it synchronously, and copy the answer back into the
+per-stream settings at `g+1712 + 388*i` and `g+1804 + 388*i`. Everything else
+the kernel logs from that block is uninitialised stack, not arguments. The
+kernel fails it with `STATUS_DEVICE_NOT_CONNECTED`; the caller turns that into
+`ERROR_DEVICE_NOT_CONNECTED` and carries on, and the frame feed is
+unaffected.
 
 ## Message table (app 0xFE)
 
@@ -286,9 +289,12 @@ dwords; the completion routine at +20, the 0x80000000 stream flag at +28, the
 - Depth: one physically contiguous 0x258000-byte allocation (`g+104`, via
   0x82ae0658 → 0x831b2638 with attributes 0x8C9C0000, then
   `MmSetAddressProtect(..., 4)`), split into **four 640x480 16-bit frames of
-  0x96000 bytes**; the whole allocation is also bound as a 1-D
-  `k_16_16_16_16` texture (format word 0x1A22005A, 307,200 texels) so the ST
-  shaders can sample any slot. Four 128-byte descriptors at `g+128 + 128*i`
+  0x96000 bytes**; the whole allocation is also bound as **one 1-D
+  `k_16_16_16_16` texture 307,200 texels wide** (0x82d25578, format word
+  0x1A22005A) so the ST shaders can sample any slot. That width is what makes
+  xenia's wide-1D row cap matter: at 8192 texels per row it needs 38 rows, and
+  a cap below that leaves the tail of the ring unmaterialised
+  (`kTexture1DWideMaxRows`, `src/xenia/gpu/xenos.h`). Four 128-byte descriptors at `g+128 + 128*i`
   hold the request block at `+8` (so `request = descriptor + 8`), the
   completion routine 0x82d24360 at `+28`, image type 4 at `+32`, the slot
   address at `+36` and `+100`, 0x96000 at `+40`, and the slot offset at `+104`.
@@ -324,7 +330,19 @@ The ring is also bound as a `k_16_16_16_16` texture whose format word
 (0x1A22005A) has endianness 1 = 8-in-16, i.e. the GPU byte-swaps every
 halfword on its way in, so the ring holds **big-endian** 16-bit values;
 xenia writes it with `xe::copy_and_swap_16_aligned`
-(`kRingIsBigEndian` in `src/xenia/kernel/xam/nui_camera.cc`).
+(`kRingIsBigEndian` in `src/xenia/kernel/xam/nui_camera.cc`). That fetch
+constant also has `sign = kUnsigned` and `num_format = 1`, so a raw value
+reaches the shader as a plain integer 0..65535 with no player-index field in
+it; ST adds the player index downstream.
+
+**The three 8192-entry lookup textures are fetched as *signed* integers.**
+The two depth tables (`g+8652`, `g+8708`) are created with format word
+0x1A22AA58, whose four sign fields are all `kSigned`, and the remap table
+(`g+8764`) with 0x1A220058. So a table entry arrives at the shader as a value
+in -32768..32767: **32767 is the ceiling, not 65535**, and the runtime's own
+"no reading" marker 0x8000 (0x82d239a4, stored at 0x82d239f0) is simply the
+most negative integer rather than a separate flag bit. The code-11 builder
+confirms it by sign-extending each entry with `extsh` (0x82d237ec).
 
 The lookup table's contents are built by the runtime from the calibration
 answer, so xenia controls both sides: it delivers the table index for a
@@ -353,9 +371,14 @@ Two paths, chosen by the code-13 version answer:
   (0x82d23a98..0x82d23e60 via 0x82d20b98).
 
 Both paths therefore produce depth in units of 1/16 of whatever unit the
-parameters use; with millimetre parameters the 16-bit table holds `mm * 16`
-(4095 mm fits). The exact unit is an open question until a sensor answer is
-seen (see below). `XamNuiGetDepthCalibration` is not imported by this title.
+parameters use, and an entry is read back signed, so the unit cannot be
+millimetres: `mm * 16` caps the sensor at 2047.9 mm and makes 4000 mm arrive
+as -1536. xenia uses **centimetres** (`kLutDepthUnitMm = 0.1`), which puts
+4000 mm at 6400, a quarter of the ceiling, while still resolving 1/16 cm =
+0.625 mm. Any unit of at least 1.96 mm would fit; centimetres are deduced from
+the ceiling and from the millimetres the NUI skeleton API works in
+(the runtime converts the floor plane's W from mm to m at 0x82d23230), not
+observed. `XamNuiGetDepthCalibration` is not imported by this title.
 
 xenia answers code 13 with version 5.1 and therefore takes the code-14 path.
 Folding `k`, `w` and `h` into the expression leaves `LUT[i] = A - B/i`, a
@@ -366,9 +389,16 @@ widest table step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm at
 400 mm. Raw 0 and anything from 4000 up are "no reading" through the runtime's
 own remap rule; raw values below 1974 would overflow the 16-bit entry, and the
 encoder never produces one. The values are `a = 1`, `b = -30007.50375187594`,
-`c = -3202.8009004502255`, `d = 1`, `w = 640`, `h = 480`, and the registration
-integers the runtime turns into shader constants are zeroed, because nothing
-is known about them.
+`c = -3202.8009004502255`, `d = 1`, `w = 640`, `h = 480` (with
+`kLutDepthUnitMm` folded into `c` and `d`), and the registration integers the
+runtime turns into shader constants are zeroed, because nothing is known about
+them. Zeroing them is safe: the helper that turns them into the twenty
+constants at `g+8568`/`g+8608` (0x82d20b98) is multiply-and-add only, with no
+division, so zeros cannot become NaN or infinity, and the code-11 path
+deliberately `memset`s eight of those same constants to zero on every
+old-firmware sensor (0x82d236a4, 0x82d236b4). They feed
+`g_SensorDepthToRegistrationXShift`, which only appears in the `st\cdrp\`
+depth-to-colour shaders, never in the `st\exemplar\` classifier.
 
 ### Notification bits
 
@@ -436,18 +466,17 @@ part of the tree.
 
 ## Open questions
 
-1. Bit placement of the raw value inside the 16-bit ring slot, and the depth
-   unit of the calibration parameters (mm vs. m): needs one real code 11/14
-   answer or one real frame from a console. xenia writes the table index
-   low-aligned with millimetre parameters; each reading is a one-line switch
-   (`kLutIndexSlotShift` and `kLutDepthUnitMm` in
-   `src/xenia/nui/nui_depth_convert.h`), and so is the ring's byte order
-   (`kRingIsBigEndian` in `src/xenia/kernel/xam/nui_camera.cc`). A millimetre
-   table sets bit 15 of an entry past 2048 mm, which matters if the tracker
-   reads the runtime's 0x8000 "no reading" marker as a sign bit.
-2. Camera request code 36 (0x24), issued three times by the identity thread
-   with two function pointers in its block; xenia fails it and nothing seems
-   to depend on it.
+1. The exact unit of the calibration parameters. The 32767 ceiling rules out
+   millimetres and the shader's own scale is inside the compiled Xenos
+   microcode (0x8203e033, 0x8203e7e3), so centimetres remain a deduction:
+   `kLutDepthUnitMm` in `src/xenia/nui/nui_depth_convert.h` is the one line
+   that expresses it. The ring's byte order and the raw value's placement are
+   no longer open - both are decoded from the fetch constants above.
+2. Why the title's skeletal tracker never processes a frame. With frames
+   flowing and `NuiSkeletonTrackingEnable` called, the runtime still writes no
+   `NUI_SKELETON_FRAME` (its ring at `g+2672` stays untouched) and the guest
+   binds no 1-D texture at all, i.e. neither the depth ring nor the three
+   lookup tables ever reach the GPU as a sampler.
 3. What the code-25/15 timing values and the thirteen code-11 doubles mean;
    the frame feed runs with zeros for timing and the parameter path (code 14)
    for depth.

@@ -60,16 +60,25 @@ struct LutCalibration {
 // The runtime's table entries count sixteenths of the calibration's unit.
 constexpr double kLutEntriesPerUnit = 16.0;
 
-// Switch (inferred, not observed): the unit the calibration parameters are
-// expressed in. Millimetres put a depth of 4000 mm at 64000 in the table,
-// which is the largest the runtime's 16-bit entries can hold; if the tracker
-// sees nothing, 0.001 makes the parameters metres instead. Nothing else has
-// to change: the raw values the ring carries are the same either way. Note
-// that metres are not an equally good answer, only a different one: a table
-// entry becomes depth_m * 16, i.e. one step of 62.5 mm across the whole
-// window instead of the 0.9 to 3.6 mm below, so a tracker that stays blind
-// with metres has not been proven to dislike millimetres.
-constexpr double kLutDepthUnitMm = 1.0;
+// The largest entry the guest can read back. The runtime binds its lookup
+// tables with all four sign fields set to kSigned and an integer number
+// format (D3DFORMAT 0x1A22AA58), so the shader receives each entry as a
+// signed 16-bit integer: anything above this is negative, and the runtime's
+// own "no reading" marker 0x8000 is the most negative value rather than a
+// separate flag bit.
+constexpr uint16_t kLutEntryMax = 32767;
+
+// The unit the calibration parameters are expressed in, in millimetres. It
+// cannot be millimetres themselves: an entry is sixteenths of this unit and
+// the guest reads entries as signed 16-bit integers (kLutEntryMax), so
+// millimetres would cap the sensor at 2047.9 mm and make 4000 mm arrive as
+// -1536. Centimetres are the coarsest reading that keeps the whole window
+// positive with room to spare - 4000 mm becomes 6400, a quarter of the
+// ceiling - while still resolving 1/16 cm = 0.625 mm, finer than the table's
+// own 0.9 to 3.6 mm steps. Any unit of at least 1.96 mm would fit; this one
+// is a deduction from the ceiling and from the millimetres the NUI skeleton
+// API works in, not an observation, so it stays a one-line switch.
+constexpr double kLutDepthUnitMm = 0.1;
 
 // Switch (inferred, not observed): how the raw value sits in a 16-bit ring
 // slot. The runtime indexes its lookup table with the value itself, so 0

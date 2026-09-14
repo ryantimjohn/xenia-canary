@@ -264,6 +264,13 @@ X_STATUS NuiCamera::HandleGetDepthParameters(uint32_t request_ptr) {
   block->d = calibration.d;
   block->w = calibration.w;
   block->h = calibration.h;
+  // Always said once per run: whether the far end of the depth window still
+  // fits in an entry the guest can read back as a positive number.
+  const uint16_t far_entry =
+      xe::nui::LutEntryFromIndex(xe::nui::kLutIndexAtMaxDepth);
+  XELOGI("NUI: depth table entry for {} mm is {}, ceiling {}{}",
+         xe::nui::kLutDepthMaxMm, far_entry, xe::nui::kLutEntryMax,
+         far_entry > xe::nui::kLutEntryMax ? " (NEGATIVE to the shader)" : "");
   if (cvars::nui_log_messages) {
     XELOGI(
         "NUI: depth calibration a={} b={} c={} d={} w={} h={}, raw {}..{} "

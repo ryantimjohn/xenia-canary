@@ -997,8 +997,20 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   auto rb_copy_control = regs.Get<reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
 
+  // kRaw, kConvert and kConstantOne are all driven identically from here on:
+  // nothing below this point reads copy_command again, so the field only
+  // decides whether a resolve happens at all. What kConstantOne asks the
+  // hardware for is documented nowhere in this tree - its name suggests
+  // writing a constant of one rather than copying EDRAM, and that reading is
+  // as open as the one where it is a variant of the copy - so accepting it
+  // here is not an implementation of it. It is the choice between running the
+  // same resolve the other two commands get and doing nothing at all, and
+  // 4D5308ED's skeletal tracker resolves this way for every frame of its
+  // classification pipeline. kNull stays refused: nothing is known about it
+  // and no title has been seen using it.
   if (rb_copy_control.copy_command != xenos::CopyCommand::kRaw &&
-      rb_copy_control.copy_command != xenos::CopyCommand::kConvert) {
+      rb_copy_control.copy_command != xenos::CopyCommand::kConvert &&
+      rb_copy_control.copy_command != xenos::CopyCommand::kConstantOne) {
     XELOGE(
         "Unsupported resolve copy command {}. Report the game to Xenia "
         "developers",

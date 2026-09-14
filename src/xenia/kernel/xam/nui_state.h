@@ -138,10 +138,17 @@ class NuiState {
   std::string DumpMessageBuffer(uint32_t buffer_ptr,
                                 uint32_t buffer_length) const;
 
+  // Hex dump of length bytes of guest memory, cut short at the end of the
+  // page or heap they start in.
+  std::string DumpGuestBytes(uint32_t address, uint32_t length) const;
+
   // True when length bytes can really be read from the guest at address. A
   // message pointer comes from the title unvetted, and an address inside a
   // heap can still sit on pages that are not committed or not readable.
   bool IsGuestRangeReadable(uint32_t address, uint32_t length) const;
+
+  // True when length bytes at address can be written as well as read.
+  bool IsGuestRangeWritable(uint32_t address, uint32_t length) const;
 
   KernelState* kernel_state_;
 

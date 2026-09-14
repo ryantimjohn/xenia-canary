@@ -44,6 +44,10 @@ struct NuiCameraRequest {
 };
 static_assert(sizeof(NuiCameraRequest) == 36, "Size matters");
 
+// A state query (code 0) is only the code and the state that comes back in
+// arg0; the runtime builds it on its stack with nothing after those 8 bytes.
+constexpr uint32_t kNuiCameraQueryStateRequestSize = 8;
+
 // Request codes as issued by NUI runtime 2.0.11775; the names describe what
 // the title does with each one, not what the kernel calls them.
 enum NuiCameraRequestCode : uint32_t {

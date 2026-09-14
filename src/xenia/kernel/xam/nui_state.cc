@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 
@@ -179,7 +180,7 @@ void NuiState::MarkKinectInitialized() {
 }
 
 X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
-                                      uint32_t buffer_length) {
+                                       uint32_t buffer_length) {
   X_HRESULT result = X_E_FAIL;
   bool known = true;
   switch (message) {
@@ -278,40 +279,49 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
 }
 
 X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {
-  if (!IsGuestRangeReadable(request_ptr, sizeof(NuiCameraRequest))) {
+  // The code comes first, and how much of the block exists depends on it.
+  auto* memory = kernel_state_->memory();
+  if (!IsGuestRangeReadable(request_ptr, sizeof(uint32_t))) {
     XELOGW("NUI: camera request at {:08X} is not readable", request_ptr);
     return X_STATUS_INVALID_PARAMETER;
   }
-  auto* request =
-      kernel_state_->memory()->TranslateVirtual<NuiCameraRequest*>(request_ptr);
-  const uint32_t code = request->code;
+  const uint32_t code =
+      xe::load_and_swap<uint32_t>(memory->TranslateVirtual(request_ptr));
+  const uint32_t request_size = code == kNuiCameraRequestQueryState
+                                    ? kNuiCameraQueryStateRequestSize
+                                    : sizeof(NuiCameraRequest);
 
   X_STATUS result = X_STATUS_DEVICE_NOT_CONNECTED;
   bool log = cvars::nui_log_messages;
   switch (code) {
     case kNuiCameraRequestQueryState: {
+      // The answer goes back into the block, so it has to be writable.
+      if (!IsGuestRangeWritable(request_ptr, request_size)) {
+        XELOGW("NUI: camera state request at {:08X} is not writable",
+               request_ptr);
+        return X_STATUS_INVALID_PARAMETER;
+      }
       // There is no frame feed yet, so the camera is reported absent even when
       // a sensor is attached. The runtime polls this every 30 ms until the
       // state changes, so the answer is only logged when it changes.
       const uint32_t state = kNuiCameraDeviceNotPresent;
-      request->arg0 = state;
+      xe::store_and_swap<uint32_t>(
+          memory->TranslateVirtual(request_ptr +
+                                   offsetof(NuiCameraRequest, arg0)),
+          state);
       result = X_STATUS_SUCCESS;
       log = log && last_logged_camera_state_.exchange(
                        state, std::memory_order_relaxed) != state;
     } break;
     default: {
-      // Anything else assumes the camera is there. Without one the runtime
-      // never gets this far, so seeing it is worth a warning.
-      XELOGW("NUI: camera request {} ({}) without a camera = {:08X} [{}]", code,
-             NuiCameraRequestCodeName(code), result,
-             DumpMessageBuffer(request_ptr, sizeof(NuiCameraRequest)));
-      log = false;
+      // Anything else assumes the camera is there; the runtime only gets this
+      // far without one through paths that do not check the state first.
     } break;
   }
   if (log) {
     XELOGI("NUI: camera request {} ({}) at {:08X} = {:08X} [{}]", code,
            NuiCameraRequestCodeName(code), request_ptr, result,
-           DumpMessageBuffer(request_ptr, sizeof(NuiCameraRequest)));
+           DumpGuestBytes(request_ptr, request_size));
   }
   return result;
 }
@@ -328,38 +338,55 @@ bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {
          xe::memory::PageAccess::kNoAccess;
 }
 
+bool NuiState::IsGuestRangeWritable(uint32_t address, uint32_t length) const {
+  if (!address || !length) {
+    return false;
+  }
+  auto* heap = kernel_state_->memory()->LookupHeap(address);
+  if (!heap) {
+    return false;
+  }
+  const auto access = heap->QueryRangeAccess(address, address + length - 1);
+  return access == xe::memory::PageAccess::kReadWrite ||
+         access == xe::memory::PageAccess::kExecuteReadWrite;
+}
+
 std::string NuiState::DumpMessageBuffer(uint32_t buffer_ptr,
                                         uint32_t buffer_length) const {
-  if (!buffer_ptr) {
+  // The dump is at least kMinimumDumpBytes long, because a pointer-style
+  // message arrives with a length of zero.
+  return DumpGuestBytes(buffer_ptr, std::max(buffer_length, kMinimumDumpBytes));
+}
+
+std::string NuiState::DumpGuestBytes(uint32_t address, uint32_t length) const {
+  if (!address) {
     return "<null>";
   }
-  auto* heap = kernel_state_->memory()->LookupHeap(buffer_ptr);
+  auto* heap = kernel_state_->memory()->LookupHeap(address);
   if (!heap) {
     return "<unmapped>";
   }
 
-  // The dump is at least kMinimumDumpBytes long, because a pointer-style
-  // message arrives with a length of zero. It stops at the end of the heap and
-  // at the end of the page the buffer starts on, which keeps a long buffer
-  // from needing several pages to all be readable at once.
+  // The dump stops at the end of the heap and at the end of the page the
+  // buffer starts on, which keeps a long buffer from needing several pages to
+  // all be readable at once.
   const uint64_t heap_end =
       static_cast<uint64_t>(heap->heap_base()) + heap->heap_size();
   const uint64_t page_end =
-      (static_cast<uint64_t>(buffer_ptr) / heap->page_size() + 1) *
+      (static_cast<uint64_t>(address) / heap->page_size() + 1) *
       heap->page_size();
   const uint64_t limit = std::min(heap_end, page_end);
-  const uint64_t available = limit > buffer_ptr ? limit - buffer_ptr : 0;
-  const uint32_t length = static_cast<uint32_t>(std::min<uint64_t>(
-      std::max(buffer_length, kMinimumDumpBytes), available));
+  const uint64_t available = limit > address ? limit - address : 0;
+  length = static_cast<uint32_t>(std::min<uint64_t>(length, available));
   if (!length) {
     return "<empty>";
   }
-  if (!IsGuestRangeReadable(buffer_ptr, length)) {
+  if (!IsGuestRangeReadable(address, length)) {
     return "<unreadable>";
   }
 
   const auto* bytes =
-      kernel_state_->memory()->TranslateVirtual<const uint8_t*>(buffer_ptr);
+      kernel_state_->memory()->TranslateVirtual<const uint8_t*>(address);
   std::string dump;
   dump.reserve(length * 3);
   for (uint32_t i = 0; i < length; i++) {

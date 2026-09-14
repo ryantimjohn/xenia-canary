@@ -32,6 +32,9 @@ TEST_CASE("NuiCameraRequest fields sit where the NUI runtime writes them",
   CHECK(offsetof(NuiCameraRequest, buffer) == 28);
   CHECK(offsetof(NuiCameraRequest, length) == 32);
   CHECK(sizeof(NuiCameraRequest) == 36);
+  // A state query ends right after the field that receives the state.
+  CHECK(kNuiCameraQueryStateRequestSize ==
+        offsetof(NuiCameraRequest, arg0) + sizeof(uint32_t));
 }
 
 TEST_CASE("NuiCameraRequest parses a big-endian queue-buffer request",
@@ -62,8 +65,8 @@ TEST_CASE("NuiCameraRequest parses a big-endian queue-buffer request",
 }
 
 TEST_CASE("Every known camera request code has a name", "[nui][camera]") {
-  const uint32_t known_codes[] = {0, 2, 5, 11, 13, 14, 15, 24, 25, 27, 30, 33,
-                                  35};
+  const uint32_t known_codes[] = {0,  2,  5,  11, 13, 14, 15,
+                                  24, 25, 27, 30, 33, 35};
   for (uint32_t code : known_codes) {
     CHECK(std::string(NuiCameraRequestCodeName(code)) != "unknown");
   }

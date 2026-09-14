@@ -534,18 +534,26 @@ bool CopyGuestFileToHost(vfs::Entry* entry,
 // Mounts the content package file at a guest path under root_name, the way
 // XamContentCreate mounts a package from the content directory. Kinect titles
 // use this for the skeletal tracking and identity databases on their disc.
+// Every failure is reported as X_ERROR_FILE_NOT_FOUND, the code every title
+// used to get from the stub this replaces, so a title that handles that code
+// keeps behaving as before; the real reason goes to the log.
 X_RESULT xeXamContentOpenFile(const std::string_view root_name,
                               const std::string_view path,
                               lpdword_t disposition_ptr,
                               lpdword_t license_mask_ptr) {
   if (root_name.empty() || path.empty()) {
-    return X_ERROR_INVALID_PARAMETER;
+    XELOGW("XamContentOpenFile: missing root name or path");
+    return X_ERROR_FILE_NOT_FOUND;
   }
   auto* content_manager = kernel_state()->content_manager();
   if (content_manager->IsContentOpen(root_name)) {
-    return X_ERROR_ALREADY_EXISTS;
+    XELOGW("XamContentOpenFile: root {} is already in use", root_name);
+    return X_ERROR_FILE_NOT_FOUND;
   }
 
+  // A path that does not resolve is the ordinary not-found case (titles try
+  // an update:\ path before the game:\ one), so it is not worth a warning; the
+  // NUI trace line shows it.
   auto* entry = kernel_state()->file_system()->ResolvePath(path);
   if (!entry || (entry->attributes() & vfs::kFileAttributeDirectory)) {
     return X_ERROR_FILE_NOT_FOUND;
@@ -559,16 +567,16 @@ X_RESULT xeXamContentOpenFile(const std::string_view root_name,
       fmt::format("{:08X}", kernel_state()->title_id()) /
       std::string(root_name) / entry->name();
   if (!CopyGuestFileToHost(entry, host_path)) {
-    XELOGE("XamContentOpenFile: could not stage {} at {}", path,
+    XELOGW("XamContentOpenFile: could not stage {} at {}", path,
            xe::path_to_utf8(host_path));
-    return X_ERROR_FUNCTION_FAILED;
+    return X_ERROR_FILE_NOT_FOUND;
   }
 
   auto* package = content_manager->OpenAndMountPackage(host_path, root_name);
   if (!package) {
-    XELOGE("XamContentOpenFile: {} is not a package that can be mounted as {}",
+    XELOGW("XamContentOpenFile: {} is not a package that can be mounted as {}",
            path, root_name);
-    return X_ERROR_FUNCTION_FAILED;
+    return X_ERROR_FILE_NOT_FOUND;
   }
 
   if (disposition_ptr) {
@@ -591,8 +599,8 @@ dword_result_t XamContentOpenFile_entry(
 
   // The flags carry a Win32-style creation disposition in their low nibble;
   // only opening an existing package is supported, which is what titles do.
-  const X_RESULT result = xeXamContentOpenFile(root_name_str, path_str,
-                                               disposition_ptr, license_mask_ptr);
+  const X_RESULT result = xeXamContentOpenFile(
+      root_name_str, path_str, disposition_ptr, license_mask_ptr);
 
   // Kinect titles load their tracking and identity databases through here, so
   // the call belongs in a NUI trace.

@@ -1,0 +1,359 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Xenia Canary. All rights reserved.                          *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#include "xenia/nui/depth_recording.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
+#include "xenia/base/logging.h"
+#include "xenia/nui/depth_frame.h"
+#include "xenia/nui/nui_flags.h"
+#include "xenia/nui/nui_system.h"
+#include "xenia/nui/replay/replay_nui_system.h"
+
+#include "third_party/catch/include/catch.hpp"
+
+DECLARE_int32(log_level);
+
+namespace xe {
+namespace nui {
+namespace test {
+
+namespace {
+
+using namespace std::chrono_literals;
+
+// How many samples one 640x480 depth frame holds, and how many bytes one frame
+// takes up in a recording.
+constexpr size_t kSampleCount =
+    static_cast<size_t>(DepthFrame::kWidth) * DepthFrame::kHeight;
+constexpr size_t kRecordedFrameBytes =
+    sizeof(DepthRecordingFrameHeader) + kSampleCount * sizeof(uint16_t);
+
+// How many frames the recording made by MakeRecording() holds.
+constexpr uint64_t kRecordedFrameCount = 3;
+// How far apart in time those frames are published, so that the recorded
+// timestamps carry a pace a replay can be watched keeping to.
+constexpr std::chrono::milliseconds kRecordedFrameInterval{60};
+
+// A concrete NuiSystem with no backend behind it, so that the recording the
+// base class does on every publish can be driven straight from a test.
+// PublishFrame is protected on the base class; the using-declaration below
+// re-exposes it to this file only.
+class RecordingNuiSystem : public NuiSystem {
+ public:
+  std::string name() const override { return "Test"; }
+
+  bool GetTiltDegrees(int32_t* out_degrees) override { return false; }
+  bool SetTiltDegrees(int32_t degrees) override { return false; }
+
+  using NuiSystem::PublishFrame;
+};
+
+// A file in the host's temporary directory that is taken away again when the
+// test that asked for it ends.
+class ScopedTempFile {
+ public:
+  explicit ScopedTempFile(const std::string& file_name) {
+    std::error_code error_code;
+    path_ = std::filesystem::temp_directory_path(error_code) / file_name;
+    std::filesystem::remove(path_, error_code);
+  }
+
+  ~ScopedTempFile() {
+    std::error_code error_code;
+    std::filesystem::remove(path_, error_code);
+  }
+
+  const std::filesystem::path& path() const { return path_; }
+  std::string utf8_path() const { return xe::path_to_utf8(path_); }
+
+ private:
+  std::filesystem::path path_;
+};
+
+// The recorder and the replay announce themselves in the log, and two of the
+// tests below hand the replay files it is meant to complain about. None of
+// that belongs in the test suite's output.
+class ScopedSilentLog {
+ public:
+  ScopedSilentLog() : saved_log_level_(cvars::log_level) {
+    cvars::log_level = static_cast<int32_t>(LogLevel::Disabled);
+  }
+
+  ~ScopedSilentLog() { cvars::log_level = saved_log_level_; }
+
+ private:
+  int32_t saved_log_level_;
+};
+
+// Puts the two recording cvars back the way the test found them.
+class ScopedRecordingCvars {
+ public:
+  ScopedRecordingCvars()
+      : record_(cvars::nui_record), replay_(cvars::nui_replay) {}
+
+  ~ScopedRecordingCvars() {
+    cvars::nui_record = record_;
+    cvars::nui_replay = replay_;
+  }
+
+ private:
+  std::string record_;
+  std::string replay_;
+};
+
+// A frame whose samples differ from those of every other seed, so that a frame
+// read back out of a recording can be told apart from its neighbours.
+std::vector<uint16_t> MakePattern(uint16_t seed) {
+  std::vector<uint16_t> samples(kSampleCount);
+  for (size_t i = 0; i < kSampleCount; ++i) {
+    samples[i] = static_cast<uint16_t>(i * 3 + seed * 7 + 1);
+  }
+  return samples;
+}
+
+// What one frame was published as, so that the bytes on disk can be held
+// against it.
+struct PublishedFrame {
+  uint64_t sequence;
+  uint64_t timestamp_us;
+  std::vector<uint16_t> samples;
+};
+
+// Publishes kRecordedFrameCount frames through a NuiSystem, each with its own
+// pattern, and returns what was published. The caller points cvars::nui_record
+// at the file they are to be recorded to first.
+std::vector<PublishedFrame> MakeRecording() {
+  std::vector<PublishedFrame> published;
+  RecordingNuiSystem system;
+  for (uint64_t i = 0; i < kRecordedFrameCount; ++i) {
+    if (i != 0) {
+      std::this_thread::sleep_for(kRecordedFrameInterval);
+    }
+    PublishedFrame published_frame = {};
+    published_frame.samples = MakePattern(static_cast<uint16_t>(i));
+    auto frame = std::make_shared<DepthFrame>();
+    frame->depth_mm = published_frame.samples;
+    system.PublishFrame(std::move(frame));
+
+    const auto latest = system.AcquireLatestDepthFrame();
+    REQUIRE(latest != nullptr);
+    published_frame.sequence = latest->sequence;
+    published_frame.timestamp_us = latest->timestamp_us;
+    published.push_back(std::move(published_frame));
+  }
+  // Shutdown() is what flushes and closes the recording.
+  system.Shutdown();
+  return published;
+}
+
+// Reads a whole file, or an empty vector when it cannot be read.
+std::vector<uint8_t> ReadWholeFile(const std::filesystem::path& path) {
+  std::vector<uint8_t> bytes;
+  FILE* file = xe::filesystem::OpenFile(path, "rb");
+  if (!file) {
+    return bytes;
+  }
+  if (xe::filesystem::Seek(file, 0, SEEK_END)) {
+    const int64_t size = xe::filesystem::Tell(file);
+    if (size > 0 && xe::filesystem::Seek(file, 0, SEEK_SET)) {
+      bytes.resize(static_cast<size_t>(size));
+      if (fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
+        bytes.clear();
+      }
+    }
+  }
+  fclose(file);
+  return bytes;
+}
+
+// Writes a file whole, returning false when it could not be written.
+bool WriteWholeFile(const std::filesystem::path& path,
+                    const std::vector<uint8_t>& bytes) {
+  FILE* file = xe::filesystem::OpenFile(path, "wb");
+  if (!file) {
+    return false;
+  }
+  const bool written =
+      fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+  fclose(file);
+  return written;
+}
+
+// The bytes of a recording holding frame_count frames of nothing but a header,
+// with the given magic in front of it.
+std::vector<uint8_t> MakeRecordingBytes(const char magic[8],
+                                        size_t frame_count) {
+  std::vector<uint8_t> bytes(sizeof(DepthRecordingHeader) +
+                             frame_count * kRecordedFrameBytes);
+  DepthRecordingHeader header = {};
+  std::memcpy(header.magic, magic, sizeof(header.magic));
+  header.width = DepthFrame::kWidth;
+  header.height = DepthFrame::kHeight;
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  return bytes;
+}
+
+}  // namespace
+
+TEST_CASE("NuiSystem records every published depth frame",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-record-test.xdepth");
+  cvars::nui_record = recording.utf8_path();
+
+  const std::vector<PublishedFrame> published = MakeRecording();
+  REQUIRE(published.size() == kRecordedFrameCount);
+
+  const std::vector<uint8_t> bytes = ReadWholeFile(recording.path());
+  REQUIRE(bytes.size() == sizeof(DepthRecordingHeader) +
+                              kRecordedFrameCount * kRecordedFrameBytes);
+
+  DepthRecordingHeader header = {};
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  CHECK(std::memcmp(header.magic, kDepthRecordingMagic, sizeof(header.magic)) ==
+        0);
+  CHECK(header.width == DepthFrame::kWidth);
+  CHECK(header.height == DepthFrame::kHeight);
+  CHECK(header.reserved[0] == 0);
+  CHECK(header.reserved[1] == 0);
+
+  for (size_t i = 0; i < published.size(); ++i) {
+    INFO("recorded frame " << i);
+    const size_t offset =
+        sizeof(DepthRecordingHeader) + i * kRecordedFrameBytes;
+    DepthRecordingFrameHeader frame_header = {};
+    std::memcpy(&frame_header, bytes.data() + offset, sizeof(frame_header));
+    CHECK(frame_header.sequence == published[i].sequence);
+    CHECK(frame_header.timestamp_us == published[i].timestamp_us);
+    CHECK(std::memcmp(bytes.data() + offset + sizeof(frame_header),
+                      published[i].samples.data(),
+                      kSampleCount * sizeof(uint16_t)) == 0);
+  }
+}
+
+TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-replay-test.xdepth");
+  cvars::nui_record = recording.utf8_path();
+  const std::vector<PublishedFrame> published = MakeRecording();
+  REQUIRE(published.size() == kRecordedFrameCount);
+
+  // Stop recording before replaying, or the replay would record over the very
+  // file it is reading from.
+  cvars::nui_record.clear();
+  cvars::nui_replay = recording.utf8_path();
+  CHECK(replay::ReplayNuiSystem::IsAvailable());
+
+  replay::ReplayNuiSystem system;
+  REQUIRE(system.Setup(nullptr) == X_STATUS_SUCCESS);
+
+  const auto ready_deadline = std::chrono::steady_clock::now() + 5s;
+  while (system.device_status() != NuiSystem::DeviceStatus::kReady &&
+         std::chrono::steady_clock::now() < ready_deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  CHECK(system.device_status() == NuiSystem::DeviceStatus::kReady);
+
+  // The worker publishes the recording's frames in file order and starts the
+  // file over when it runs out, so the frame published as sequence n always
+  // carries the recording's frame (n - 1) % kRecordedFrameCount, whatever the
+  // pacing and the scheduler make of the timing. Sequence 4 is the first frame
+  // of the recording coming round again.
+  uint64_t sequence = 0;
+  int reads = 0;
+  while (sequence <= kRecordedFrameCount && reads < 20) {
+    REQUIRE(system.WaitForFrame(sequence, 5000ms));
+    const auto frame = system.AcquireLatestDepthFrame();
+    REQUIRE(frame != nullptr);
+    sequence = frame->sequence;
+    INFO("replayed frame " << sequence);
+    CHECK(frame->depth_mm ==
+          published[(sequence - 1) % kRecordedFrameCount].samples);
+    ++reads;
+  }
+  CHECK(sequence > kRecordedFrameCount);
+
+  // A title's tilt request has no motor to reach, but it has to look as if it
+  // took effect all the same.
+  CHECK(system.SetTiltDegrees(19));
+  int32_t tilt_degrees = 0;
+  CHECK(system.GetTiltDegrees(&tilt_degrees));
+  CHECK(tilt_degrees == 19);
+  CHECK(system.SetTiltDegrees(100));
+  CHECK(system.GetTiltDegrees(&tilt_degrees));
+  CHECK(tilt_degrees == 27);
+
+  const auto shutdown_start = std::chrono::steady_clock::now();
+  system.Shutdown();
+  CHECK(std::chrono::steady_clock::now() - shutdown_start < 2000ms);
+}
+
+TEST_CASE("ReplayNuiSystem is unavailable without a recording",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+
+  cvars::nui_replay = "";
+  CHECK_FALSE(replay::ReplayNuiSystem::IsAvailable());
+
+  ScopedTempFile missing("xenia-nui-missing-test.xdepth");
+  cvars::nui_replay = missing.utf8_path();
+  CHECK_FALSE(replay::ReplayNuiSystem::IsAvailable());
+}
+
+TEST_CASE("ReplayNuiSystem refuses a file it cannot play",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+
+  ScopedTempFile bad_magic("xenia-nui-bad-magic-test.xdepth");
+  REQUIRE(WriteWholeFile(bad_magic.path(), MakeRecordingBytes("NOTADEPT", 1)));
+  cvars::nui_replay = bad_magic.utf8_path();
+  CHECK(replay::ReplayNuiSystem::IsAvailable());
+  {
+    replay::ReplayNuiSystem system;
+    CHECK(system.Setup(nullptr) == X_STATUS_UNSUCCESSFUL);
+    system.Shutdown();
+  }
+
+  // A recording an emulator was killed in the middle of the first frame of has
+  // nothing whole to play.
+  ScopedTempFile no_frames("xenia-nui-no-frames-test.xdepth");
+  std::vector<uint8_t> bytes = MakeRecordingBytes(kDepthRecordingMagic, 0);
+  bytes.resize(sizeof(DepthRecordingHeader) + sizeof(DepthRecordingFrameHeader),
+               0);
+  REQUIRE(WriteWholeFile(no_frames.path(), bytes));
+  cvars::nui_replay = no_frames.utf8_path();
+  {
+    replay::ReplayNuiSystem system;
+    CHECK(system.Setup(nullptr) == X_STATUS_UNSUCCESSFUL);
+    system.Shutdown();
+  }
+}
+
+}  // namespace test
+}  // namespace nui
+}  // namespace xe

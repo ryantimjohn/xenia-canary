@@ -10,10 +10,13 @@
 #include "xenia/nui/nui_system.h"
 
 #include <cstddef>
+#include <cstring>
 #include <utility>
 
 #include "xenia/base/assert.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/nui/depth_recording.h"
 #include "xenia/nui/nui_flags.h"
 
 namespace xe {
@@ -21,7 +24,11 @@ namespace nui {
 
 NuiSystem::NuiSystem() = default;
 
-NuiSystem::~NuiSystem() = default;
+NuiSystem::~NuiSystem() {
+  // Shutdown() is what normally closes a recording. This only catches an
+  // instance that was dropped without one.
+  StopRecording();
+}
 
 X_STATUS NuiSystem::Setup(kernel::KernelState* kernel_state) {
   kernel_state_ = kernel_state;
@@ -35,6 +42,9 @@ X_STATUS NuiSystem::Setup(kernel::KernelState* kernel_state) {
 }
 
 void NuiSystem::Shutdown() {
+  // A backend stops its worker before it calls us, so no further frame can
+  // arrive and the recording can be closed for good.
+  StopRecording();
   // The emulator destroys us right after this returns, so nobody may still be
   // parked on our condition variable or holding a callback into us by then.
   {
@@ -83,6 +93,17 @@ void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
               frame->height == DepthFrame::kHeight);
   assert_true(frame->depth_mm.size() ==
               static_cast<size_t>(frame->width) * frame->height);
+
+  // Recording holds its lock across the stamping as well as the write, so that
+  // two publishers cannot put their frames in the file the other way round
+  // from their sequence numbers.
+  std::unique_lock<std::mutex> record_lock(record_mutex_, std::defer_lock);
+  std::shared_ptr<const DepthFrame> frame_to_record;
+  if (!cvars::nui_record.empty()) {
+    record_lock.lock();
+    frame_to_record = frame;
+  }
+
   {
     // Both stamps are taken under the lock so that they cannot disagree about
     // the order in which two publishers got here.
@@ -97,6 +118,68 @@ void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
     latest_sequence_.store(sequence, std::memory_order_release);
   }
   frame_published_.notify_all();
+
+  // 600 KiB of disk write per frame is far too much to make anyone waiting for
+  // a frame sit through, so it happens out here with frame_mutex_ let go of.
+  if (frame_to_record) {
+    RecordFrame(*frame_to_record);
+  }
+}
+
+void NuiSystem::RecordFrame(const DepthFrame& frame) {
+  if (recording_abandoned_) {
+    return;
+  }
+  if (!record_file_) {
+    record_path_ = cvars::nui_record;
+    record_file_ = xe::filesystem::OpenFile(xe::to_path(record_path_), "wb");
+    if (!record_file_) {
+      recording_abandoned_ = true;
+      XELOGE("NUI: could not open {} to record depth frames to.", record_path_);
+      return;
+    }
+    XELOGI("NUI: recording depth frames to {}", record_path_);
+    DepthRecordingHeader header = {};
+    std::memcpy(header.magic, kDepthRecordingMagic, sizeof(header.magic));
+    header.width = frame.width;
+    header.height = frame.height;
+    if (fwrite(&header, sizeof(header), 1, record_file_) != 1) {
+      AbandonRecording();
+      return;
+    }
+  }
+
+  DepthRecordingFrameHeader frame_header = {};
+  frame_header.sequence = frame.sequence;
+  frame_header.timestamp_us = frame.timestamp_us;
+  const size_t sample_bytes = frame.depth_mm.size() * sizeof(uint16_t);
+  if (fwrite(&frame_header, sizeof(frame_header), 1, record_file_) != 1 ||
+      fwrite(frame.depth_mm.data(), 1, sample_bytes, record_file_) !=
+          sample_bytes) {
+    AbandonRecording();
+    return;
+  }
+  ++recorded_frame_count_;
+}
+
+void NuiSystem::AbandonRecording() {
+  XELOGE("NUI: writing to {} failed after {} depth frames; recording stopped.",
+         record_path_, recorded_frame_count_);
+  recording_abandoned_ = true;
+  fclose(record_file_);
+  record_file_ = nullptr;
+}
+
+void NuiSystem::StopRecording() {
+  std::lock_guard<std::mutex> lock(record_mutex_);
+  if (!record_file_) {
+    return;
+  }
+  fflush(record_file_);
+  fclose(record_file_);
+  record_file_ = nullptr;
+  XELOGI("NUI: recorded {} depth frames to {}", recorded_frame_count_,
+         record_path_);
 }
 
 void NuiSystem::SetDeviceStatus(DeviceStatus status) {

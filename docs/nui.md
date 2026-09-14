@@ -400,6 +400,35 @@ runtime polls it every 30 ms). `--nui_show_depth_preview=true` shows the host
 depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt and
 `--nui_allow_tilt=false` ignores tilt requests.
 
+### Recording and replaying a session
+
+A Kinect session needs somebody standing in front of the sensor, which makes
+every experiment on the guest tracker cost a person. Record one session and
+replay it instead:
+
+```
+xenia_canary.exe <iso> --nui=kinect  --nui_record=person.xdepth
+xenia_canary.exe <iso> --nui=replay  --nui_replay=person.xdepth
+```
+
+`--nui_record=<file>` writes every depth frame the host publishes, whatever the
+backend, to `<file>`; it costs about 18 MB/s, so a two minute session is a bit
+over 2 GB. `--nui=replay` publishes the frames of `--nui_replay=<file>` back in
+order, paced by their recorded timestamps and looping when the file ends, and
+answers tilt requests as if a motor had obeyed them. The replay backend is only
+"available" when `--nui_replay` names a file that exists, so `--nui=any` never
+picks it by accident.
+
+A recording (`.xdepth`) is a 24-byte file header - `XNUIDEP1`, then the frame
+width and height as two `uint32` and two reserved zero `uint32` - followed by
+one 16-byte frame header (`uint64` sequence, `uint64` timestamp in
+microseconds) and `width * height` `uint16` millimetre samples per frame. Every
+field is host endian (little endian), a sample of 0 means the sensor had no
+reading, and the file is valid after any number of complete frames: a reader
+ignores a trailing frame that was cut short when the emulator was killed.
+`src/xenia/nui/depth_recording.h` is the format; the recorder itself lives in
+`NuiSystem::PublishFrame`.
+
 Reverse-engineering helpers live in the Kinect plan workspace
 (`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not
 part of the tree.

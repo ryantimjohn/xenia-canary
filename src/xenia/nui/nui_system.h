@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -115,6 +116,16 @@ class NuiSystem {
   kernel::KernelState* kernel_state_ = nullptr;
 
  private:
+  // Appends one published frame to the recording asked for by the nui_record
+  // cvar, opening the file and writing its header on the first frame. Called
+  // with record_mutex_ held and frame_mutex_ released.
+  void RecordFrame(const DepthFrame& frame);
+  // Reports that the recording cannot be written any further and closes it.
+  // Called with record_mutex_ held.
+  void AbandonRecording();
+  // Flushes and closes the recording, if one is open.
+  void StopRecording();
+
   mutable std::mutex frame_mutex_;
   std::condition_variable frame_published_;
   std::shared_ptr<const DepthFrame> latest_frame_;
@@ -122,6 +133,19 @@ class NuiSystem {
   // Set by Shutdown() so that waiters leave instead of parking on an object
   // that is about to be destroyed. Guarded by frame_mutex_.
   bool shutting_down_ = false;
+
+  // The depth recording asked for by the nui_record cvar. This mutex is held
+  // across a whole publish, so that the frames reach the file in the same
+  // order as the sequence numbers they were stamped with; it is taken before
+  // frame_mutex_, never after, and the write itself happens with frame_mutex_
+  // let go of so that it cannot hold up a thread waiting in WaitForFrame().
+  std::mutex record_mutex_;
+  FILE* record_file_ = nullptr;
+  std::string record_path_;
+  uint64_t recorded_frame_count_ = 0;
+  // Set once the recording has been given up on, so that a path that cannot be
+  // opened or written is reported once instead of once per frame.
+  bool recording_abandoned_ = false;
 
   std::atomic<DeviceStatus> device_status_ = {DeviceStatus::kNotPresent};
 

@@ -25,3 +25,13 @@ DEFINE_int32(nui_tilt_override, 1000,
 DEFINE_bool(nui_show_depth_preview, false,
             "Show an overlay with the depth frames fed to the guest.",
             "Kinect");
+
+DEFINE_string(nui_record, "",
+              "Record every published depth frame to this file (raw .xdepth) "
+              "for --nui=replay.",
+              "Kinect");
+
+DEFINE_string(nui_replay, "",
+              "Depth recording (.xdepth) to publish with --nui=replay; loops "
+              "when it ends.",
+              "Kinect");

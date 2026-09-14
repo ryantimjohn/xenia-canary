@@ -70,6 +70,7 @@
 
 // Available NUI (Kinect) systems:
 #include "xenia/nui/nop/nop_nui_system.h"
+#include "xenia/nui/replay/replay_nui_system.h"
 #if XE_PLATFORM_WIN32
 #include "xenia/nui/kinect/kinect_nui_system.h"
 #endif  // XE_PLATFORM_WIN32
@@ -78,17 +79,17 @@
 #define APU_OPTIONS "[any, nop, sdl, xaudio2]"
 #define GPU_OPTIONS "[any, d3d12, vulkan, null]"
 #define HID_OPTIONS "[any, nop, sdl, keyboard, xinput]"
-#define NUI_OPTIONS "[any, kinect, nop]"
+#define NUI_OPTIONS "[any, kinect, replay, nop]"
 #elif XE_PLATFORM_LINUX
 #define APU_OPTIONS "[any, alsa, nop, sdl]"
 #define GPU_OPTIONS "[any, vulkan, null]"
 #define HID_OPTIONS "[any, nop, sdl, keyboard]"
-#define NUI_OPTIONS "[any, nop]"
+#define NUI_OPTIONS "[any, replay, nop]"
 #else
 #define APU_OPTIONS "[any, nop, sdl]"
 #define GPU_OPTIONS "[any, vulkan, null]"
 #define HID_OPTIONS "[any, nop, sdl]"
-#define NUI_OPTIONS "[any, nop]"
+#define NUI_OPTIONS "[any, replay, nop]"
 #endif
 
 DEFINE_string(apu, "any", "Audio system. Use: " APU_OPTIONS, "APU");
@@ -495,6 +496,9 @@ std::unique_ptr<nui::NuiSystem> EmulatorApp::CreateNuiSystem() {
 #if XE_PLATFORM_WIN32
   factory.Add<nui::kinect::KinectNuiSystem>("kinect");
 #endif  // XE_PLATFORM_WIN32
+  // Only ever available when the nui_replay cvar names a recording, so "any"
+  // falls past it to the nop backend on a host that has no sensor either.
+  factory.Add<nui::replay::ReplayNuiSystem>("replay");
   factory.Add<nui::nop::NopNuiSystem>("nop");
   return factory.Create(cvars::nui);
 }

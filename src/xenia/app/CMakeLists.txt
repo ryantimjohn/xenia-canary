@@ -63,6 +63,7 @@ target_link_libraries(xenia-app PRIVATE
   xenia-kernel
   xenia-nui
   xenia-nui-nop
+  xenia-nui-replay
   xenia-patcher
   xenia-ui
   xenia-vfs

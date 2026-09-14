@@ -1186,7 +1186,11 @@ constexpr uint32_t kTexture1DMaxWidthLog2 = 24;
 constexpr uint32_t kTexture1DMaxWidth = 1 << kTexture1DMaxWidthLog2;
 // Limit the number of rows materialized when wide 1D textures are mapped to
 // 2D. Some games use very large widths with much less data behind them.
-constexpr uint32_t kTexture1DWideMaxRows = 32;
+// 48 rows cover 393,216 texels: Kinect Adventures binds its whole depth ring
+// (four 640x480 frames, 307,200 texels of k_16_16_16_16) as one 1D texture,
+// which needs 38 rows, and at 32 the last six rows of it - more than half of
+// the ring's fourth frame - were fetched from the clamped row instead.
+constexpr uint32_t kTexture1DWideMaxRows = 48;
 constexpr uint32_t kTexture2DCubeMaxWidthHeightLog2 = 13;
 constexpr uint32_t kTexture2DCubeMaxWidthHeight =
     1 << kTexture2DCubeMaxWidthHeightLog2;

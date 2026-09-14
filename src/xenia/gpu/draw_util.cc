@@ -9,6 +9,9 @@
 
 #include "xenia/gpu/draw_util.h"
 
+#include <mutex>
+#include <unordered_set>
+
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -1291,8 +1294,32 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
               uint32_t(x1), uint32_t(y1), copy_dest_pitch_aligned, bpp_log2);
     }
   } else {
-    XELOGE("Tried to resolve to format {}, which is not a ColorFormat",
-           FormatInfo::GetName(dest_format));
+    // Not a refusal: the destination extent stays empty, the resolve is
+    // reported as successful and the copy is skipped downstream, so nothing is
+    // written. The name printed here comes from reinterpreting the register's
+    // number as a TextureFormat, which is how this function reads it - the
+    // field is declared as a ColorFormat, and a value that is not one of those
+    // is not a format this position can express at all, so the name is a
+    // description of the number rather than of anything the guest asked for.
+    // Said once per distinct value: a title that does this does it every
+    // frame.
+    static std::mutex unresolvable_format_mutex;
+    static std::unordered_set<uint32_t> unresolvable_formats;
+    uint32_t reported_format =
+        is_depth ? uint32_t(rb_depth_info.depth_format)
+                 : uint32_t(rb_copy_dest_info.copy_dest_format);
+    bool first_time;
+    {
+      std::lock_guard<std::mutex> lock(unresolvable_format_mutex);
+      first_time = unresolvable_formats.emplace(reported_format).second;
+    }
+    if (first_time) {
+      XELOGE(
+          "Tried to resolve to {} format {}, which xenia reads as {} - not a "
+          "ColorFormat, so nothing is resolved to it",
+          is_depth ? "depth" : "copy_dest", reported_format,
+          FormatInfo::GetName(dest_format));
+    }
     copy_dest_extent_start = copy_dest_base_adjusted;
     copy_dest_extent_end = copy_dest_base_adjusted;
   }

@@ -2595,6 +2595,20 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
 }
 
+// Says why the backend refused a draw or a copy, once per distinct reason.
+// Most of those paths return false without a word, and the command processor's
+// own "Failed in backend" line carries no reason at all, so a title whose
+// draws are all rejected produces thousands of identical, uninformative lines.
+// One static per call site, because the reason is the site.
+#define XE_D3D12_REPORT_DRAW_REFUSAL(reason)                      \
+  do {                                                            \
+    static bool xe_draw_refusal_reported = false;                 \
+    if (!xe_draw_refusal_reported) {                              \
+      xe_draw_refusal_reported = true;                            \
+      XELOGE("Draw refused by the Direct3D 12 backend: " reason); \
+    }                                                             \
+  } while (false)
+
 bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       uint32_t index_count,
                                       IndexBufferInfo* index_buffer_info,
@@ -2623,6 +2637,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   auto vertex_shader = static_cast<D3D12Shader*>(active_vertex_shader());
   if (!vertex_shader) {
     // Always need a vertex shader.
+    XE_D3D12_REPORT_DRAW_REFUSAL("no vertex shader is bound");
     return false;
   }
   pipeline_cache_->AnalyzeShaderUcode(*vertex_shader);
@@ -2661,12 +2676,15 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   const bool memexport_used = memexport_used_vertex || memexport_used_pixel;
 
   if (!BeginSubmission(true)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL("the submission could not be started");
     return false;
   }
 
   // Process primitives.
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
   if (!primitive_processor_->Process(primitive_processing_result)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL(
+        "the primitive processor refused the primitive");
     return false;
   }
   if (!primitive_processing_result.host_draw_vertex_count) {
@@ -2712,6 +2730,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   if (!render_target_cache_->Update(is_rasterization_done,
                                     normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL(
+        "the render target cache could not be updated");
     return false;
   }
 
@@ -2748,6 +2768,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           bound_depth_and_color_render_target_bits,
           bound_depth_and_color_render_target_formats, &pipeline_handle,
           &root_signature)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL("the pipeline could not be configured");
     return false;
   }
 
@@ -2846,6 +2867,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // Update constant buffers, descriptors and root parameters.
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature,
                       memexport_used)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL("the bindings could not be updated");
     return false;
   }
   // Must not call anything that can change the descriptor heap from now on!
@@ -3036,6 +3058,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           scratch_index_buffer = RequestScratchGPUBuffer(
               index_buffer_view.SizeInBytes, D3D12_RESOURCE_STATE_COPY_DEST);
           if (scratch_index_buffer == nullptr) {
+            XE_D3D12_REPORT_DRAW_REFUSAL(
+                "no scratch index buffer was available for a memexport draw");
             return false;
           }
           shared_memory_->UseAsCopySource();
@@ -3068,6 +3092,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
         break;
       default:
         assert_unhandled_case(primitive_processing_result.index_buffer_type);
+        XE_D3D12_REPORT_DRAW_REFUSAL(
+            "the processed index buffer type is not handled");
         return false;
     }
     deferred_command_list_.D3DIASetIndexBuffer(&index_buffer_view);
@@ -3174,6 +3200,8 @@ bool D3D12CommandProcessor::IssueCopy() {
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
   if (!BeginSubmission(true)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL(
+        "the submission could not be started for a copy");
     return false;
   }
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
@@ -3194,6 +3222,7 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
   if (!render_target_cache_->Resolve(*memory_, *shared_memory_, *texture_cache_,
                                      written_address, written_length,
                                      &copy_dest_info, &is_scaled)) {
+    XE_D3D12_REPORT_DRAW_REFUSAL("the render target cache could not resolve");
     return false;
   }
   if (!written_length) {

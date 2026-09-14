@@ -315,15 +315,11 @@ bool COMMAND_PROCESSOR::ExecutePacket() {
 XE_NOINLINE
 XE_COLD
 bool COMMAND_PROCESSOR::ExecutePacketType0_CountOverflow(uint32_t count) {
-  // Once is enough: a packet that overflows tends to do it every frame.
-  static bool reported = false;
-  if (!reported) {
-    reported = true;
-    XELOGE(
-        "GPU packet failed: ExecutePacketType0 overflow (read count {:08X}, "
-        "packet count {:08X})",
-        COMMAND_PROCESSOR::GetCurrentRingReadCount(), count * sizeof(uint32_t));
-  }
+  XELOGE(
+      "GPU packet failed: ExecutePacketType0 overflow (read count {:08X}, "
+      "packet "
+      "count {:08X})",
+      COMMAND_PROCESSOR::GetCurrentRingReadCount(), count * sizeof(uint32_t));
   return false;
 }
 /*
@@ -389,15 +385,11 @@ uint32_t COMMAND_PROCESSOR::GetCurrentRingReadCount() {
 XE_NOINLINE
 XE_COLD
 bool COMMAND_PROCESSOR::ExecutePacketType3_CountOverflow(uint32_t count) {
-  // Once is enough: a packet that overflows tends to do it every frame.
-  static bool reported = false;
-  if (!reported) {
-    reported = true;
-    XELOGE(
-        "GPU packet failed: ExecutePacketType3 overflow (read count {:08X}, "
-        "packet count {:08X})",
-        COMMAND_PROCESSOR::GetCurrentRingReadCount(), count * sizeof(uint32_t));
-  }
+  XELOGE(
+      "GPU packet failed: ExecutePacketType3 overflow (read count {:08X}, "
+      "packet "
+      "count {:08X})",
+      COMMAND_PROCESSOR::GetCurrentRingReadCount(), count * sizeof(uint32_t));
   return false;
 }
 XE_NOINLINE

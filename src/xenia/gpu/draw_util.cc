@@ -1012,7 +1012,11 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   // D3D9 HACK: Vertices to use are always in vf0, and are written by the CPU.
   xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(0);
   if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2) {
-    XELOGE("Unsupported resolve vertex buffer format");
+    XELOGE(
+        "Unsupported resolve vertex buffer format: fetch constant 0 is type {} "
+        "of {} dwords at {:08X}, expected a vertex buffer of 6 dwords",
+        uint32_t(fetch.type), uint32_t(fetch.size),
+        fetch.address * sizeof(uint32_t));
     assert_always();
     return false;
   }

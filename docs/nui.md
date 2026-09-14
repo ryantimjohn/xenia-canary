@@ -320,7 +320,8 @@ dwords; the completion routine at +20, the 0x80000000 stream flag at +28, the
   0x1A22005A) so the ST shaders can sample any slot. That width is what makes
   xenia's wide-1D row cap matter: at 8192 texels per row it needs 38 rows, and
   a cap below that leaves the tail of the ring unmaterialised
-  (`kTexture1DWideMaxRows`, `src/xenia/gpu/xenos.h`). Four 128-byte descriptors at `g+128 + 128*i`
+  (`kTexture1DWideMaxRows`, `src/xenia/gpu/xenos.h`). Four 128-byte descriptors
+  at `g+128 + 128*i`
   hold the request block at `+8` (so `request = descriptor + 8`), the
   completion routine 0x82d24360 at `+28`, image type 4 at `+32`, the slot
   address at `+36` and `+100`, 0x96000 at `+40`, and the slot offset at `+104`.
@@ -399,7 +400,7 @@ Two paths, chosen by the code-13 version answer:
 Both paths therefore produce depth in units of 1/16 of whatever unit the
 parameters use, and an entry is read back signed, so the unit cannot be
 millimetres: `mm * 16` caps the sensor at 2047.9 mm and makes 4000 mm arrive
-as -1536. xenia uses **centimetres** (`kLutDepthUnitMm = 0.1`), which puts
+as -1536. xenia uses **centimetres** (`kLutUnitsPerMm = 0.1`), which puts
 4000 mm at 6400, a quarter of the ceiling, while still resolving 1/16 cm =
 0.625 mm. Any unit of at least 1.96 mm would fit; centimetres are deduced from
 the ceiling and from the millimetres the NUI skeleton API works in
@@ -413,10 +414,11 @@ hyperbola, so the parameters it picks (`xe::nui::kLutCalibration`, derived in
 raw values 2000..3999: the far end halfway up the range is what makes the
 widest table step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm at
 400 mm. Raw 0 and anything from 4000 up are "no reading" through the runtime's
-own remap rule; raw values below 1974 would overflow the 16-bit entry, and the
-encoder never produces one. The values are `a = 1`, `b = -30007.50375187594`,
-`c = -3202.8009004502255`, `d = 1`, `w = 640`, `h = 480` (with
-`kLutDepthUnitMm` folded into `c` and `d`), and the registration integers the
+own remap rule; raw values at or below 326 would overflow the 16-bit entry,
+and the encoder never produces one - its window starts at 2000. The values are `a = 1`, `b = -30007.50375187594`,
+`c = -320.2800900450226`, `d = 0.1`, `w = 640`, `h = 480` (`c` and `d` carry
+the centimetre unit; `b` does not, because it multiplies `d`), and the
+registration integers the
 runtime turns into shader constants are zeroed, because nothing is known about
 them. Zeroing them is safe: the helper that turns them into the twenty
 constants at `g+8568`/`g+8608` (0x82d20b98) is multiply-and-add only, with no
@@ -495,7 +497,7 @@ part of the tree.
 1. The exact unit of the calibration parameters. The 32767 ceiling rules out
    millimetres and the shader's own scale is inside the compiled Xenos
    microcode (0x8203e033, 0x8203e7e3), so centimetres remain a deduction:
-   `kLutDepthUnitMm` in `src/xenia/nui/nui_depth_convert.h` is the one line
+   `kLutUnitsPerMm` in `src/xenia/nui/nui_depth_convert.h` is the one line
    that expresses it. The ring's byte order and the raw value's placement are
    no longer open - both are decoded from the fetch constants above.
 2. Why the title's skeletal tracker never processes a frame. With frames

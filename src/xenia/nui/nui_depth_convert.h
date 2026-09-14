@@ -68,17 +68,18 @@ constexpr double kLutEntriesPerUnit = 16.0;
 // separate flag bit.
 constexpr uint16_t kLutEntryMax = 32767;
 
-// The unit the calibration parameters are expressed in, in millimetres. It
-// cannot be millimetres themselves: an entry is sixteenths of this unit and
-// the guest reads entries as signed 16-bit integers (kLutEntryMax), so
-// millimetres would cap the sensor at 2047.9 mm and make 4000 mm arrive as
-// -1536. Centimetres are the coarsest reading that keeps the whole window
-// positive with room to spare - 4000 mm becomes 6400, a quarter of the
-// ceiling - while still resolving 1/16 cm = 0.625 mm, finer than the table's
-// own 0.9 to 3.6 mm steps. Any unit of at least 1.96 mm would fit; this one
-// is a deduction from the ceiling and from the millimetres the NUI skeleton
-// API works in, not an observation, so it stays a one-line switch.
-constexpr double kLutDepthUnitMm = 0.1;
+// Calibration units per millimetre: how many of the units a, b, c and d are
+// expressed in go into one millimetre. A table entry for a depth is
+// kLutEntriesPerUnit * kLutUnitsPerMm * depth_mm, and the guest reads entries
+// as signed 16-bit integers (kLutEntryMax), so this cannot be 1.0:
+// millimetres would cap the sensor at 2047.9 mm and hand the tracker -1536
+// for a person four metres away. 0.1 is centimetres - 4000 mm becomes 6400, a
+// quarter of the ceiling, and one entry is still 1/16 cm = 0.625 mm, finer
+// than the table's own 0.9 to 3.6 mm steps. Anything from about 0.5 down
+// would fit the ceiling; metres would be 0.001. Centimetres are a deduction
+// from that ceiling and from the millimetres the NUI skeleton API works in,
+// not an observation, so this stays a one-line switch.
+constexpr double kLutUnitsPerMm = 0.1;
 
 // Switch (inferred, not observed): how the raw value sits in a 16-bit ring
 // slot. The runtime indexes its lookup table with the value itself, so 0
@@ -129,8 +130,8 @@ constexpr uint16_t kLutCalibrationHeight = 480;
 constexpr LutCalibration kLutCalibration = {
     /*a=*/1.0,
     /*b=*/-kLutDepthScaleMm / kLutCalibrationHeight,
-    /*c=*/(kLutDepthOffsetMm - 1.0) * kLutDepthUnitMm,
-    /*d=*/kLutDepthUnitMm,
+    /*c=*/(kLutDepthOffsetMm - 1.0) * kLutUnitsPerMm,
+    /*d=*/kLutUnitsPerMm,
     /*w=*/kLutCalibrationWidth,
     /*h=*/kLutCalibrationHeight,
 };
@@ -139,9 +140,9 @@ constexpr LutCalibration kLutCalibration = {
 // sixteenths of the calibration's unit. Reproduces the runtime's arithmetic:
 // doubles throughout, a fused multiply-add, truncation towards zero, and only
 // the low 16 bits kept. Keeping only those bits means that entries past
-// 65535, which is every raw value below about 1974 with these parameters,
-// wrap and are meaningless - exactly as they are in the runtime's own table.
-// LutIndexFromDepthMm never produces one.
+// 65535, which is every raw value at or below 326 with these parameters, wrap
+// and are meaningless - exactly as they are in the runtime's own table.
+// LutIndexFromDepthMm never produces one: the window starts at 2000.
 uint16_t LutEntryFromIndex(uint32_t index);
 
 // The depth in millimetres the NUI runtime reads for a raw value. 0 for the

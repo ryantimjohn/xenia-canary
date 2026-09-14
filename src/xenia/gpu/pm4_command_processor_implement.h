@@ -581,6 +581,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
         // than checked. 4D5308ED's skeletal tracker submits one per frame.
         assert_true(count == 1);
         uint32_t value = reader_.ReadAndSwap<uint32_t>();
+        // Only one dword has ever been seen here, and the assertion above is
+        // a no-op in a release build, so consume whatever else the packet
+        // claims rather than leaving the rest of the frame misparsed.
+        reader_.AdvanceRead((count - 1) * sizeof(uint32_t));
         XELOGGPU("GPU wait for indirect buffer prefetch = {:08X}", value);
         result = true;
         break;

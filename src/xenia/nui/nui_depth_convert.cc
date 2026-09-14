@@ -105,7 +105,7 @@ uint16_t LutDepthMmFromIndex(uint32_t index) {
     return 0;
   }
   const double mm = static_cast<double>(LutEntryFromIndex(index)) /
-                    (kLutEntriesPerUnit * kLutDepthUnitMm);
+                    (kLutEntriesPerUnit * kLutUnitsPerMm);
   return static_cast<uint16_t>(std::clamp<long>(
       std::lround(mm), 0, std::numeric_limits<uint16_t>::max()));
 }

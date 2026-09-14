@@ -117,7 +117,7 @@ TEST_CASE("The LUT calibration anchors the guest depth window",
   CHECK(LutDepthMmFromIndex(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
   CHECK(std::abs(static_cast<int32_t>(LutDepthMmFromIndex(kLutIndexMax)) -
                  static_cast<int32_t>(kLutDepthMinMm)) <=
-        kLutDepthUnitMm / kLutEntriesPerUnit + 1.0);
+        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
   // The runtime's remap rule rejects 0 and anything from kLutIndexLimit up,
   // so they have to read as "no reading" on this side as well.
   CHECK(LutDepthMmFromIndex(0) == 0);
@@ -152,7 +152,7 @@ TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
   // As above, the near end is within one table entry of 400 mm.
   CHECK(std::abs(static_cast<int32_t>(previous_mm) -
                  static_cast<int32_t>(kLutDepthMinMm)) <=
-        kLutDepthUnitMm / kLutEntriesPerUnit + 1.0);
+        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
 }
 
 TEST_CASE("LutIndexFromDepthMm round-trips within one lookup-table step",

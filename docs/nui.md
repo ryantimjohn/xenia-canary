@@ -260,7 +260,7 @@ sequence number already in guest memory when the call is made.
 
 | code | who | block | meaning (what the runtime does with the answer) |
 |---|---|---|---|
-| 0 | probe 0x82d24030, from the worker every 30 ms until usable | `{0, out state}` | `arg0` = device state: 1 not present (keep polling), 2 ready (start streaming without configuration), 3/5 present but unusable, 4 present (run the configuration below, then stream), 6/7 send code 2 and retry. Observed in run `t5b` from the worker thread right after `KeResumeThread`. |
+| 0 | probe 0x82d24030 from the worker every 30 ms, **and re-probes from the completion routines** (0x82d24528 depth-failure, 0x82d24a48 colour, 0x82d242f4 stop) | `{0, out state}` | `arg0` = device state: 1 not present (keep polling), 2 ready, 3/5 present but unusable, 4 present and needing configuration, 6/7 send code 2 and retry. **4 and 2 are a sequence, not alternatives** - see below. |
 | 27 | configuration step 1 | `{27, ...}` with `+28` = 1 plus 2 when the flags have 0x40 | enable streams: bit 0 depth, bit 1 640x480 colour |
 | 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
@@ -273,6 +273,32 @@ sequence number already in guest memory when the call is made.
 | 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`; `+92` buffer again, `+96` offset of the slot in the ring | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and call `completion(request, 0, bytes)`. `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
 | 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
 | 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
+
+**Device state 4 means "present, configure me"; state 2 means "configured and
+streaming", and the runtime expects to see 4 once and 2 from then on.** Three
+routines re-probe code 0 while frames are flowing, and their state tables are
+not the probe routine's: the colour completion (0x82d24708, table at
+0x82d24a64-0x82d24ab4) maps **only state 2** to `[g+92] = 1` and maps 1, 3, 4,
+5, 6 and 7 alike to `[g+92] = 0`, i.e. "the stream is not live". It takes that
+re-probe on its ordinary success path whenever `[g+2608]` - the "a code-35
+exposure change is in flight" flag that 0x82d28e80 sets from inside the state-4
+configuration itself - is non-zero.
+
+So a kernel that answers 4 forever tears its own pipeline down: the
+configuration sets `[g+92] = 1`, the worker enqueues a frame, the first colour
+completion re-probes, reads 4, clears `[g+92]`, and the next wake stamps the
+queued item as dead, skips frame processing, unregisters the graphics callback
+and parks the worker in the drain loop at 0x82d2648c - which waits without a
+timeout for in-flight requests that every completion re-queues, so it never
+comes back. Answering 2 once the configuration has been run (xenia latches it
+on code 25, the last request of the sequence) keeps `[g+92]` at 1 and the
+worker processing frames. Answering 2 from the start is equally wrong: the
+runtime would skip codes 27/24/33/13/14/25 and never build its depth table.
+
+Because the runtime re-probes from inside its completion routines, **every
+code-0 request is worth logging**: xenia logs the answer at Info only when it
+changes, and at Debug every time. Three rounds of "the tracker never runs" came
+down to re-probes that nothing recorded.
 
 The code-35 block as the identity thread sent it in run `t5b` (big-endian
 dwords; the completion routine at +20, the 0x80000000 stream flag at +28, the

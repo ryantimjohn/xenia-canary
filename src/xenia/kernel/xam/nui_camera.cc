@@ -80,14 +80,29 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
   X_STATUS result = X_STATUS_DEVICE_NOT_CONNECTED;
   bool log = cvars::nui_log_messages;
   if (code == kNuiCameraRequestQueryState) {
-    // State 4 tells the runtime the camera is there and wants configuring;
-    // the configuration requests and the frame queue follow from it.
-    const uint32_t state = nui_state_->IsDevicePresent()
-                               ? kNuiCameraDeviceNeedsConfiguration
-                               : kNuiCameraDeviceNotPresent;
+    // State 4 means "present, configure me" and state 2 means "configured and
+    // streaming": the runtime expects to see 4 once and 2 from then on. Its
+    // completion routines re-probe the state while frames flow, and in their
+    // state tables anything but 2 - 4 included - means the stream is not
+    // live, so answering 4 forever makes the first colour completion revoke
+    // the streaming flag and tear the pipeline down. Answering 2 from the
+    // start is just as wrong: the runtime would skip the configuration and
+    // never build its depth lookup table.
+    uint32_t state = kNuiCameraDeviceNotPresent;
+    if (nui_state_->IsDevicePresent()) {
+      state = configured_.load(std::memory_order_acquire)
+                  ? kNuiCameraDeviceReady
+                  : kNuiCameraDeviceNeedsConfiguration;
+    } else {
+      // A camera that goes away has to be configured again when it returns.
+      configured_.store(false, std::memory_order_release);
+    }
     result = HandleQueryState(request_ptr, state);
-    // The runtime polls this every 30 ms, so it is only worth logging when
-    // the answer changes.
+    // The runtime polls this every 30 ms and re-probes it from inside its
+    // completion routines, so the Info line is only worth printing when the
+    // answer changes - but every probe is visible at Debug, because a re-probe
+    // that nothing logged is what hid this bug.
+    XELOGD("NUI: camera state query at {:08X} = {}", request_ptr, state);
     log = log && last_logged_state_.exchange(
                      state, std::memory_order_relaxed) != state;
   } else if (!nui_state_->IsDevicePresent()) {
@@ -129,6 +144,9 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
             memory->TranslateVirtual<const NuiCameraRequest*>(request_ptr);
         const uint32_t flags = request->buffer;
         stream_flags_.store(flags, std::memory_order_relaxed);
+        // A configure starts the sequence that code 25 ends; until it does,
+        // the state query has to keep asking for configuration.
+        configured_.store(false, std::memory_order_release);
         // A stream that has just been turned off gets its queued buffers
         // back; nothing may be written into them any more.
         if (!(flags & kNuiCameraStreamDepth)) {
@@ -140,6 +158,9 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
         result = X_STATUS_SUCCESS;
       } break;
       case kNuiCameraRequestStop: {
+        // The camera is no longer configured, so a restart gets state 4 and
+        // the whole configuration sequence again.
+        configured_.store(false, std::memory_order_release);
         // A stop takes both rings back. Leaving them queued would have the
         // feed writing frames into slots the title considers released, and
         // would fill the queues when it starts again.
@@ -232,6 +253,11 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
                                         sizeof(NuiCameraGetTimingRequest))) {
     return X_STATUS_INVALID_PARAMETER;
   }
+  // Code 25 is the last request of the runtime's configuration sequence
+  // (27, 24, 33, 13, 14, 25), so answering it means the camera is configured
+  // and every state query from here on says "streaming" rather than
+  // "configure me".
+  configured_.store(true, std::memory_order_release);
   // What the fourteen values mean is unknown; the runtime only multiplies
   // them by 50 and hands them straight back with code 15.
   auto* block =

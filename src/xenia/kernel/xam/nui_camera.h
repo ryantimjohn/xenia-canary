@@ -147,6 +147,11 @@ class NuiCamera {
   // The stream bits the runtime configured with request code 27.
   std::atomic<uint32_t> stream_flags_ = {0};
 
+  // Set once the runtime has run its configuration sequence, which is what
+  // turns the device state query's answer from "configure me" into
+  // "streaming".
+  std::atomic<bool> configured_ = {false};
+
   // The sequence numbers the completion routines read back, one per ring, and
   // the counters the overlay shows.
   std::atomic<uint32_t> depth_sequence_ = {0};

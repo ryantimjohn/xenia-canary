@@ -98,13 +98,21 @@ class NuiCamera {
   // could not be created, in which case nothing may be left pending.
   bool EnsureFeedThread();
 
+  // Takes every frame request one ring has queued and hands them to the feed
+  // thread to be completed as cancelled, so that nothing is written into a
+  // slot the title has taken back and the runtime's in-flight counters still
+  // reach zero.
+  void CancelQueuedFrames(NuiPendingRequestQueue* queue);
+
   void FeedThreadMain();
   // Hands the newest host frame to the oldest queued depth request, and a
   // constant black image to the oldest queued colour request. Frames with
   // nothing queued are dropped: the runtime only ever wants the newest one.
   void FeedDepthFrame(const xe::nui::DepthFrame& frame);
   void FeedColourFrame();
-  void CompleteAsyncRequests();
+  // Answers the requests that carry no frame: the asynchronous ones with
+  // success, and the ones a stop took back with X_STATUS_CANCELLED.
+  void CompletePendingRequests();
   // Calls a request's completion routine on the feed thread, which is the
   // only thread here that may run guest code.
   void CompleteRequest(const NuiPendingRequest& request, X_STATUS status,
@@ -119,6 +127,11 @@ class NuiCamera {
   // Requests that carry no frame but still have to be completed (codes 15 and
   // 35); only the request address and the completion routine are used.
   NuiPendingRequestQueue async_requests_;
+  // Frame requests a stop took back, waiting to be completed as cancelled.
+  // A plain list rather than a queue, because a stop can hand over both rings
+  // at once and none of it may be turned away.
+  mutable std::mutex cancelled_mutex_;
+  std::vector<NuiPendingRequest> cancelled_requests_;
 
   // Guards feed_thread_, which guest threads create and Shutdown() clears.
   std::mutex feed_thread_mutex_;

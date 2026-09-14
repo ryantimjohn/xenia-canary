@@ -120,18 +120,36 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
       case kNuiCameraRequestConfigure: {
         // The stream bits live where a queued frame keeps its buffer: bit 0
         // is depth, bit 1 is 640x480 colour.
-        if (nui_state_->IsGuestRangeReadable(request_ptr,
-                                             sizeof(NuiCameraRequest))) {
-          const auto* request =
-              memory->TranslateVirtual<const NuiCameraRequest*>(request_ptr);
-          stream_flags_.store(request->buffer, std::memory_order_relaxed);
+        if (!nui_state_->IsGuestRangeReadable(request_ptr,
+                                              sizeof(NuiCameraRequest))) {
+          result = X_STATUS_INVALID_PARAMETER;
+          break;
+        }
+        const auto* request =
+            memory->TranslateVirtual<const NuiCameraRequest*>(request_ptr);
+        const uint32_t flags = request->buffer;
+        stream_flags_.store(flags, std::memory_order_relaxed);
+        // A stream that has just been turned off gets its queued buffers
+        // back; nothing may be written into them any more.
+        if (!(flags & kNuiCameraStreamDepth)) {
+          CancelQueuedFrames(&depth_requests_);
+        }
+        if (!(flags & kNuiCameraStreamColour)) {
+          CancelQueuedFrames(&colour_requests_);
         }
         result = X_STATUS_SUCCESS;
       } break;
-      case kNuiCameraRequestSetMode:
       case kNuiCameraRequestStop: {
-        // Nothing to configure on this side, and neither request has an
-        // output the runtime reads back.
+        // A stop takes both rings back. Leaving them queued would have the
+        // feed writing frames into slots the title considers released, and
+        // would fill the queues when it starts again.
+        CancelQueuedFrames(&depth_requests_);
+        CancelQueuedFrames(&colour_requests_);
+        result = X_STATUS_SUCCESS;
+      } break;
+      case kNuiCameraRequestSetMode: {
+        // Nothing to configure on this side, and no output the runtime reads
+        // back.
         result = X_STATUS_SUCCESS;
       } break;
       default: {
@@ -314,6 +332,14 @@ X_STATUS NuiCamera::HandleQueueBuffer(uint32_t request_ptr) {
            pending.buffer, pending.length);
     return X_STATUS_INVALID_PARAMETER;
   }
+  if (pending.buffer % sizeof(uint16_t) != 0) {
+    // A ring of 16-bit samples that does not start on a halfword is not a
+    // ring; refusing it here costs one check per queued buffer and keeps the
+    // feed from byte-swapping through a misaligned pointer.
+    XELOGW("NUI: frame buffer {:08X} is not aligned to a 16-bit sample",
+           pending.buffer);
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   if (shut_down_.load(std::memory_order_acquire) || !EnsureFeedThread()) {
     return X_STATUS_DEVICE_NOT_READY;
@@ -336,20 +362,48 @@ X_STATUS NuiCamera::HandleAsyncRequest(uint32_t request_ptr) {
       kernel_state_->memory()->TranslateVirtual<const NuiCameraRequest*>(
           request_ptr);
   const NuiPendingRequest pending = {request_ptr, 0, 0, 0, request->completion};
-  if (!pending.completion || shut_down_.load(std::memory_order_acquire) ||
-      !EnsureFeedThread() || !async_requests_.Enqueue(pending)) {
-    // Nothing can call the completion routine later, so the request has to
-    // count as finished now. The runtime treats any non-negative answer that
-    // is not X_STATUS_PENDING as a synchronous success.
+  if (!pending.completion) {
+    // There is nothing to call back, so the request is already finished. The
+    // runtime treats any non-negative answer that is not X_STATUS_PENDING as
+    // a synchronous success.
     return X_STATUS_SUCCESS;
   }
+  if (shut_down_.load(std::memory_order_acquire) || !EnsureFeedThread() ||
+      !async_requests_.Enqueue(pending)) {
+    // Nothing will call the completion routine later, and saying "done" when
+    // it was not would leave the runtime waiting for a call that never comes.
+    return X_STATUS_DEVICE_NOT_READY;
+  }
   return X_STATUS_PENDING;
+}
+
+void NuiCamera::CancelQueuedFrames(NuiPendingRequestQueue* queue) {
+  std::vector<NuiPendingRequest> taken;
+  queue->TakeAll(&taken);
+  if (taken.empty()) {
+    return;
+  }
+  // The runtime waits, without a timeout, for every request it has queued to
+  // be completed before it closes the camera (0x82d264b8), so a request that
+  // is taken back still has to reach its completion routine. That is guest
+  // code, so the feed thread does it.
+  if (!EnsureFeedThread()) {
+    XELOGW("NUI: {} queued frame requests dropped with no feed to answer them",
+           taken.size());
+    return;
+  }
+  std::lock_guard<std::mutex> lock(cancelled_mutex_);
+  cancelled_requests_.insert(cancelled_requests_.end(), taken.begin(),
+                             taken.end());
 }
 
 bool NuiCamera::EnsureFeedThread() {
   std::lock_guard<std::mutex> lock(feed_thread_mutex_);
   if (feed_thread_) {
-    return true;
+    // A thread that has left its loop is not a feed any more, and nothing may
+    // be queued for it. It is not started again either: every way out of that
+    // loop means no frame will ever arrive.
+    return feed_running_.load(std::memory_order_acquire);
   }
   if (shut_down_.load(std::memory_order_acquire)) {
     return false;
@@ -378,16 +432,23 @@ bool NuiCamera::EnsureFeedThread() {
 
 void NuiCamera::Shutdown() {
   shut_down_.store(true, std::memory_order_release);
-  // Everything still queued is dropped without being completed: the guest may
-  // already be on its way out, and a completion routine is guest code.
+  // Everything still queued is dropped without being completed: unlike a
+  // stop, a shutdown means the guest is on its way out, and a completion
+  // routine is guest code.
   depth_requests_.Stop();
   colour_requests_.Stop();
   async_requests_.Stop();
-  feed_running_.store(false, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(cancelled_mutex_);
+    cancelled_requests_.clear();
+  }
 
   object_ref<XHostThread> thread;
   {
+    // Under the same lock a starting feed takes, so that a thread created
+    // just before this point is still stopped and waited for.
     std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+    feed_running_.store(false, std::memory_order_release);
     thread = feed_thread_;
   }
   if (!thread) {
@@ -397,16 +458,8 @@ void NuiCamera::Shutdown() {
   // come back out on their own, and it must not be running when the host NUI
   // system or the kernel goes away.
   thread->Wait(0, 0, 0, nullptr);
-  {
-    std::lock_guard<std::mutex> lock(feed_thread_mutex_);
-    feed_thread_.reset();
-  }
-  XELOGI(
-      "NUI: frame feed stopped after {} depth and {} colour frames, {} "
-      "dropped",
-      depth_sequence_.load(std::memory_order_relaxed),
-      colour_sequence_.load(std::memory_order_relaxed),
-      depth_frames_dropped_.load(std::memory_order_relaxed));
+  std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+  feed_thread_.reset();
 }
 
 NuiCameraStats NuiCamera::GetStats() const {
@@ -425,9 +478,11 @@ NuiCameraStats NuiCamera::GetStats() const {
 
 void NuiCamera::FeedThreadMain() {
   uint64_t last_sequence = 0;
+  const char* stop_reason = "the camera was shut down";
   while (feed_running_.load(std::memory_order_acquire)) {
     auto* system = nui_system();
     if (!system) {
+      stop_reason = "the host NUI system is gone";
       break;
     }
     const auto wait_started = std::chrono::steady_clock::now();
@@ -436,12 +491,13 @@ void NuiCamera::FeedThreadMain() {
     if (!feed_running_.load(std::memory_order_acquire)) {
       break;
     }
-    CompleteAsyncRequests();
+    CompletePendingRequests();
     if (!have_frame) {
       if (std::chrono::steady_clock::now() - wait_started <
           kFrameWaitTimeout / 2) {
         // A wait that comes back early with no frame means the host system is
         // releasing its waiters, and nothing will ever arrive again.
+        stop_reason = "the host NUI system released its waiters";
         break;
       }
       continue;
@@ -455,6 +511,16 @@ void NuiCamera::FeedThreadMain() {
     FeedDepthFrame(*frame);
     FeedColourFrame();
   }
+  // Whatever brought the loop here, the feed is over: say so where a stage
+  // diagnosis will see it, and stop claiming to be streaming. Anything queued
+  // from here on is refused rather than left for a thread that is gone.
+  feed_running_.store(false, std::memory_order_release);
+  XELOGW(
+      "NUI: frame feed stopped, {}, after {} depth and {} colour frames, {} "
+      "dropped",
+      stop_reason, depth_sequence_.load(std::memory_order_relaxed),
+      colour_sequence_.load(std::memory_order_relaxed),
+      depth_frames_dropped_.load(std::memory_order_relaxed));
 }
 
 void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
@@ -481,7 +547,18 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
   auto* memory = kernel_state_->memory();
   auto* slot = memory->TranslateVirtual<uint16_t*>(request.buffer);
   if constexpr (kRingIsBigEndian) {
-    xe::copy_and_swap_16_aligned(slot, staging_.data(), pixel_count);
+    // copy_and_swap_16_aligned loads and stores whole SSE registers, so both
+    // ends have to be 16-byte aligned. Every ring a title allocates is (the
+    // slots are page-aligned), but the guest chooses the address, so a ring
+    // that is not falls back to the scalar copy instead of faulting.
+    const uintptr_t alignment_bits =
+        reinterpret_cast<uintptr_t>(slot) |
+        reinterpret_cast<uintptr_t>(staging_.data());
+    if ((alignment_bits & 0xF) == 0) {
+      xe::copy_and_swap_16_aligned(slot, staging_.data(), pixel_count);
+    } else {
+      xe::copy_and_swap_16_unaligned(slot, staging_.data(), pixel_count);
+    }
   } else {
     std::memcpy(slot, staging_.data(), pixel_count * sizeof(uint16_t));
   }
@@ -521,10 +598,19 @@ void NuiCamera::FeedColourFrame() {
   CompleteRequest(request, X_STATUS_SUCCESS, request.length);
 }
 
-void NuiCamera::CompleteAsyncRequests() {
+void NuiCamera::CompletePendingRequests() {
   NuiPendingRequest request = {};
   while (async_requests_.TakeOldest(&request)) {
     CompleteRequest(request, X_STATUS_SUCCESS, 0);
+  }
+
+  std::vector<NuiPendingRequest> cancelled;
+  {
+    std::lock_guard<std::mutex> lock(cancelled_mutex_);
+    cancelled.swap(cancelled_requests_);
+  }
+  for (const NuiPendingRequest& taken_back : cancelled) {
+    CompleteRequest(taken_back, X_STATUS_CANCELLED, 0);
   }
 }
 

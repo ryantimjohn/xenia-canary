@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -138,6 +139,34 @@ TEST_CASE("NuiPendingRequestQueue hands frames back oldest first",
   CHECK(taken.request == 0x1080u);
   CHECK(queue.size() == 0);
   CHECK_FALSE(queue.TakeOldest(&taken));
+}
+
+TEST_CASE("NuiPendingRequestQueue can hand over everything it holds",
+          "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+  std::vector<NuiPendingRequest> taken;
+
+  // Nothing queued, nothing appended.
+  queue.TakeAll(&taken);
+  CHECK(taken.empty());
+
+  REQUIRE(queue.Enqueue({0x1000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  REQUIRE(queue.Enqueue({0x1080, 4, 0xA0096000, 0x96000, 0x82D24360}));
+  queue.TakeAll(&taken);
+  REQUIRE(taken.size() == 2);
+  CHECK(taken[0].request == 0x1000u);
+  CHECK(taken[1].request == 0x1080u);
+  CHECK(taken[1].buffer == 0xA0096000u);
+  CHECK(queue.size() == 0);
+
+  // The requests are appended, so both rings can be emptied into one list,
+  // and the queue is usable again afterwards.
+  REQUIRE(queue.Enqueue({0x1100, 2, 0xA0200000, 0x96000, 0x82D24708}));
+  queue.TakeAll(&taken);
+  REQUIRE(taken.size() == 3);
+  CHECK(taken[2].request == 0x1100u);
+  CHECK(taken[2].image_type == 2u);
+  CHECK(queue.size() == 0);
 }
 
 TEST_CASE("NuiPendingRequestQueue drains and closes when it stops",

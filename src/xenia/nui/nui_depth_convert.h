@@ -64,7 +64,11 @@ constexpr double kLutEntriesPerUnit = 16.0;
 // expressed in. Millimetres put a depth of 4000 mm at 64000 in the table,
 // which is the largest the runtime's 16-bit entries can hold; if the tracker
 // sees nothing, 0.001 makes the parameters metres instead. Nothing else has
-// to change: the raw values the ring carries are the same either way.
+// to change: the raw values the ring carries are the same either way. Note
+// that metres are not an equally good answer, only a different one: a table
+// entry becomes depth_m * 16, i.e. one step of 62.5 mm across the whole
+// window instead of the 0.9 to 3.6 mm below, so a tracker that stays blind
+// with metres has not been proven to dislike millimetres.
 constexpr double kLutDepthUnitMm = 1.0;
 
 // Switch (inferred, not observed): how the raw value sits in a 16-bit ring
@@ -125,7 +129,10 @@ constexpr LutCalibration kLutCalibration = {
 // The lookup table entry the NUI runtime computes for a raw value, in
 // sixteenths of the calibration's unit. Reproduces the runtime's arithmetic:
 // doubles throughout, a fused multiply-add, truncation towards zero, and only
-// the low 16 bits kept.
+// the low 16 bits kept. Keeping only those bits means that entries past
+// 65535, which is every raw value below about 1974 with these parameters,
+// wrap and are meaningless - exactly as they are in the runtime's own table.
+// LutIndexFromDepthMm never produces one.
 uint16_t LutEntryFromIndex(uint32_t index);
 
 // The depth in millimetres the NUI runtime reads for a raw value. 0 for the

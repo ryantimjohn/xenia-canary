@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <vector>
 
 #include "xenia/base/byte_order.h"
 
@@ -61,6 +62,12 @@ constexpr uint32_t kNuiCameraFrameSequenceOffset = 64;
 enum NuiCameraImageType : uint32_t {
   kNuiCameraImageColour = 2,
   kNuiCameraImageDepth = 4,
+};
+
+// The streams a configure request (code 27) turns on.
+enum NuiCameraStreamFlags : uint32_t {
+  kNuiCameraStreamDepth = 1 << 0,
+  kNuiCameraStreamColour = 1 << 1,
 };
 
 // Bytes one 640x480 16-bit depth frame occupies, which is also the size of
@@ -274,6 +281,15 @@ class NuiPendingRequestQueue {
     *out = requests_.front();
     requests_.pop_front();
     return true;
+  }
+
+  // Appends everything queued, oldest first, and leaves the queue empty. The
+  // queue stays open: this is how a stream that has been turned off gives its
+  // requests back so they can be answered, rather than left in limbo.
+  void TakeAll(std::vector<NuiPendingRequest>* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out->insert(out->end(), requests_.begin(), requests_.end());
+    requests_.clear();
   }
 
   size_t size() const {

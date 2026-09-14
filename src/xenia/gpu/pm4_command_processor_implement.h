@@ -572,6 +572,19 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
         result = true;
         break;
       }
+      case PM4_WAIT_IB_PFD_COMPLETE: {
+        // Waits for the base and size writes of a prefetched indirect buffer
+        // to land. Both PM4_INDIRECT_BUFFER and PM4_INDIRECT_BUFFER_PFD are
+        // executed inline here, so by the time this packet is read the buffer
+        // has already run and there is nothing left to wait for. Nothing is
+        // known about the dword it carries, so it is read and reported rather
+        // than checked. 4D5308ED's skeletal tracker submits one per frame.
+        assert_true(count == 1);
+        uint32_t value = reader_.ReadAndSwap<uint32_t>();
+        XELOGGPU("GPU wait for indirect buffer prefetch = {:08X}", value);
+        result = true;
+        break;
+      }
 
       default:
         return COMMAND_PROCESSOR::HitUnimplementedOpcode(opcode, count);

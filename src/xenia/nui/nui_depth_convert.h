@@ -35,7 +35,107 @@ enum class GuestDepthFormat : uint32_t {
   kMmShift3,
   // depth_mm as-is; 0 when unknown.
   kMm,
+  // Index into the lookup table the NUI runtime builds from the calibration
+  // parameters below; kLutIndexNoReading when unknown. This is what a Kinect
+  // title's depth ring holds.
+  kLutIndex,
 };
+
+// Parameters the kernel answers a code-14 camera request with. The NUI
+// runtime builds its 8192-entry depth lookup table out of them:
+//   k = 1 / ((w / 640) * h * a)        (w / 640 is an integer division)
+//   LUT[i] = (uint16_t) trunc(16 * (d*k*h * (1 - b*k*h / (i*k)) + c))
+// so an entry is a depth in sixteenths of whatever unit a, b, c and d are
+// expressed in, and the curve reduces to LUT[i] = A - B/i. See docs/nui.md
+// "Calibration source".
+struct LutCalibration {
+  double a;
+  double b;
+  double c;
+  double d;
+  uint16_t w;
+  uint16_t h;
+};
+
+// The runtime's table entries count sixteenths of the calibration's unit.
+constexpr double kLutEntriesPerUnit = 16.0;
+
+// Switch (inferred, not observed): the unit the calibration parameters are
+// expressed in. Millimetres put a depth of 4000 mm at 64000 in the table,
+// which is the largest the runtime's 16-bit entries can hold; if the tracker
+// sees nothing, 0.001 makes the parameters metres instead. Nothing else has
+// to change: the raw values the ring carries are the same either way.
+constexpr double kLutDepthUnitMm = 1.0;
+
+// Switch (inferred, not observed): how the raw value sits in a 16-bit ring
+// slot. The runtime indexes its lookup table with the value itself, so 0
+// (low-aligned) is the reading the disassembly supports; 3 would move it up
+// by three bits, in the way the console's depth images carry a player index
+// in their low bits, and the encoding below follows along by using only
+// multiples of 8.
+constexpr uint32_t kLutIndexSlotShift = 0;
+
+// A raw value of 0 means "no reading", and the runtime's own remap rule
+// treats everything from kLutIndexLimit up the same way.
+constexpr uint16_t kLutIndexNoReading = 0;
+constexpr uint32_t kLutIndexLimit = 4000;
+
+// The depths the encoding is laid out for. 400 mm is about as close as a
+// Kinect reads, and 4000 mm is the far end of a title's play space.
+constexpr uint16_t kLutDepthMinMm = 400;
+constexpr uint16_t kLutDepthMaxMm = 4000;
+
+// The spacing of the raw values, and the two ends of the range they use.
+constexpr uint32_t kLutIndexStep = 1u << kLutIndexSlotShift;
+constexpr uint32_t kLutIndexMax =
+    ((kLutIndexLimit - 1) / kLutIndexStep) * kLutIndexStep;
+// The raw value that encodes kLutDepthMaxMm. The curve is a hyperbola, so
+// its steps grow towards the low end of the range; putting the far end of
+// the depth window halfway up the range is what makes the widest of those
+// steps as narrow as it can be (3.6 mm at 4000 mm, 0.9 mm at 400 mm).
+constexpr uint32_t kLutIndexAtMaxDepth =
+    ((kLutIndexLimit / 2) / kLutIndexStep) * kLutIndexStep;
+
+// The curve that lays out: depth_mm(i) = kLutDepthOffsetMm +
+// kLutDepthScaleMm / i, solved so that the two ends of the depth window land
+// on the two ends of the value range.
+constexpr double kLutDepthScaleMm =
+    (kLutDepthMaxMm - kLutDepthMinMm) /
+    (1.0 / kLutIndexAtMaxDepth - 1.0 / kLutIndexMax);
+constexpr double kLutDepthOffsetMm =
+    kLutDepthMaxMm - kLutDepthScaleMm / kLutIndexAtMaxDepth;
+
+// The image the calibration describes. The width must be a multiple of 640,
+// because the runtime divides it by 640 as an integer.
+constexpr uint16_t kLutCalibrationWidth = 640;
+constexpr uint16_t kLutCalibrationHeight = 480;
+
+// The parameters themselves, chosen so that the runtime's formula reproduces
+// the curve above: with a = 1 and w = 640 the runtime's k*h is 1, which
+// leaves depth(i) = d * (1 - b*h/i) + c.
+constexpr LutCalibration kLutCalibration = {
+    /*a=*/1.0,
+    /*b=*/-kLutDepthScaleMm / kLutCalibrationHeight,
+    /*c=*/(kLutDepthOffsetMm - 1.0) * kLutDepthUnitMm,
+    /*d=*/kLutDepthUnitMm,
+    /*w=*/kLutCalibrationWidth,
+    /*h=*/kLutCalibrationHeight,
+};
+
+// The lookup table entry the NUI runtime computes for a raw value, in
+// sixteenths of the calibration's unit. Reproduces the runtime's arithmetic:
+// doubles throughout, a fused multiply-add, truncation towards zero, and only
+// the low 16 bits kept.
+uint16_t LutEntryFromIndex(uint32_t index);
+
+// The depth in millimetres the NUI runtime reads for a raw value. 0 for the
+// raw values the runtime treats as "no reading".
+uint16_t LutDepthMmFromIndex(uint32_t index);
+
+// The raw value that encodes a depth, inverting LutDepthMmFromIndex.
+// kLutIndexNoReading for 0 and for depths beyond kLutDepthMaxMm; depths
+// nearer than kLutDepthMinMm are clamped to the nearest value the table has.
+uint16_t LutIndexFromDepthMm(uint16_t mm);
 
 // Converts a raw PrimeSense shift value to an approximate depth in
 // millimetres, using the standard relation

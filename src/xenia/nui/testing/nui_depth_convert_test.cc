@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 
@@ -93,6 +94,95 @@ TEST_CASE("BuildMmToShiftTable agrees with the closed-form inverse",
   CHECK(mm_to_shift[max_valid_mm + 1] == kShiftNoReading);
 }
 
+namespace {
+
+// The width of one lookup-table step at a given depth, in millimetres: the
+// derivative of the depth curve depth(i) = offset + scale / i.
+double LutStepMmAt(double mm) {
+  const double distance = mm - kLutDepthOffsetMm;
+  return distance * distance / kLutDepthScaleMm;
+}
+
+}  // namespace
+
+TEST_CASE("The LUT calibration anchors the guest depth window",
+          "[nui][depth_convert]") {
+  // A width other than a multiple of 640 would make the runtime's integer
+  // w / 640 collapse its scale factor to zero.
+  CHECK(kLutCalibration.w == 640);
+  CHECK(kLutCalibration.h == 480);
+  // The two ends of the window the encoding is designed for.
+  CHECK(LutDepthMmFromIndex(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
+  CHECK(LutDepthMmFromIndex(kLutIndexMax) == kLutDepthMinMm);
+  // The runtime's remap rule rejects 0 and anything from kLutIndexLimit up,
+  // so they have to read as "no reading" on this side as well.
+  CHECK(LutDepthMmFromIndex(0) == 0);
+  CHECK(LutDepthMmFromIndex(kLutIndexLimit) == 0);
+}
+
+TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
+          "[nui][depth_convert]") {
+  uint16_t previous_mm = LutDepthMmFromIndex(kLutIndexAtMaxDepth);
+  REQUIRE(previous_mm == kLutDepthMaxMm);
+  for (uint32_t index = kLutIndexAtMaxDepth + kLutIndexStep;
+       index <= kLutIndexMax; index += kLutIndexStep) {
+    const uint16_t mm = LutDepthMmFromIndex(index);
+    CAPTURE(index, mm);
+    CHECK(mm <= previous_mm);
+    previous_mm = mm;
+  }
+  CHECK(previous_mm == kLutDepthMinMm);
+}
+
+TEST_CASE("LutIndexFromDepthMm round-trips within one lookup-table step",
+          "[nui][depth_convert]") {
+  for (uint32_t mm = kLutDepthMinMm; mm <= kLutDepthMaxMm; ++mm) {
+    const uint16_t index = LutIndexFromDepthMm(static_cast<uint16_t>(mm));
+    CAPTURE(mm, index);
+    REQUIRE(index >= kLutIndexStep);
+    REQUIRE(index <= kLutIndexMax);
+    REQUIRE(index % kLutIndexStep == 0);
+    const int32_t recovered_mm =
+        static_cast<int32_t>(LutDepthMmFromIndex(index));
+    // One step of the table, plus the millimetre this helper rounds to.
+    CHECK(std::abs(recovered_mm - static_cast<int32_t>(mm)) <=
+          LutStepMmAt(mm) + 1.0);
+  }
+}
+
+TEST_CASE("LutIndexFromDepthMm marks depths it cannot encode as no reading",
+          "[nui][depth_convert]") {
+  CHECK(LutIndexFromDepthMm(0) == kLutIndexNoReading);
+  CHECK(LutIndexFromDepthMm(kLutDepthMaxMm + 1) == kLutIndexNoReading);
+  CHECK(LutIndexFromDepthMm(65535) == kLutIndexNoReading);
+  // Nearer than the window is clamped to the nearest value the table has
+  // rather than thrown away: the sensor rarely reads that close, and an
+  // occasional pixel at the clamp is better than a hole.
+  CHECK(LutIndexFromDepthMm(kLutDepthMinMm - 100) == kLutIndexMax);
+  CHECK(LutIndexFromDepthMm(kLutDepthMaxMm) == kLutIndexAtMaxDepth);
+}
+
+TEST_CASE("LutEntryFromIndex matches the closed form of the runtime's formula",
+          "[nui][depth_convert]") {
+  // Folding k, w and h into the runtime's expression leaves LUT[i] = A - B/i
+  // in sixteenths of a millimetre. Evaluating A and B here, in a different
+  // order than the nested form the runtime (and LutEntryFromIndex) uses, is
+  // an independent check of both the constants and the arithmetic.
+  const double k = 1.0 / ((kLutCalibration.w / 640) * kLutCalibration.a);
+  const double a_term = 16.0 * (kLutCalibration.d * k + kLutCalibration.c);
+  const double b_term =
+      16.0 * kLutCalibration.d * k * kLutCalibration.b * kLutCalibration.h;
+  for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
+       index += kLutIndexStep) {
+    const double expected = a_term - b_term / static_cast<double>(index);
+    CAPTURE(index, expected);
+    // The two arrangements can disagree by one unit in the last place of the
+    // sixteenth-millimetre entry, which is 1/16 mm of depth.
+    CHECK(std::abs(static_cast<double>(LutEntryFromIndex(index)) - expected) <=
+          1.0);
+  }
+}
+
 TEST_CASE("ConvertDepthFrame converts a 4x2 frame", "[nui][depth_convert]") {
   DepthFrame frame;
   frame.width = 4;
@@ -133,6 +223,18 @@ TEST_CASE("ConvertDepthFrame converts a 4x2 frame", "[nui][depth_convert]") {
     CHECK(out[5] == MmToShiftApprox(10000));
     CHECK(out[6] == kShiftNoReading);  // 10001 > kMmMax -> no reading.
     CHECK(out[7] == kShiftNoReading);  // 65535 > kMmMax -> no reading.
+  }
+
+  SECTION("kLutIndex encodes every sample as a lookup-table index") {
+    ConvertDepthFrame(frame, GuestDepthFormat::kLutIndex, nullptr, out.data());
+    CHECK(out[0] == kLutIndexNoReading);  // 0 -> unknown.
+    CHECK(out[1] == LutIndexFromDepthMm(500));
+    CHECK(out[2] == kLutIndexNoReading);   // 8191 is past the depth window.
+    CHECK(out[3] == kLutIndexNoReading);   // 8192 likewise.
+    CHECK(out[4] == kLutIndexAtMaxDepth);  // 4000 is the far end exactly.
+    CHECK(out[5] == kLutIndexNoReading);   // 10000 is past the window.
+    CHECK(out[6] == kLutIndexNoReading);   // 10001 likewise.
+    CHECK(out[7] == kLutIndexNoReading);   // 65535 likewise.
   }
 
   SECTION("kShift11 with a table uses the table instead of the approximation") {

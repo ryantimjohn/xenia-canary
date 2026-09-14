@@ -67,6 +67,63 @@ uint16_t MmToShiftApprox(uint16_t mm) {
       std::clamp<long>(rounded_shift, 0, kShiftApproxMax));
 }
 
+uint16_t LutEntryFromIndex(uint32_t index) {
+  // The three constants the runtime works out once per table, in its order
+  // (the code at 0x82d238d8): the width scale is an integer division, and the
+  // height is folded into d and b rather than into every entry.
+  const double width_scale = static_cast<double>(kLutCalibration.w / 640);
+  const double height = static_cast<double>(kLutCalibration.h);
+  const double k = 1.0 / ((width_scale * height) * kLutCalibration.a);
+  const double k_height = k * height;
+  const double k_height_d = k_height * kLutCalibration.d;
+  const double k_height_b = k_height * kLutCalibration.b;
+
+  const double index_k = static_cast<double>(index) * k;
+  const double ratio = (index_k - k_height_b) / index_k;
+  // The runtime's multiply-add is fused, so it rounds once.
+  const double value =
+      std::fma(ratio, k_height_d, kLutCalibration.c) * kLutEntriesPerUnit;
+
+  // It converts with fctiwz, which truncates towards zero and saturates at
+  // the ends of the 32-bit range, and then stores the low halfword.
+  int32_t truncated;
+  if (std::isnan(value)) {
+    truncated = 0;
+  } else if (value >= 2147483647.0) {
+    truncated = std::numeric_limits<int32_t>::max();
+  } else if (value <= -2147483648.0) {
+    truncated = std::numeric_limits<int32_t>::min();
+  } else {
+    truncated = static_cast<int32_t>(value);
+  }
+  return static_cast<uint16_t>(static_cast<uint32_t>(truncated));
+}
+
+uint16_t LutDepthMmFromIndex(uint32_t index) {
+  if (index == kLutIndexNoReading || index >= kLutIndexLimit) {
+    // The runtime's remap rule gives these no depth at all.
+    return 0;
+  }
+  const double mm = static_cast<double>(LutEntryFromIndex(index)) /
+                    (kLutEntriesPerUnit * kLutDepthUnitMm);
+  return static_cast<uint16_t>(std::clamp<long>(
+      std::lround(mm), 0, std::numeric_limits<uint16_t>::max()));
+}
+
+uint16_t LutIndexFromDepthMm(uint16_t mm) {
+  if (mm == 0 || mm > kLutDepthMaxMm) {
+    return kLutIndexNoReading;
+  }
+  // Inverts depth(index) = kLutDepthOffsetMm + kLutDepthScaleMm / index. The
+  // offset is behind the sensor, so the denominator is always positive.
+  const double index =
+      kLutDepthScaleMm / (static_cast<double>(mm) - kLutDepthOffsetMm);
+  const long steps = std::lround(index / kLutIndexStep);
+  const long clamped_steps =
+      std::clamp<long>(steps, 1, kLutIndexMax / kLutIndexStep);
+  return static_cast<uint16_t>(clamped_steps * kLutIndexStep);
+}
+
 void BuildMmToShiftTable(const uint16_t* shift_to_mm, size_t shift_count,
                          std::vector<uint16_t>* mm_to_shift) {
   assert_not_null(mm_to_shift);
@@ -143,6 +200,10 @@ void ConvertDepthFrame(const DepthFrame& frame, GuestDepthFormat format,
         } else {
           out[i] = static_cast<uint16_t>(mm << 3);
         }
+        break;
+      }
+      case GuestDepthFormat::kLutIndex: {
+        out[i] = LutIndexFromDepthMm(mm);
         break;
       }
       case GuestDepthFormat::kShift11: {

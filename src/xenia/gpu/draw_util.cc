@@ -1021,50 +1021,73 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
 
   // Get the extent of pixels covered by the resolve rectangle, according to the
   // top-left rasterization rule.
+  int32_t x0, y0, x1, y1;
   // D3D9 HACK: Vertices to use are always in vf0, and are written by the CPU.
+  // That is a Direct3D 9 convention, not a hardware rule - see the resolve
+  // description in xenos.h - so a pipeline that issues its own resolves need
+  // not follow it, and one that generates its rectangle in the vertex shader
+  // has no vertex buffer to read at all. The destination extents cover that
+  // case below.
   xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(0);
-  if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2) {
-    XELOGE(
-        "Unsupported resolve vertex buffer format: fetch constant 0 is type {} "
-        "of {} dwords at {:08X}, expected a vertex buffer of 6 dwords",
-        uint32_t(fetch.type), uint32_t(fetch.size),
-        fetch.address * sizeof(uint32_t));
-    assert_always();
-    return false;
-  }
-  trace_writer.WriteMemoryRead(fetch.address * sizeof(uint32_t),
-                               fetch.size * sizeof(uint32_t));
-  const float* vertices_guest = reinterpret_cast<const float*>(
-      memory.TranslatePhysical(fetch.address * sizeof(uint32_t)));
-  // Most vertices have a negative half-pixel offset applied, which we reverse.
-  float half_pixel_offset =
-      regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero
-          ? 0.5f
-          : 0.0f;
-  int32_t vertices_fixed[6];
-  float vertices_swapped[6];
-  for (size_t i = 0; i < xe::countof(vertices_fixed); ++i) {
-    vertices_swapped[i] = xenos::GpuSwap(vertices_guest[i], fetch.endian);
-    vertices_fixed[i] =
-        ui::FloatToD3D11Fixed16p8(vertices_swapped[i] + half_pixel_offset);
-  }
+  if (fetch.type == xenos::FetchConstantType::kVertex && fetch.size == 3 * 2) {
+    trace_writer.WriteMemoryRead(fetch.address * sizeof(uint32_t),
+                                 fetch.size * sizeof(uint32_t));
+    const float* vertices_guest = reinterpret_cast<const float*>(
+        memory.TranslatePhysical(fetch.address * sizeof(uint32_t)));
+    // Most vertices have a negative half-pixel offset applied, which we
+    // reverse.
+    float half_pixel_offset = regs.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
+                                      xenos::PixelCenter::kD3DZero
+                                  ? 0.5f
+                                  : 0.0f;
+    int32_t vertices_fixed[6];
+    float vertices_swapped[6];
+    for (size_t i = 0; i < xe::countof(vertices_fixed); ++i) {
+      vertices_swapped[i] = xenos::GpuSwap(vertices_guest[i], fetch.endian);
+      vertices_fixed[i] =
+          ui::FloatToD3D11Fixed16p8(vertices_swapped[i] + half_pixel_offset);
+    }
 
-  // Inclusive.
-  int32_t x0 = std::min(std::min(vertices_fixed[0], vertices_fixed[2]),
-                        vertices_fixed[4]);
-  int32_t y0 = std::min(std::min(vertices_fixed[1], vertices_fixed[3]),
-                        vertices_fixed[5]);
-  // Exclusive.
-  int32_t x1 = std::max(std::max(vertices_fixed[0], vertices_fixed[2]),
-                        vertices_fixed[4]);
-  int32_t y1 = std::max(std::max(vertices_fixed[1], vertices_fixed[3]),
-                        vertices_fixed[5]);
-  // Top-left - include .5 (0.128 treated as 0 covered, 0.129 as 0 not covered).
-  x0 = (x0 + 127) >> 8;
-  y0 = (y0 + 127) >> 8;
-  // Bottom-right - exclude .5.
-  x1 = (x1 + 127) >> 8;
-  y1 = (y1 + 127) >> 8;
+    // Inclusive.
+    x0 = std::min(std::min(vertices_fixed[0], vertices_fixed[2]),
+                  vertices_fixed[4]);
+    y0 = std::min(std::min(vertices_fixed[1], vertices_fixed[3]),
+                  vertices_fixed[5]);
+    // Exclusive.
+    x1 = std::max(std::max(vertices_fixed[0], vertices_fixed[2]),
+                  vertices_fixed[4]);
+    y1 = std::max(std::max(vertices_fixed[1], vertices_fixed[3]),
+                  vertices_fixed[5]);
+    // Top-left - include .5 (0.128 treated as 0 covered, 0.129 as 0 not
+    // covered).
+    x0 = (x0 + 127) >> 8;
+    y0 = (y0 + 127) >> 8;
+    // Bottom-right - exclude .5.
+    x1 = (x1 + 127) >> 8;
+    y1 = (y1 + 127) >> 8;
+  } else {
+    // No rectangle to read: fetch constant 0 holds something else, which is
+    // what a pipeline that binds its own textures from slot 0 and computes
+    // the rectangle in its vertex shader looks like. The destination is fully
+    // described without it - RB_COPY_DEST_PITCH gives the pitch and the height
+    // of what is being written - so resolve that extent from the origin
+    // instead of refusing the copy. The scissor, the window offset and the
+    // alignment below apply to it exactly as they do to a rectangle that came
+    // from vertices.
+    auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
+    x0 = 0;
+    y0 = 0;
+    x1 = int32_t(rb_copy_dest_pitch.copy_dest_pitch);
+    y1 = int32_t(rb_copy_dest_pitch.copy_dest_height);
+    static bool destination_extent_reported = false;
+    if (!destination_extent_reported) {
+      destination_extent_reported = true;
+      XELOGW(
+          "Resolve without a vertex buffer in fetch constant 0 (type {} of {} "
+          "dwords): taking the rectangle from the destination extents {}x{}",
+          uint32_t(fetch.type), uint32_t(fetch.size), x1, y1);
+    }
+  }
 
   auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
 

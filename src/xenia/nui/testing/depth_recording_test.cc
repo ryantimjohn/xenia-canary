@@ -131,6 +131,12 @@ std::vector<uint16_t> MakePattern(uint16_t seed) {
   return samples;
 }
 
+std::shared_ptr<DepthFrame> MakeFrame(const std::vector<uint16_t>& samples) {
+  auto frame = std::make_shared<DepthFrame>();
+  frame->depth_mm = samples;
+  return frame;
+}
+
 // What one frame was published as, so that the bytes on disk can be held
 // against it.
 struct PublishedFrame {
@@ -151,9 +157,7 @@ std::vector<PublishedFrame> MakeRecording() {
     }
     PublishedFrame published_frame = {};
     published_frame.samples = MakePattern(static_cast<uint16_t>(i));
-    auto frame = std::make_shared<DepthFrame>();
-    frame->depth_mm = published_frame.samples;
-    system.PublishFrame(std::move(frame));
+    system.PublishFrame(MakeFrame(published_frame.samples));
 
     const auto latest = system.AcquireLatestDepthFrame();
     REQUIRE(latest != nullptr);
@@ -197,6 +201,42 @@ bool WriteWholeFile(const std::filesystem::path& path,
       fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
   fclose(file);
   return written;
+}
+
+// Adds bytes to the end of a file, returning false when they could not all be
+// written.
+bool AppendToFile(const std::filesystem::path& path,
+                  const std::vector<uint8_t>& bytes) {
+  FILE* file = xe::filesystem::OpenFile(path, "ab");
+  if (!file) {
+    return false;
+  }
+  const bool written =
+      fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+  fclose(file);
+  return written;
+}
+
+// Reads frames off a running replay until the recording has come round at
+// least once. The frame published as sequence n is always the recording's
+// frame (n - 1) % kRecordedFrameCount, which is order and looping in one
+// invariant and stays true even when the scheduler drops a frame between the
+// wait and the read.
+void CheckReplayLoops(NuiSystem* system,
+                      const std::vector<PublishedFrame>& published) {
+  uint64_t sequence = 0;
+  int reads = 0;
+  while (sequence <= kRecordedFrameCount && reads < 20) {
+    REQUIRE(system->WaitForFrame(sequence, 5000ms));
+    const auto frame = system->AcquireLatestDepthFrame();
+    REQUIRE(frame != nullptr);
+    sequence = frame->sequence;
+    INFO("replayed frame " << sequence);
+    CHECK(frame->depth_mm ==
+          published[(sequence - 1) % kRecordedFrameCount].samples);
+    ++reads;
+  }
+  CHECK(sequence > kRecordedFrameCount);
 }
 
 // The bytes of a recording holding frame_count frames of nothing but a header,
@@ -252,6 +292,36 @@ TEST_CASE("NuiSystem records every published depth frame",
   }
 }
 
+TEST_CASE("A frame published after Shutdown cannot reopen the recording",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-late-publish-test.xdepth");
+  cvars::nui_record = recording.utf8_path();
+
+  RecordingNuiSystem system;
+  system.PublishFrame(MakeFrame(MakePattern(0)));
+  system.PublishFrame(MakeFrame(MakePattern(1)));
+  system.Shutdown();
+  const size_t finished_size = ReadWholeFile(recording.path()).size();
+  REQUIRE(finished_size ==
+          sizeof(DepthRecordingHeader) + 2 * kRecordedFrameBytes);
+
+  // A Kinect pump that was abandoned inside the sensor's driver publishes the
+  // frame it was holding once that call finally returns, long after Shutdown()
+  // closed the recording. Reopening the file for it would truncate a finished
+  // recording of gigabytes down to a single frame.
+  system.PublishFrame(MakeFrame(MakePattern(2)));
+
+  const std::vector<uint8_t> bytes = ReadWholeFile(recording.path());
+  REQUIRE(bytes.size() == finished_size);
+  const std::vector<uint16_t> first_pattern = MakePattern(0);
+  CHECK(std::memcmp(bytes.data() + sizeof(DepthRecordingHeader) +
+                        sizeof(DepthRecordingFrameHeader),
+                    first_pattern.data(),
+                    kSampleCount * sizeof(uint16_t)) == 0);
+}
+
 TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
           "[nui][depth_recording]") {
   ScopedSilentLog silent_log;
@@ -277,24 +347,7 @@ TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
   }
   CHECK(system.device_status() == NuiSystem::DeviceStatus::kReady);
 
-  // The worker publishes the recording's frames in file order and starts the
-  // file over when it runs out, so the frame published as sequence n always
-  // carries the recording's frame (n - 1) % kRecordedFrameCount, whatever the
-  // pacing and the scheduler make of the timing. Sequence 4 is the first frame
-  // of the recording coming round again.
-  uint64_t sequence = 0;
-  int reads = 0;
-  while (sequence <= kRecordedFrameCount && reads < 20) {
-    REQUIRE(system.WaitForFrame(sequence, 5000ms));
-    const auto frame = system.AcquireLatestDepthFrame();
-    REQUIRE(frame != nullptr);
-    sequence = frame->sequence;
-    INFO("replayed frame " << sequence);
-    CHECK(frame->depth_mm ==
-          published[(sequence - 1) % kRecordedFrameCount].samples);
-    ++reads;
-  }
-  CHECK(sequence > kRecordedFrameCount);
+  CheckReplayLoops(&system, published);
 
   // A title's tilt request has no motor to reach, but it has to look as if it
   // took effect all the same.
@@ -309,6 +362,64 @@ TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
   const auto shutdown_start = std::chrono::steady_clock::now();
   system.Shutdown();
   CHECK(std::chrono::steady_clock::now() - shutdown_start < 2000ms);
+}
+
+TEST_CASE("ReplayNuiSystem plays a recording that ends mid-frame",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-cut-short-test.xdepth");
+  cvars::nui_record = recording.utf8_path();
+  const std::vector<PublishedFrame> published = MakeRecording();
+  REQUIRE(published.size() == kRecordedFrameCount);
+  cvars::nui_record.clear();
+
+  // A recording run ends by killing the emulator outright, so a real recording
+  // stops in the middle of whatever frame was being written. Those bytes are
+  // not a frame and must not be played as one.
+  REQUIRE(AppendToFile(
+      recording.path(),
+      std::vector<uint8_t>(sizeof(DepthRecordingFrameHeader), 0xCD)));
+
+  cvars::nui_replay = recording.utf8_path();
+  replay::ReplayNuiSystem system;
+  REQUIRE(system.Setup(nullptr) == X_STATUS_SUCCESS);
+  CheckReplayLoops(&system, published);
+  system.Shutdown();
+}
+
+TEST_CASE("ReplayNuiSystem refuses to record over what it is replaying",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-self-record-test.xdepth");
+  cvars::nui_record = recording.utf8_path();
+  const std::vector<PublishedFrame> published = MakeRecording();
+  REQUIRE(published.size() == kRecordedFrameCount);
+  const size_t recorded_size = ReadWholeFile(recording.path()).size();
+  REQUIRE(recorded_size == sizeof(DepthRecordingHeader) +
+                               kRecordedFrameCount * kRecordedFrameBytes);
+
+  // Both flags naming one file is an easy copy-paste out of the two documented
+  // command lines, and it would have the recorder truncate the very file the
+  // replay is reading.
+  cvars::nui_replay = recording.utf8_path();
+  {
+    replay::ReplayNuiSystem system;
+    CHECK(system.Setup(nullptr) == X_STATUS_UNSUCCESSFUL);
+    system.Shutdown();
+  }
+  CHECK(ReadWholeFile(recording.path()).size() == recorded_size);
+
+  // The same file spelled another way is still the same file.
+  cvars::nui_record = xe::path_to_utf8(recording.path().parent_path() / "." /
+                                       recording.path().filename());
+  {
+    replay::ReplayNuiSystem system;
+    CHECK(system.Setup(nullptr) == X_STATUS_UNSUCCESSFUL);
+    system.Shutdown();
+  }
+  CHECK(ReadWholeFile(recording.path()).size() == recorded_size);
 }
 
 TEST_CASE("ReplayNuiSystem is unavailable without a recording",

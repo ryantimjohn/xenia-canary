@@ -377,7 +377,7 @@ bool KinectNuiSystem::PumpFrame() {
           "{}.",
           locked_rect.pitch, locked_rect.size);
     } else {
-      frame = AcquirePoolFrame();
+      frame = frame_pool_.Acquire();
       const auto* source = static_cast<const uint8_t*>(locked_rect.bits);
       uint16_t* target = frame->depth_mm.data();
       for (uint32_t y = 0; y < DepthFrame::kHeight; ++y) {
@@ -453,26 +453,6 @@ void KinectNuiSystem::ReadTiltAngle() {
   }
   tilt_degrees_.store(static_cast<int32_t>(degrees), std::memory_order_release);
   has_tilt_degrees_.store(true, std::memory_order_release);
-}
-
-std::shared_ptr<DepthFrame> KinectNuiSystem::AcquirePoolFrame() {
-  const size_t sample_count = size_t(DepthFrame::kWidth) * DepthFrame::kHeight;
-  for (auto& slot : frame_pool_) {
-    if (!slot) {
-      slot = std::make_shared<DepthFrame>();
-      slot->depth_mm.resize(sample_count);
-      return slot;
-    }
-    // Only the pool is holding this one, so nobody can see us rewrite it.
-    if (slot.use_count() == 1) {
-      return slot;
-    }
-  }
-  // Every pooled frame is still being read somewhere. Give this one its own
-  // storage rather than stalling the sensor.
-  auto frame = std::make_shared<DepthFrame>();
-  frame->depth_mm.resize(sample_count);
-  return frame;
 }
 
 bool KinectNuiSystem::GetTiltDegrees(int32_t* out_degrees) {

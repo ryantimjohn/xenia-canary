@@ -10,7 +10,6 @@
 #ifndef XENIA_NUI_REPLAY_REPLAY_NUI_SYSTEM_H_
 #define XENIA_NUI_REPLAY_REPLAY_NUI_SYSTEM_H_
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -20,6 +19,7 @@
 #include <string>
 
 #include "xenia/base/threading.h"
+#include "xenia/nui/depth_frame_pool.h"
 #include "xenia/nui/nui_system.h"
 
 namespace xe {
@@ -52,10 +52,6 @@ class ReplayNuiSystem : public NuiSystem {
   bool SetTiltDegrees(int32_t degrees) override;
 
  private:
-  // Frames handed to PublishFrame stay readable for as long as anyone holds a
-  // reference to them, so the worker cycles through a few of them instead of
-  // allocating 600 KiB per frame.
-  static constexpr size_t kFramePoolSize = 3;
   // How often the worker says that it is still alive, in frames.
   static constexpr uint64_t kFrameLogInterval = 300;
 
@@ -76,8 +72,6 @@ class ReplayNuiSystem : public NuiSystem {
   // longer be read at all.
   bool ReadNextFrame(DepthFrame* frame, uint64_t* out_recorded_timestamp_us);
 
-  std::shared_ptr<DepthFrame> AcquirePoolFrame();
-
   std::filesystem::path path_;
   // The recording, owned by whichever thread has it open: Setup() and
   // Shutdown() before and after the worker runs, the worker in between.
@@ -91,7 +85,7 @@ class ReplayNuiSystem : public NuiSystem {
 
   // Touched by the worker thread only.
   uint64_t published_frame_count_ = 0;
-  std::array<std::shared_ptr<DepthFrame>, kFramePoolSize> frame_pool_;
+  DepthFramePool frame_pool_;
 
   // The angle a title last asked the motor for. There is no motor behind a
   // recording, so this is also the angle the title reads back.

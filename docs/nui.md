@@ -417,7 +417,8 @@ over 2 GB. `--nui=replay` publishes the frames of `--nui_replay=<file>` back in
 order, paced by their recorded timestamps and looping when the file ends, and
 answers tilt requests as if a motor had obeyed them. The replay backend is only
 "available" when `--nui_replay` names a file that exists, so `--nui=any` never
-picks it by accident.
+picks it by accident, and it refuses to start when both flags name the same file
+(recording truncates, so that would destroy the recording being played).
 
 A recording (`.xdepth`) is a 24-byte file header - `XNUIDEP1`, then the frame
 width and height as two `uint32` and two reserved zero `uint32` - followed by

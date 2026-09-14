@@ -42,8 +42,11 @@ X_STATUS NuiSystem::Setup(kernel::KernelState* kernel_state) {
 }
 
 void NuiSystem::Shutdown() {
-  // A backend stops its worker before it calls us, so no further frame can
-  // arrive and the recording can be closed for good.
+  // Close the recording for good. A backend normally stops its worker before
+  // it calls us, but the Kinect one is allowed to give up on a pump stuck in
+  // the sensor's driver, and that pump publishes one more frame if the driver
+  // ever lets it go; StopRecording() latches so that frame cannot reopen the
+  // file we just finished.
   StopRecording();
   // The emulator destroys us right after this returns, so nobody may still be
   // parked on our condition variable or holding a callback into us by then.
@@ -79,9 +82,8 @@ void NuiSystem::SetDeviceStatusCallback(DeviceStatusCallback callback) {
   // that callback captured. Wait for those invocations to come back out. The
   // wait is unbounded on purpose: a bounded one would hand back the object
   // while a thread is still inside it, which is the bug this guards against.
-  device_status_callback_drained_.wait(lock, [this]() {
-    return device_status_callbacks_in_flight_ == 0;
-  });
+  device_status_callback_drained_.wait(
+      lock, [this]() { return device_status_callbacks_in_flight_ == 0; });
 }
 
 void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
@@ -96,10 +98,13 @@ void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
 
   // Recording holds its lock across the stamping as well as the write, so that
   // two publishers cannot put their frames in the file the other way round
-  // from their sequence numbers.
+  // from their sequence numbers. Once the recording has stopped for good the
+  // lock is not even taken, which is also what keeps a publish free on a run
+  // that never asked for one.
   std::unique_lock<std::mutex> record_lock(record_mutex_, std::defer_lock);
   std::shared_ptr<const DepthFrame> frame_to_record;
-  if (!cvars::nui_record.empty()) {
+  if (recording_state_.load(std::memory_order_acquire) !=
+      RecordingState::kStopped) {
     record_lock.lock();
     frame_to_record = frame;
   }
@@ -127,17 +132,29 @@ void NuiSystem::PublishFrame(std::shared_ptr<DepthFrame> frame) {
 }
 
 void NuiSystem::RecordFrame(const DepthFrame& frame) {
-  if (recording_abandoned_) {
+  const RecordingState state = recording_state_.load(std::memory_order_relaxed);
+  if (state == RecordingState::kStopped) {
     return;
   }
-  if (!record_file_) {
+  if (state == RecordingState::kUndecided) {
+    // Whether to record, and where to, is settled here and never looked at
+    // again: a cvar that changes under a running recording must not move it to
+    // another file or leave this one open with nothing writing to it.
     record_path_ = cvars::nui_record;
+    if (record_path_.empty()) {
+      recording_state_.store(RecordingState::kStopped,
+                             std::memory_order_release);
+      return;
+    }
     record_file_ = xe::filesystem::OpenFile(xe::to_path(record_path_), "wb");
     if (!record_file_) {
-      recording_abandoned_ = true;
+      recording_state_.store(RecordingState::kStopped,
+                             std::memory_order_release);
       XELOGE("NUI: could not open {} to record depth frames to.", record_path_);
       return;
     }
+    recording_state_.store(RecordingState::kRecording,
+                           std::memory_order_release);
     XELOGI("NUI: recording depth frames to {}", record_path_);
     DepthRecordingHeader header = {};
     std::memcpy(header.magic, kDepthRecordingMagic, sizeof(header.magic));
@@ -165,14 +182,22 @@ void NuiSystem::RecordFrame(const DepthFrame& frame) {
 void NuiSystem::AbandonRecording() {
   XELOGE("NUI: writing to {} failed after {} depth frames; recording stopped.",
          record_path_, recorded_frame_count_);
-  recording_abandoned_ = true;
+  recording_state_.store(RecordingState::kStopped, std::memory_order_release);
   fclose(record_file_);
   record_file_ = nullptr;
 }
 
 void NuiSystem::StopRecording() {
   std::lock_guard<std::mutex> lock(record_mutex_);
-  if (!record_file_) {
+  // Stopping is final. A backend can still publish a frame after this - the
+  // Kinect pump abandoned inside the sensor's driver comes back out and
+  // publishes the one it was holding - and reopening the file for it would
+  // truncate a finished recording of gigabytes down to a single frame.
+  const bool was_recording =
+      recording_state_.exchange(RecordingState::kStopped,
+                                std::memory_order_acq_rel) ==
+      RecordingState::kRecording;
+  if (!was_recording || !record_file_) {
     return;
   }
   fflush(record_file_);

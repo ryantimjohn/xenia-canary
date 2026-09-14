@@ -10,7 +10,6 @@
 #ifndef XENIA_NUI_KINECT_KINECT_NUI_SYSTEM_H_
 #define XENIA_NUI_KINECT_KINECT_NUI_SYSTEM_H_
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,6 +17,7 @@
 #include <string>
 
 #include "xenia/base/threading.h"
+#include "xenia/nui/depth_frame_pool.h"
 #include "xenia/nui/nui_system.h"
 
 namespace xe {
@@ -62,10 +62,6 @@ class KinectNuiSystem : public NuiSystem {
   bool SetTiltDegrees(int32_t degrees) override;
 
  private:
-  // Frames handed to PublishFrame stay readable for as long as anyone holds a
-  // reference to them, so the pump cycles through a few of them instead of
-  // allocating 600 KiB per frame.
-  static constexpr size_t kFramePoolSize = 3;
   // How often the pump says that it is still alive, in frames.
   static constexpr uint64_t kFrameLogInterval = 300;
 
@@ -94,8 +90,6 @@ class KinectNuiSystem : public NuiSystem {
   void ApplyPendingTilt();
   void ReadTiltAngle();
 
-  std::shared_ptr<DepthFrame> AcquirePoolFrame();
-
   // Kinect10.dll, as an HMODULE. Kept opaque so that this header does not drag
   // <windows.h> into everything that creates a backend.
   void* library_ = nullptr;
@@ -119,7 +113,7 @@ class KinectNuiSystem : public NuiSystem {
   // since, so that a sensor that stays broken is not reported over and over.
   int32_t last_open_failure_ = 0;
   uint32_t repeated_open_failures_ = 0;
-  std::array<std::shared_ptr<DepthFrame>, kFramePoolSize> frame_pool_;
+  DepthFramePool frame_pool_;
 
   // The angle the worker last read back from the sensor.
   std::atomic<int32_t> tilt_degrees_ = {0};

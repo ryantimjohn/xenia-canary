@@ -116,14 +116,26 @@ class NuiSystem {
   kernel::KernelState* kernel_state_ = nullptr;
 
  private:
-  // Appends one published frame to the recording asked for by the nui_record
-  // cvar, opening the file and writing its header on the first frame. Called
-  // with record_mutex_ held and frame_mutex_ released.
+  // Where the depth recording asked for by the nui_record cvar stands. The
+  // decision is taken once, on the first published frame, and kStopped is
+  // final: a recording that was finished, refused or never wanted can never be
+  // reopened, so a frame that turns up after Shutdown() - a Kinect pump that
+  // was abandoned inside the driver, say - cannot truncate a finished file.
+  enum class RecordingState : uint32_t {
+    kUndecided,
+    kRecording,
+    kStopped,
+  };
+
+  // Appends one published frame to the recording, opening the file named by
+  // the nui_record cvar and writing its header on the first frame. Called with
+  // record_mutex_ held and frame_mutex_ released.
   void RecordFrame(const DepthFrame& frame);
   // Reports that the recording cannot be written any further and closes it.
   // Called with record_mutex_ held.
   void AbandonRecording();
-  // Flushes and closes the recording, if one is open.
+  // Flushes and closes the recording, if one is open, and stops this system
+  // ever recording again.
   void StopRecording();
 
   mutable std::mutex frame_mutex_;
@@ -134,18 +146,20 @@ class NuiSystem {
   // that is about to be destroyed. Guarded by frame_mutex_.
   bool shutting_down_ = false;
 
-  // The depth recording asked for by the nui_record cvar. This mutex is held
-  // across a whole publish, so that the frames reach the file in the same
-  // order as the sequence numbers they were stamped with; it is taken before
-  // frame_mutex_, never after, and the write itself happens with frame_mutex_
-  // let go of so that it cannot hold up a thread waiting in WaitForFrame().
+  // Guards the recording below. It is held across a whole publish, so that the
+  // frames reach the file in the same order as the sequence numbers they were
+  // stamped with; it is taken before frame_mutex_, never after, and the write
+  // itself happens with frame_mutex_ let go of so that it cannot hold up a
+  // thread waiting in WaitForFrame().
   std::mutex record_mutex_;
+  // Read without record_mutex_ to keep a publish free when nothing is being
+  // recorded; every change to it is made with the mutex held.
+  std::atomic<RecordingState> recording_state_ = {RecordingState::kUndecided};
   FILE* record_file_ = nullptr;
+  // The nui_record cvar as it read on the first published frame. Latched so
+  // that the recording cannot move to another file halfway through.
   std::string record_path_;
   uint64_t recorded_frame_count_ = 0;
-  // Set once the recording has been given up on, so that a path that cannot be
-  // opened or written is reported once instead of once per frame.
-  bool recording_abandoned_ = false;
 
   std::atomic<DeviceStatus> device_status_ = {DeviceStatus::kNotPresent};
 

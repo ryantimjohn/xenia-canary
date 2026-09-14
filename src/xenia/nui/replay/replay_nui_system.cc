@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <system_error>
 
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -42,6 +43,20 @@ static constexpr int64_t kRecordedFrameBytes =
     static_cast<int64_t>(DepthFrame::kWidth) * DepthFrame::kHeight *
         sizeof(uint16_t);
 
+namespace {
+
+// The path as the filesystem sees it, so that two spellings of one file can be
+// told apart from two files. Falls back to the path as written when it cannot
+// be resolved.
+std::filesystem::path ResolvePath(const std::filesystem::path& path) {
+  std::error_code error_code;
+  std::filesystem::path resolved =
+      std::filesystem::weakly_canonical(path, error_code);
+  return error_code ? path.lexically_normal() : resolved;
+}
+
+}  // namespace
+
 bool ReplayNuiSystem::IsAvailable() {
   if (cvars::nui_replay.empty()) {
     return false;
@@ -67,6 +82,18 @@ X_STATUS ReplayNuiSystem::Setup(kernel::KernelState* kernel_state) {
   }
 
   path_ = xe::to_path(cvars::nui_replay);
+  if (!cvars::nui_record.empty() &&
+      ResolvePath(xe::to_path(cvars::nui_record)) == ResolvePath(path_)) {
+    // The recorder opens its file truncating, so letting both flags name one
+    // file would destroy the recording this run is here to play. Setting both
+    // is an easy copy-paste out of the two documented command lines.
+    XELOGE(
+        "NUI: nui_record and nui_replay both name {}. Recording over the "
+        "recording being replayed would destroy it; drop one of the two.",
+        xe::path_to_utf8(path_));
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
   result = OpenRecording();
   if (result != X_STATUS_SUCCESS) {
     return result;
@@ -103,7 +130,9 @@ void ReplayNuiSystem::Shutdown() {
     }
     // Unlike the Kinect pump, this worker only ever waits on that event and on
     // reads from a local file, both of which come back, so the join does not
-    // have to be bounded.
+    // have to be bounded. That does assume the recording is on local storage:
+    // one on a network share that disconnects mid-read would wedge shutdown
+    // here the way a stuck sensor driver wedges the Kinect pump.
     threading::Wait(worker_thread_.get(), false);
     worker_thread_.reset();
   }
@@ -178,7 +207,7 @@ void ReplayNuiSystem::WorkerThreadMain() {
   bool have_previous_frame = false;
   uint64_t previous_timestamp_us = 0;
   while (worker_running_.load(std::memory_order_acquire)) {
-    auto frame = AcquirePoolFrame();
+    auto frame = frame_pool_.Acquire();
     uint64_t timestamp_us = 0;
     if (!ReadNextFrame(frame.get(), &timestamp_us)) {
       XELOGE("NUI: {} could not be read any further; the replay has stopped.",
@@ -245,26 +274,6 @@ bool ReplayNuiSystem::ReadNextFrame(DepthFrame* frame,
     }
   }
   return false;
-}
-
-std::shared_ptr<DepthFrame> ReplayNuiSystem::AcquirePoolFrame() {
-  const size_t sample_count = size_t(DepthFrame::kWidth) * DepthFrame::kHeight;
-  for (auto& slot : frame_pool_) {
-    if (!slot) {
-      slot = std::make_shared<DepthFrame>();
-      slot->depth_mm.resize(sample_count);
-      return slot;
-    }
-    // Only the pool is holding this one, so nobody can see us rewrite it.
-    if (slot.use_count() == 1) {
-      return slot;
-    }
-  }
-  // Every pooled frame is still being read somewhere. Give this one its own
-  // storage rather than stalling the replay.
-  auto frame = std::make_shared<DepthFrame>();
-  frame->depth_mm.resize(sample_count);
-  return frame;
 }
 
 bool ReplayNuiSystem::GetTiltDegrees(int32_t* out_degrees) {

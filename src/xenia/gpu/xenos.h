@@ -1185,12 +1185,20 @@ constexpr uint32_t kTextureSubresourceAlignmentBytes =
 constexpr uint32_t kTexture1DMaxWidthLog2 = 24;
 constexpr uint32_t kTexture1DMaxWidth = 1 << kTexture1DMaxWidthLog2;
 // Limit the number of rows materialized when wide 1D textures are mapped to
-// 2D. Some games use very large widths with much less data behind them.
-// 48 rows cover 393,216 texels: Kinect Adventures binds its whole depth ring
-// (four 640x480 frames, 307,200 texels of k_16_16_16_16) as one 1D texture,
-// which needs 38 rows, and at 32 the last six rows of it - more than half of
-// the ring's fourth frame - were fetched from the clamped row instead.
-constexpr uint32_t kTexture1DWideMaxRows = 48;
+// 2D. Some games declare very large widths with much less data behind them,
+// and the width field alone allows 2^24 texels, i.e. 2048 rows.
+//
+// The cap is a memory bound, not a guess: one wide 1D texture costs at most
+// kTexture1DWideMaxRows * 8192 texels, so 128 rows bound it at 1,048,576
+// texels - 8 MB at 64 bits per texel, 16 MB at the widest 128-bit format - and
+// a narrower texture pays only for the rows its own width needs. Whatever a
+// game maps beyond the cap reads the clamped last row instead of its data,
+// which is silent corruption, so the cap wants to be large enough for real
+// textures and small enough to bound a bogus width. Kinect Adventures needs 38
+// rows for its depth ring (four 640x480 frames, 307,200 texels of
+// k_16_16_16_16) and 96 for its skeletal tracker's 786,432-texel lookup
+// texture.
+constexpr uint32_t kTexture1DWideMaxRows = 128;
 constexpr uint32_t kTexture2DCubeMaxWidthHeightLog2 = 13;
 constexpr uint32_t kTexture2DCubeMaxWidthHeight =
     1 << kTexture2DCubeMaxWidthHeightLog2;

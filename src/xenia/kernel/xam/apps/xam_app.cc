@@ -35,9 +35,12 @@ XamApp::XamApp(KernelState* kernel_state) : App(kernel_state, 0xFE) {}
 X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
   // Everything the Kinect sends goes to the NUI state, which knows about the
-  // host sensor and logs whatever it does not understand yet.
+  // host sensor and logs whatever it does not understand yet. The identity
+  // subsystem also starts two I/O requests outside those two ranges, which
+  // reach here through XMsgStartIORequest.
   if ((message & 0xFFFFF000) == 0x0002B000 ||
-      (message & 0xFFFFF000) == 0x0002C000) {
+      (message & 0xFFFFF000) == 0x0002C000 || message == 0x0002A005 ||
+      message == 0x0002A006) {
     return kernel_state_->xam_state()->nui_state()->DispatchNuiMessage(
         message, buffer_ptr, buffer_length);
   }

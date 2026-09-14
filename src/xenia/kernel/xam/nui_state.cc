@@ -197,8 +197,18 @@ X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
     case 0x0002B00C: {
       result = HandleTiltStatusReport(message, buffer_ptr, buffer_length);
     } break;
+    case 0x0002A005:
+    case 0x0002A006: {
+      result = HandleIdentityIoRequest(message, buffer_length);
+    } break;
+    case 0x0002C009: {
+      result = HandleIdentityRegisterCallback(buffer_ptr, buffer_length);
+    } break;
+    case 0x0002C00C: {
+      result = HandleIdentityRegisterFeature(buffer_ptr, buffer_length);
+    } break;
     default: {
-      // Everything else, 0x2B002 and the whole 0x2Cxxx identity range
+      // Everything else, 0x2B002 and the rest of the 0x2Cxxx identity range
       // included, is still a mystery; fail it the way an unhandled XAM message
       // would and log the payload so that it can be worked out later.
       known = false;
@@ -278,6 +288,60 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
   return X_E_SUCCESS;
 }
 
+X_HRESULT NuiState::HandleIdentityIoRequest(uint32_t message,
+                                            uint32_t buffer_length) {
+  // The identity subsystem starts these two requests while it sets itself up
+  // and carries on whatever they answer; what xam does with the buffer is not
+  // known, so nothing is read out of it beyond the log's hex dump.
+  if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsgIdentityIoRequest))) {
+    return X_E_INVALIDARG;
+  }
+  if (cvars::nui_log_messages) {
+    XELOGI("NUI: identity I/O request {:08X}", message);
+  }
+  return X_E_SUCCESS;
+}
+
+X_HRESULT NuiState::HandleIdentityRegisterCallback(uint32_t buffer_ptr,
+                                                   uint32_t buffer_length) {
+  // This is the last step of the runtime's identity initialization and its
+  // result is that initialization's result, which in turn decides whether
+  // NuiInitialize succeeds. The callback itself has no sender yet.
+  uint32_t callback = 0;
+  if (NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2C009)) &&
+      IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2C009))) {
+    const auto* args =
+        kernel_state_->memory()->TranslateVirtual<const NuiMsg2C009*>(
+            buffer_ptr);
+    callback = args->callback;
+  }
+  identity_callback_.store(callback, std::memory_order_relaxed);
+  if (cvars::nui_log_messages) {
+    XELOGI("NUI: identity callback registered at {:08X}", callback);
+  }
+  return X_E_SUCCESS;
+}
+
+X_HRESULT NuiState::HandleIdentityRegisterFeature(uint32_t buffer_ptr,
+                                                  uint32_t buffer_length) {
+  // A feature registration names one of the classifiers the identity database
+  // holds. Nothing is kept: the tracker runs inside the title, so xam only has
+  // to accept the registration.
+  if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2C00C)) ||
+      !IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2C00C))) {
+    return X_E_INVALIDARG;
+  }
+  if (cvars::nui_log_messages) {
+    const auto* args =
+        kernel_state_->memory()->TranslateVirtual<const NuiMsg2C00C*>(
+            buffer_ptr);
+    XELOGI("NUI: identity feature '{}' registered with flags {:08X}",
+           ReadGuestString(args->name_ptr, args->name_length),
+           args->flags.get());
+  }
+  return X_E_SUCCESS;
+}
+
 X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {
   // The code comes first, and how much of the block exists depends on it.
   auto* memory = kernel_state_->memory();
@@ -349,6 +413,21 @@ bool NuiState::IsGuestRangeWritable(uint32_t address, uint32_t length) const {
   const auto access = heap->QueryRangeAccess(address, address + length - 1);
   return access == xe::memory::PageAccess::kReadWrite ||
          access == xe::memory::PageAccess::kExecuteReadWrite;
+}
+
+std::string NuiState::ReadGuestString(uint32_t address, uint32_t length) const {
+  // The names a title registers are short; a longer one means the pointer or
+  // the length is not what it looks like, so only a sane prefix is read.
+  constexpr uint32_t kMaximumStringLength = 256;
+  length = std::min(length, kMaximumStringLength);
+  if (!IsGuestRangeReadable(address, length)) {
+    return "";
+  }
+  const auto* chars =
+      kernel_state_->memory()->TranslateVirtual<const char*>(address);
+  // The lengths a title passes count the terminator, so stop at it.
+  const auto* end = static_cast<const char*>(std::memchr(chars, '\0', length));
+  return std::string(chars, end ? end - chars : length);
 }
 
 std::string NuiState::DumpMessageBuffer(uint32_t buffer_ptr,

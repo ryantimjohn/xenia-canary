@@ -64,7 +64,8 @@ class NuiState {
   explicit NuiState(KernelState* kernel_state);
   ~NuiState();
 
-  // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range.
+  // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range, or one
+  // of the two identity I/O requests in the 0x0002Axxx range.
   X_HRESULT DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
                                uint32_t buffer_length);
 
@@ -93,6 +94,12 @@ class NuiState {
   }
   uint64_t st_version_build() const {
     return st_version_build_.load(std::memory_order_relaxed);
+  }
+
+  // The routine the title registered with message 0x2C009 for identity
+  // events. Nothing calls it yet: no identity event has a sender.
+  uint32_t identity_callback() const {
+    return identity_callback_.load(std::memory_order_relaxed);
   }
 
   uint32_t engaged_tracking_id() const {
@@ -127,12 +134,21 @@ class NuiState {
   X_HRESULT HandleCameraRelease();
   X_HRESULT HandleTiltStatusReport(uint32_t message, uint32_t buffer_ptr,
                                    uint32_t buffer_length);
+  X_HRESULT HandleIdentityIoRequest(uint32_t message, uint32_t buffer_length);
+  X_HRESULT HandleIdentityRegisterCallback(uint32_t buffer_ptr,
+                                           uint32_t buffer_length);
+  X_HRESULT HandleIdentityRegisterFeature(uint32_t buffer_ptr,
+                                          uint32_t buffer_length);
 
   // Logs a message and the code it returned. Known messages are only logged
   // when nui_log_messages is set; unknown ones are always logged as warnings,
   // because they are what Kinect support is still missing.
   void LogMessage(uint32_t message, uint32_t buffer_ptr, uint32_t buffer_length,
                   X_HRESULT result, bool known) const;
+
+  // Reads a string of the given length out of guest memory, cut short at a
+  // sane maximum. Empty when the range cannot be read.
+  std::string ReadGuestString(uint32_t address, uint32_t length) const;
 
   // Hex dump of the message buffer, at least 32 bytes long.
   std::string DumpMessageBuffer(uint32_t buffer_ptr,
@@ -158,6 +174,7 @@ class NuiState {
   std::atomic<uint64_t> st_version_major_ = {0};
   std::atomic<uint64_t> st_version_build_ = {0};
   std::atomic<uint32_t> engaged_tracking_id_ = {0};
+  std::atomic<uint32_t> identity_callback_ = {0};
   std::atomic<bool> hud_initialized_ = {false};
 
   // Guards keep_alive_, which guest threads both read and write.

@@ -34,14 +34,13 @@ skeletons itself.
 
 The host side of the sensor is `xe::nui::NuiSystem` (`src/xenia/nui/`), which
 publishes 640x480 16-bit millimetre frames from a Kinect for Windows sensor.
-Converting those to what the guest expects is Task 6 of the Kinect plan and is
-not implemented yet: today `PsCamDeviceRequest` reports "no camera".
+Converting those to what the guest expects is not implemented yet: today
+`PsCamDeviceRequest` reports "no camera".
 
-Two further pieces of the console that the runtime relies on are still missing
-in xenia and stop the title before it ever asks for a frame (see "Where the
-title stops today"): the xboxkrnl LZX decompression exports (`LDI*`), which the
-ST loader uses to inflate its database, and success answers to the identity
-messages (`0x2C009` at least).
+Two further pieces of the console that the runtime relies on -- the xboxkrnl
+LZX decompression exports (`LDI*`), which the ST loader uses to inflate its
+database, and success answers to the identity messages -- are implemented, so
+`NuiInitialize` now succeeds (see "Where the title stops today").
 
 ## Title startup sequence
 
@@ -78,13 +77,10 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
    - `ExCreateThread` of the camera worker (0x82d25e60), suspended, base
      priority 17, affinity 2;
    - loads the ST database `stexemplar:\database.gmsodf` (0x82d49a90 →
-     0x82d65600): allocates a 35,579,018-byte physical buffer for the
-     decompressed data and inflates the file block by block with the xboxkrnl
-     LZX API, `LDICreateDecompression(&cbDataBlockMax = 0x8000,
-     &configuration = 0x80000, NULL, NULL, ..., &context)` (0x82d659d4),
-     `LDIDecompress(context, block + 2, u16 compressed size, dest, &size)`
-     per block with an expected size of at most 0x8000 (0x82d64e50,
-     0x82d650dc), `LDIDestroyDecompression(context)` (0x82d65a40);
+     0x82d65600): allocates a physical buffer for the decompressed data (the
+     file's size, at least 35,579,018 bytes) and inflates the file block by
+     block with the xboxkrnl LZX API (see "Block decompression"), 691 blocks
+     and 22,614,016 bytes for this title;
    - allocates three 8192-entry 16-bit lookup textures (`g+8648`,
      `g+8704`, `g+8760`; `g` = the runtime's state block at 0x83896510);
    - sends **message 0x2B003** `{u64 5, u64 11775, u32 flags, u32 0}` (this
@@ -108,16 +104,14 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
 
 ### Where the title stops today
 
-With the mount in place (run `t5a` in the Kinect plan workspace), the log shows
-the whole sequence above up to `NtCreateFile(stexemplar:\database.gmsodf)`,
-then `undefined extern call to 835AFA64 LDICreateDecompression`: the ST loader
-gives up, no 0x2B003 is sent, the identity init runs and its 0x2C00C/0x2C009
-messages fail with xenia's `X_E_FAIL`, and `NuiInitialize` takes the failure
-path (`XamXStudioRequest(770)`, 0x2B004). The title therefore still shows "Is
-anybody there?". Reaching frames needs, in this order: the four `LDI*` exports
-(xenia already vendors mspack's LZX decoder for XEX loading, `src/xenia/cpu/lzx.cc`),
-success answers for 0x2C009 (and 0x2C00C, 0x2A005/0x2A006), and then the
-camera protocol below.
+`NuiInitialize` succeeds (runs `t6kinect` and `t6nop` in the Kinect plan
+workspace): the ST database inflates through the `LDI*` exports (691 blocks,
+22,614,016 bytes), 0x2B003 is sent, the identity init registers its features
+and its callback, and the runtime reaches `XamXStudioRequest(769)` and the
+camera state probe on its worker thread. What is missing now is the frame
+feed: `PsCamDeviceRequest` answers the state probe with "not present", so the
+title has nothing to track and shows "Is anybody there?" -- but as the attract
+loop, not as a dead end. The camera protocol below is what remains.
 
 ## Message table (app 0xFE)
 
@@ -129,12 +123,12 @@ camera protocol below.
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
 | 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
 | 0x2B006, 0x2B00C | `XamNuiCameraTiltReportStatus(id, block)` from the title (0x82d2c49c, 0x82d2d20c, ...) | block `{u32 status (values 3, 5, 6, 7 seen in the code), ..., +12/+16 float angle}` at 0x83898e70 / 0x83898e80 | the title reporting tilt progress/completion back to xam | `NuiState::HandleTiltStatusReport` logs the first dword |
-| 0x2A004, 0x2A005, 0x2A006 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b6988, 0x831b6918; sent during identity init) | 24 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity/biometric profile data | "Unimplemented XAM message" (fails; the init continues) |
+| 0x2A004, 0x2A005, 0x2A006 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b6988, 0x831b6918; sent during identity init) | 24 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity/biometric profile data | `NuiState::HandleIdentityIoRequest` answers 0x2A005 and 0x2A006 with `X_E_SUCCESS` without reading the buffer; 0x2A004 has never been sent |
 | 0x2C001 | `XMsgSystemProcessCall` (0x831b31c0) | 16 bytes `{u32 a, ...}` | identity | unhandled |
 | 0x2C003, 0x2C004 | `XMsgSystemProcessCall` (0x831b31f0, 0x831b3238) | 24 bytes `{u32, u32, u32, u32, u64}` | identity | unhandled |
 | 0x2C005 | `XMsgSystemProcessCall` (0x831b3280) | 12 bytes `{u32, u32, u32}` | identity | unhandled |
-| 0x2C009 | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32c0, sent from 0x82d35948 at the end of the identity init) | `{u32 callback}` (0x82d31f18 in this title) | registers the identity event callback; **its result is the identity init's result**, so it must return `S_OK` for `NuiInitialize` to succeed | unhandled (`X_E_FAIL`) — one of the two remaining gates |
-| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | registers an identity feature/classifier | unhandled (`X_E_FAIL`; the init continues) |
+| 0x2C009 | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32c0, sent from 0x82d35948 at the end of the identity init) | `{u32 callback}` (0x82d31f18 in this title) | registers the identity event callback; **its result is the identity init's result**, so it must return `S_OK` for `NuiInitialize` to succeed | `NuiState::HandleIdentityRegisterCallback` stores the callback and returns `X_E_SUCCESS`; nothing calls it back yet |
+| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | registers an identity feature/classifier | `NuiState::HandleIdentityRegisterFeature` logs the name and returns `X_E_SUCCESS` |
 | 0x2C00D | `XMsgInProcessCall` (0x831b3348) | 32 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity | unhandled |
 
 ## Export table (as used by this title)
@@ -150,7 +144,7 @@ camera protocol below.
 | `XamNuiCameraElevationGetAngle/SetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2cd4c, 0x82d2c408, ...) | implemented against the host sensor (angle) or presence stubs |
 | `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
 | `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
-| `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | unimplemented; calls return 0 (`--ignore_undefined_externs` default) |
+| `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
 | `PsCamDeviceRequest(request)` | see below | camera transport |
 
 Exports the title imports but has not called in any run: `XamUserNuiGetUserIndex`,
@@ -173,6 +167,47 @@ of xam's camera (`PsCamDeviceRequest`) and microphone-array
 (`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active and
 takes the values 0x1, 0x4 and 0x40 elsewhere. The meaning of `unk0`, `unk4`,
 `unk5` and of the status bits other than 0x2/0x4 is unknown.
+
+## Block decompression: the `LDI*` exports
+
+`database.gmsodf` is one LZX stream cut into blocks, and the ST loader inflates
+it with four xboxkrnl exports. The argument lists below are read off the two
+call sites in the title (`0x82d659d4` and `0x82c08120` for the create; the
+game's own asset loader at `0x82c08060` is the more talkative of the two):
+
+```
+int LDICreateDecompression(u32* pcbDataBlockMax,   // in: 0x8000 in both callers
+                           void* pvConfiguration,  // in: +0 = LZX window size
+                           void* pfnAlloc,         // both callers pass NULL
+                           void* pfnFree,          //   "
+                           void* pvWorkBuffer,     // caller-owned decoder memory
+                           u32* pcbSrcBufferMin,   // out: source buffer needed
+                           u32* pmdcContext);      // out: the context handle
+int LDIDecompress(u32 context, const void* src, u32 cbSrc,
+                  void* dst, u32* pcbDst);         // in: room, out: produced
+int LDIResetDecompression(u32 context);
+int LDIDestroyDecompression(u32 context);
+```
+
+All four return 0 on success; the callers only test for zero. The ST loader
+passes a window size of 0x80000 and a work buffer of 0x83210 bytes (0x80000 of
+window plus 12,816 of state); the asset loader passes 0x8000 and checks after
+the call that `*pcbDataBlockMax <= 0x8000` and `*pcbSrcBufferMin <= 0x9800`.
+Because xenia decompresses on the host, `pvWorkBuffer` is ignored and a context
+is just a handle into a table in `xboxkrnl_lzx.cc`; the decoder itself is
+`xe::kernel::xboxkrnl::LzxDecompressor` (`lzx_decompressor.{h,cc}`) on top of
+mspack's `lzxd`.
+
+The stream framing, as the loader walks it (0x82d64d90): a 443-byte header
+(`u16 0x5C42`, `u16 version`, `u16 header size`, `u32 uncompressed size`, ...)
+followed by blocks of `[u16 big-endian compressed size][compressed bytes]`.
+Each block holds exactly one LZX frame, so `*pcbDst` going in is
+`min(remaining, 0x8000)` and the loader fails the whole load unless exactly
+that many bytes come back. The decoder state carries over from block to block
+(`LDIResetDecompression` is never called on this stream; the game's asset
+loader does call it after every block, so each of its blocks is its own
+stream). Kinect Adventures' database is 690 full frames plus a final 4096-byte
+one.
 
 ## Frame transport: `PsCamDeviceRequest`
 
@@ -343,12 +378,12 @@ part of the tree.
 
 1. Bit placement of the 11-bit shift inside the 16-bit ring slot, and the
    depth unit of the calibration parameters (mm vs. m): needs one real code
-   11/14 answer or one real frame from a console, or an experiment in Task 6
-   (deliver `shift` low-aligned with a table in mm*16 and check that the
-   tracker sees a person at the right distance).
+   11/14 answer or one real frame from a console, or an experiment while the
+   frame feed is built (deliver `shift` low-aligned with a table in mm*16 and
+   check that the tracker sees a person at the right distance).
 2. What the code-25/15 timing values and the thirteen code-11 doubles mean;
-   Task 6 can start with zeros for timing and the parameter path (code 14) for
-   depth.
+   the frame feed can start with zeros for timing and the parameter path
+   (code 14) for depth.
 3. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
 4. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
 5. Whether the colour ring must be fed for the title to progress (the runtime
@@ -357,7 +392,3 @@ part of the tree.
    and whether the identity thread needs anything else before the title
    tolerates a running NUI (the identity callback registered with 0x2C009 is
    0x82d31f18; it has not been exercised).
-7. The exact `LDICreateDecompression` argument list (only the first two
-   pointers, the two null allocator callbacks and the context out-pointer are
-   certain) and whether `database.gmsodf` uses a single LZX stream reset per
-   block; to be settled while implementing the exports against mspack.

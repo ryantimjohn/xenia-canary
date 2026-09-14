@@ -24,6 +24,9 @@ TEST_CASE("NUI message structures have the sizes the guest expects",
   CHECK(sizeof(NuiMsg2B001) == 4);
   CHECK(sizeof(NuiMsg2B002) == 16);
   CHECK(sizeof(NuiMsg2B003) == 24);
+  CHECK(sizeof(NuiMsgIdentityIoRequest) == 24);
+  CHECK(sizeof(NuiMsg2C009) == 4);
+  CHECK(sizeof(NuiMsg2C00C) == 32);
 }
 
 TEST_CASE("NuiMsg2B003 parses a big-endian guest buffer", "[nui][messages]") {
@@ -51,6 +54,48 @@ TEST_CASE("NuiMsg2B001 parses a big-endian timeout", "[nui][messages]") {
   std::memcpy(&message, guest_bytes, sizeof(message));
 
   CHECK(message.timeout_ms == 30000u);
+}
+
+TEST_CASE("NuiMsg2C009 parses the identity callback", "[nui][messages]") {
+  const uint8_t guest_bytes[4] = {0x82, 0xD3, 0x1F, 0x18};
+
+  NuiMsg2C009 message;
+  std::memcpy(&message, guest_bytes, sizeof(message));
+
+  CHECK(message.callback == 0x82D31F18u);
+}
+
+TEST_CASE("NuiMsg2C00C parses an identity feature registration",
+          "[nui][messages]") {
+  // One of the registrations Kinect Adventures sends, as it sits in guest
+  // memory: the feature's name lives elsewhere and is pointed at.
+  const uint8_t guest_bytes[32] = {
+      0x00, 0x00, 0x00, 0x02,  // version = 2
+      0x40, 0x00, 0x01, 0x80,  // flags = 0x40000180
+      0x00, 0x00, 0x00, 0x00,  // reserved = 0
+      0x00, 0x00, 0x01, 0x01,  // unk12 = 0x0101
+      0x82, 0x01, 0x85, 0xC4,  // name_ptr
+      0x00, 0x00, 0x00, 0x0F,  // name_length, terminator counted in
+      0x00, 0x00, 0x00, 0x00,  // unk24 = 0
+      0x00, 0x00, 0x00, 0x00,  // unk28 = 0
+  };
+
+  NuiMsg2C00C message;
+  std::memcpy(&message, guest_bytes, sizeof(message));
+
+  CHECK(message.version == 2u);
+  CHECK(message.flags == 0x40000180u);
+  CHECK(message.unk12 == 0x0101u);
+  CHECK(message.name_ptr == 0x820185C4u);
+  CHECK(message.name_length == 15u);
+}
+
+TEST_CASE("NuiMsgIdentityIoRequest covers the request buffer",
+          "[nui][messages]") {
+  // The runtime passes a length of 0x18 with these, which is exactly the
+  // buffer the handler checks for.
+  CHECK(NuiMessageBufferFits(0x18, sizeof(NuiMsgIdentityIoRequest)));
+  CHECK_FALSE(NuiMessageBufferFits(0x10, sizeof(NuiMsgIdentityIoRequest)));
 }
 
 TEST_CASE("NuiMessageBufferFits treats a zero length as unknown",

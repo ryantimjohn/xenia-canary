@@ -1374,7 +1374,32 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
 
   // Copying.
   bool copied = false;
-  if (resolve_info.copy_dest_extent_length) {
+  if (resolve_info.rb_copy_control.copy_command ==
+          xenos::CopyCommand::kConstantOne &&
+      resolve_info.copy_dest_extent_length) {
+    // A constant-one resolve carries no pixel data: the draw is a bare
+    // rectangle with no vertex or index buffer, and the only information in
+    // the command is which part of the destination to set. Writing the bytes
+    // directly needs no copy shader and no ColorFormat for the destination,
+    // which is what makes a destination like a one-bit-plane occupancy mask
+    // expressible at all - the format gate exists because of the copy shader,
+    // and there is no copy here.
+    //
+    // What "ones" means for the destination's own encoding is the guest's
+    // business: every bit set is every plane set for a mask, and for a format
+    // that packs something else it is still what the command says. The write
+    // goes through guest memory, so the page watch invalidates whatever the
+    // GPU has cached for it, and the texture cache is told as well.
+    std::memset(
+        memory.TranslatePhysical<uint8_t*>(resolve_info.copy_dest_extent_start),
+        0xFF, resolve_info.copy_dest_extent_length);
+    texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                      resolve_info.copy_dest_extent_length,
+                                      false);
+    written_address_out = resolve_info.copy_dest_extent_start;
+    written_length_out = resolve_info.copy_dest_extent_length;
+    copied = true;
+  } else if (resolve_info.copy_dest_extent_length) {
     // If everything owning the source is native, copy at 1x1 into shared
     // memory.
     bool copy_native = false;

@@ -1246,8 +1246,22 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
       copy_dest_height_aligned >> 5;
   const FormatInfo& dest_format_info = *FormatInfo::Get(dest_format);
-  if (is_depth || dest_format_info.type == FormatType::kResolvable) {
-    uint32_t bpp_log2 = xe::log2_floor(dest_format_info.bits_per_pixel >> 3);
+  // k_DXT3A_AS_1_1_1_1 is not a ColorFormat and has no copy shader, but a
+  // kConstantOne resolve into it needs neither: it writes ones, so the only
+  // thing missing is where to write them. Its addressing unit is the 4x4 block
+  // of four one-bit planes - eight bytes - and RB_COPY_DEST_PITCH already
+  // counts blocks for a block-compressed destination, so the tiled-address
+  // code below is already in the right units. What that code cannot do is
+  // derive the unit from bits_per_pixel, because 4 >> 3 is 0.
+  const bool dest_is_one_bit_blocks =
+      !is_depth && dest_format == xenos::TextureFormat::k_DXT3A_AS_1_1_1_1 &&
+      rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne;
+  if (is_depth || dest_format_info.type == FormatType::kResolvable ||
+      dest_is_one_bit_blocks) {
+    uint32_t bpp_log2 =
+        dest_is_one_bit_blocks
+            ? 3
+            : xe::log2_floor(dest_format_info.bits_per_pixel >> 3);
     uint32_t dest_base_relative_x_mask =
         (UINT32_C(1) << xenos::GetTextureTiledXBaseGranularityLog2(
              bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -

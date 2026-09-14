@@ -141,7 +141,7 @@ camera protocol below.
 
 | export | signature (from the call sites) | behaviour |
 |---|---|---|
-| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The call can land before or after the sensor becomes ready; the title behaves the same either way (it does not gate on it). |
+| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The title only looks at bits 0x2 and 0x4 of `status` (see below), which xenia never sets, so the call can land before or after the sensor becomes ready with the same outcome. |
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); `X_ERROR_FILE_NOT_FOUND` if the path does not resolve, `X_ERROR_ALREADY_EXISTS` if the root is in use. |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia only reports whether a sensor is present. |
@@ -157,6 +157,22 @@ Exports the title imports but has not called in any run: `XamUserNuiGetUserIndex
 `XamUserNuiGetEnrollmentIndex`, `XamUserNuiEnableBiometric`,
 `XamShowNuiTroubleshooterUI`, the `XamShowNui*UI` family,
 `XamReadBiometricData`, `XamWriteBiometricData`.
+
+### `X_NUI_DEVICE_STATUS`
+
+The 24-byte block `XamNuiGetDeviceStatus` fills (`src/xenia/kernel/xam/nui_state.h`)
+is six big-endian dwords: `unk0`, `unk1`, `unk2`, `status` (+12), `unk4`,
+`unk5`. xenia zeroes it and sets `status = 1` when a sensor is present. The
+title's wrapper (0x831aefe0) discards the return value and returns only
+`status`; its two callers test `status & 0x2` (0x82a5f8f0: takes an alternate
+path through 0x82a5fd30 and returns without setting up NUI) and `status & 0x4`
+(0x82b04324: `XamShowNuiHardwareRequiredUI(1)` unless the `NOCAMERA` setting is
+present). No other field is read by this title. From xenia's notes on the xam
+decompile (`xam_nui.cc`, `nui_state.h`): `unk1` and `unk2` receive the NTSTATUS
+of xam's camera (`PsCamDeviceRequest`) and microphone-array
+(`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active and
+takes the values 0x1, 0x4 and 0x40 elsewhere. The meaning of `unk0`, `unk4`,
+`unk5` and of the status bits other than 0x2/0x4 is unknown.
 
 ## Frame transport: `PsCamDeviceRequest`
 
@@ -185,13 +201,20 @@ non-negative value is treated as completed synchronously. The runtime maps
 `0xC000009D` (STATUS_DEVICE_NOT_CONNECTED) and `0xC00000A3`
 (STATUS_DEVICE_NOT_READY) to "camera went away" (0x82d28c78).
 
+The completion routine is guest code, so xenia has to call it from a thread
+that can run guest code: the audio system's pattern is the model
+(`src/xenia/apu/audio_system.cc`: an `XHostThread` worker calling
+`processor_->Execute(worker_thread_->thread_state(), callback, args)`), with
+`request`, `status` and `bytes` as the three arguments and the frame bytes and
+sequence number already in guest memory when the call is made.
+
 ### Request codes
 
 | code | who | block | meaning (what the runtime does with the answer) |
 |---|---|---|---|
 | 0 | probe 0x82d24030, from the worker every 30 ms until usable | `{0, out state}` | `arg0` = device state: 1 not present (keep polling), 2 ready (start streaming without configuration), 3/5 present but unusable, 4 present (run the configuration below, then stream), 6/7 send code 2 and retry. Observed in run `t5b` from the worker thread right after `KeResumeThread`. |
-| 27 | configuration step 1 | `{27, ...}` with `+28 = 1 | (flags & 0x40 ? 2 : 0)` | enable streams: bit 0 depth, bit 1 640x480 colour |
-| 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter. Observed in run `t5b` from the identity thread: `23 00.. | +20 82D28AD0 | +28 80000000 | +32 2 | .. 1999 1999 CCCC CCCC 10000 ..` | colour auto-exposure control; not needed for depth |
+| 27 | configuration step 1 | `{27, ...}` with `+28` = 1 plus 2 when the flags have 0x40 | enable streams: bit 0 depth, bit 1 640x480 colour |
+| 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
 | 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 "remap" table; on failure the runtime keeps the identity ramp it pre-filled |
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
@@ -202,6 +225,16 @@ non-negative value is treated as completed synchronously. The runtime maps
 | 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`; `+92` buffer again, `+96` offset of the slot in the ring | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and call `completion(request, 0, bytes)`. `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
 | 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
 | 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
+
+The code-35 block as the identity thread sent it in run `t5b` (big-endian
+dwords; the completion routine at +20, the 0x80000000 stream flag at +28, the
+640x480 mode at +32, then the 16.16 exposure limits):
+
+```
+00000023 00000000 00000000 00000000 00000000 82D28AD0 00000000 80000000
+00000002 00000000 00000000 00000000 00000000 00000001 00000002 00001999
+00001999 0000CCCC 0000CCCC 00010000 00010000 00010000 ...
+```
 
 ### Buffers and rings (camera open, 0x82d254f8)
 
@@ -279,11 +312,12 @@ The title's notification handler (0x82aaa880) reacts to
 `NOCAMERA` setting is present: bit 0x4 of the parameter makes it call
 `XamShowNuiHardwareRequiredUI(1)` (0x831af920 is a jump to that import), and
 the parameter is then posted as an internal event (0x82aaa8fc..0x82aaaa28).
-So bit 0x4 means "the sensor needs attention"; xenia only ever sends 1 or 0. `kXNotificationSystemNUIPause` (0x0006001A) is
-handled at 0x82aaa9c4 and `kXNotificationSystemAvatarChanged` (0x00040017) at
-0x82aaa924. xenia broadcasts the hardware notification with 1 (ready) / 0 when
-the backend's status changes; nothing in the title waits for it before
-initialising NUI (that is gated on `NuiInitialize`, above).
+So bit 0x4 means "the sensor needs attention"; xenia only ever sends 1 or 0.
+`kXNotificationSystemNUIPause` (0x0006001A) is handled at 0x82aaa9c4 and
+`kXNotificationSystemAvatarChanged` (0x00040017) at 0x82aaa924. xenia
+broadcasts the hardware notification with 1 (ready) / 0 when the backend's
+status changes; nothing in the title waits for it before initialising NUI
+(that is gated on `NuiInitialize`, above).
 
 ## Running
 

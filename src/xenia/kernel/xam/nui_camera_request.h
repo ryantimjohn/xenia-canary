@@ -10,7 +10,10 @@
 #ifndef XENIA_KERNEL_XAM_NUI_CAMERA_REQUEST_H_
 #define XENIA_KERNEL_XAM_NUI_CAMERA_REQUEST_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 
 #include "xenia/base/byte_order.h"
 
@@ -47,6 +50,98 @@ static_assert(sizeof(NuiCameraRequest) == 36, "Size matters");
 // A state query (code 0) is only the code and the state that comes back in
 // arg0; the runtime builds it on its stack with nothing after those 8 bytes.
 constexpr uint32_t kNuiCameraQueryStateRequestSize = 8;
+
+// A queued frame request (code 5) carries the sequence number of the frame
+// that was delivered here, past the end of the common header. The runtime's
+// completion routine reads it from this offset and counts dropped frames from
+// the gaps.
+constexpr uint32_t kNuiCameraFrameSequenceOffset = 64;
+
+// Image types a queued frame request (code 5) asks for.
+enum NuiCameraImageType : uint32_t {
+  kNuiCameraImageColour = 2,
+  kNuiCameraImageDepth = 4,
+};
+
+// Bytes one 640x480 16-bit depth frame occupies, which is also the size of
+// one 640x480 YUV 4:2:2 colour frame.
+constexpr uint32_t kNuiCameraDepthFrameSize = 0x96000;
+
+// The most of a request block a log line dumps: enough for the common header
+// and the sequence number a queued frame carries, and not the four kilobytes
+// of a calibration block.
+constexpr uint32_t kNuiCameraRequestDumpMax = 68;
+
+// Code 13: the camera's firmware version. The runtime asks for the depth
+// calibration as parameters (code 14) when major is at least 5 and minor at
+// least 1, and as a table (code 11) otherwise.
+struct NuiCameraGetVersionRequest {
+  xe::be<uint32_t> code;
+  uint8_t major;
+  uint8_t minor;
+  // The runtime reads neither of these, and does not clear the block before
+  // the call, so the kernel zeroes them.
+  uint8_t unknown[2];
+};
+static_assert(sizeof(NuiCameraGetVersionRequest) == 8, "Size matters");
+
+// Code 24: fill an 8192-entry table that maps a raw depth value to the index
+// the runtime looks the depth up with. It pre-fills the identity ramp and
+// keeps it if the request fails.
+struct NuiCameraGetRemapTableRequest {
+  xe::be<uint32_t> code;
+  // Always 1 in the only caller.
+  xe::be<uint32_t> arg0;
+  // Guest address of entry_count big-endian 16-bit entries.
+  xe::be<uint32_t> buffer;
+  xe::be<uint32_t> entry_count;
+};
+static_assert(sizeof(NuiCameraGetRemapTableRequest) == 16, "Size matters");
+
+// Code 25: the camera's timing parameters. The caller multiplies each value
+// by 50 and hands them back with code 15.
+struct NuiCameraGetTimingRequest {
+  xe::be<uint32_t> code;
+  xe::be<uint32_t> values[14];
+};
+static_assert(sizeof(NuiCameraGetTimingRequest) == 60, "Size matters");
+
+// Code 15: set the timing, asynchronously. The runtime leaves its "a timing
+// change is in flight" flag set until the completion routine runs, so this
+// request has to be completed even though nothing acts on the values.
+struct NuiCameraSetTimingRequest {
+  xe::be<uint32_t> code;
+  xe::be<uint32_t> unknown0[3];
+  xe::be<uint32_t> context;
+  xe::be<uint32_t> completion;
+  xe::be<uint16_t> value0;
+  xe::be<uint16_t> unknown1;
+  xe::be<uint32_t> value1;
+  xe::be<uint16_t> value2;
+  xe::be<uint16_t> unknown2;
+  xe::be<uint32_t> value3;
+  xe::be<uint16_t> value4;
+  xe::be<uint16_t> unknown3;
+};
+static_assert(sizeof(NuiCameraSetTimingRequest) == 44, "Size matters");
+
+// Code 14: the depth calibration, as the parameters of the curve the runtime
+// builds its lookup table from (see xe::nui::LutCalibration and docs/nui.md
+// "Calibration source"). The runtime also turns the integers in the unknown
+// region into shader constants for its depth-to-colour registration; nothing
+// is known about them, so the kernel zeroes them.
+struct NuiCameraDepthParametersRequest {
+  xe::be<uint32_t> code;
+  xe::be<uint32_t> unknown[1057];
+  xe::be<double> b;
+  xe::be<double> a;
+  xe::be<uint16_t> w;
+  xe::be<uint16_t> h;
+  xe::be<uint32_t> unknown_tail;
+  xe::be<double> c;
+  xe::be<double> d;
+};
+static_assert(sizeof(NuiCameraDepthParametersRequest) == 4272, "Size matters");
 
 // Request codes as issued by NUI runtime 2.0.11775; the names describe what
 // the title does with each one, not what the kernel calls them.
@@ -108,6 +203,101 @@ inline const char* NuiCameraRequestCodeName(uint32_t code) {
       return "unknown";
   }
 }
+
+// Bytes of the request block the kernel may touch for a request code. Blocks
+// the kernel only reads are sized by the common header; the rest are sized by
+// the last field the runtime reads back, because the block is usually a piece
+// of a stack frame or of the runtime's state that has other things after it.
+inline uint32_t NuiCameraRequestSize(uint32_t code) {
+  switch (code) {
+    case kNuiCameraRequestQueryState:
+      return kNuiCameraQueryStateRequestSize;
+    case kNuiCameraRequestQueueBuffer:
+      return kNuiCameraFrameSequenceOffset + sizeof(uint32_t);
+    case kNuiCameraRequestGetVersion:
+      return static_cast<uint32_t>(sizeof(NuiCameraGetVersionRequest));
+    case kNuiCameraRequestGetRemapTable:
+      return static_cast<uint32_t>(sizeof(NuiCameraGetRemapTableRequest));
+    case kNuiCameraRequestGetTiming:
+      return static_cast<uint32_t>(sizeof(NuiCameraGetTimingRequest));
+    case kNuiCameraRequestSetTiming:
+      return static_cast<uint32_t>(sizeof(NuiCameraSetTimingRequest));
+    case kNuiCameraRequestGetDepthParameters:
+      return static_cast<uint32_t>(sizeof(NuiCameraDepthParametersRequest));
+    default:
+      return static_cast<uint32_t>(sizeof(NuiCameraRequest));
+  }
+}
+
+// One queued frame request (code 5): where the frame goes and how to tell the
+// runtime that it arrived.
+struct NuiPendingRequest {
+  // Guest address of the request block, which is also the completion
+  // routine's first argument.
+  uint32_t request;
+  // NuiCameraImageType.
+  uint32_t image_type;
+  // Guest address of the ring slot the frame is written into.
+  uint32_t buffer;
+  // Bytes of that slot, as the runtime asked for them.
+  uint32_t length;
+  // Guest routine to call once the frame is in the slot.
+  uint32_t completion;
+};
+
+// The frame requests one ring has queued and the kernel has not answered yet,
+// oldest first. Guest threads queue; the frame feed takes. Once stopped the
+// queue is empty and stays empty, which is what keeps the feed from calling
+// into a guest that is going away.
+class NuiPendingRequestQueue {
+ public:
+  // The runtime queues one request per ring slot and there are four slots per
+  // ring; more than this means nothing is completing them.
+  static constexpr size_t kMaximumRequests = 8;
+
+  // Takes a request, unless the queue is stopped or already full.
+  bool Enqueue(const NuiPendingRequest& request) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_ || requests_.size() >= kMaximumRequests) {
+      return false;
+    }
+    requests_.push_back(request);
+    return true;
+  }
+
+  // Hands back the request that has waited longest. False when there is none.
+  bool TakeOldest(NuiPendingRequest* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (requests_.empty()) {
+      return false;
+    }
+    *out = requests_.front();
+    requests_.pop_front();
+    return true;
+  }
+
+  size_t size() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return requests_.size();
+  }
+
+  bool stopped() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stopped_;
+  }
+
+  // Discards everything queued and refuses anything new from here on.
+  void Stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopped_ = true;
+    requests_.clear();
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  std::deque<NuiPendingRequest> requests_;
+  bool stopped_ = false;
+};
 
 }  // namespace xam
 }  // namespace kernel

@@ -1,0 +1,541 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Xenia Canary. All rights reserved.                          *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#include "xenia/kernel/xam/nui_camera.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+
+#include "xenia/base/logging.h"
+#include "xenia/base/math.h"
+#include "xenia/base/memory.h"
+#include "xenia/cpu/processor.h"
+#include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/nui_state.h"
+#include "xenia/nui/depth_frame.h"
+#include "xenia/nui/nui_depth_convert.h"
+#include "xenia/nui/nui_flags.h"
+#include "xenia/nui/nui_system.h"
+
+namespace xe {
+namespace kernel {
+namespace xam {
+
+namespace {
+
+// Switch (read off the texture the runtime binds over the depth ring: format
+// word 0x1A22005A, whose endianness field is 1 = 8-in-16, so the GPU swaps
+// every halfword on its way in and the ring itself therefore holds
+// big-endian values). If the tracker only ever sees garbage, false writes the
+// ring host-endian instead.
+constexpr bool kRingIsBigEndian = true;
+
+// The firmware version the kernel reports for the camera. Major 5 with minor
+// 1 is what makes the runtime ask for the depth calibration as parameters
+// (code 14), which is the path the kernel can answer.
+constexpr uint8_t kCameraFirmwareMajor = 5;
+constexpr uint8_t kCameraFirmwareMinor = 1;
+
+// The remap table the runtime asks for with code 24 has this many entries;
+// anything else means the request is not the one this kernel knows.
+constexpr uint32_t kRemapTableEntries = 8192;
+
+// One YUY2 pixel pair is Y U Y V, and black is a luma of 16 with both chroma
+// channels at 128. Written as bytes, so the pattern does not depend on the
+// host's byte order.
+constexpr uint8_t kColourBlackLuma = 0x10;
+constexpr uint8_t kColourBlackChroma = 0x80;
+
+}  // namespace
+
+NuiCamera::NuiCamera(NuiState* nui_state, KernelState* kernel_state)
+    : nui_state_(nui_state), kernel_state_(kernel_state) {}
+
+NuiCamera::~NuiCamera() { Shutdown(); }
+
+xe::nui::NuiSystem* NuiCamera::nui_system() const {
+  auto* emulator = kernel_state_->emulator();
+  return emulator ? emulator->nui_system() : nullptr;
+}
+
+X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
+  // The code comes first, and how much of the block exists depends on it.
+  auto* memory = kernel_state_->memory();
+  if (!nui_state_->IsGuestRangeReadable(request_ptr, sizeof(uint32_t))) {
+    XELOGW("NUI: camera request at {:08X} is not readable", request_ptr);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  const uint32_t code =
+      xe::load_and_swap<uint32_t>(memory->TranslateVirtual(request_ptr));
+
+  X_STATUS result = X_STATUS_DEVICE_NOT_CONNECTED;
+  bool log = cvars::nui_log_messages;
+  if (code == kNuiCameraRequestQueryState) {
+    // State 4 tells the runtime the camera is there and wants configuring;
+    // the configuration requests and the frame queue follow from it.
+    const uint32_t state = nui_state_->IsDevicePresent()
+                               ? kNuiCameraDeviceNeedsConfiguration
+                               : kNuiCameraDeviceNotPresent;
+    result = HandleQueryState(request_ptr, state);
+    // The runtime polls this every 30 ms, so it is only worth logging when
+    // the answer changes.
+    log = log && last_logged_state_.exchange(
+                     state, std::memory_order_relaxed) != state;
+  } else if (!nui_state_->IsDevicePresent()) {
+    // Without a sensor the camera answers nothing but the state query, which
+    // is what the runtime expects of a console with no Kinect plugged in.
+  } else {
+    switch (code) {
+      case kNuiCameraRequestGetVersion: {
+        result = HandleGetVersion(request_ptr);
+      } break;
+      case kNuiCameraRequestGetRemapTable: {
+        result = HandleGetRemapTable(request_ptr);
+      } break;
+      case kNuiCameraRequestGetTiming: {
+        result = HandleGetTiming(request_ptr);
+      } break;
+      case kNuiCameraRequestGetDepthParameters: {
+        result = HandleGetDepthParameters(request_ptr);
+      } break;
+      case kNuiCameraRequestUnpackFrame: {
+        result = HandleUnpackFrame(request_ptr);
+      } break;
+      case kNuiCameraRequestQueueBuffer: {
+        result = HandleQueueBuffer(request_ptr);
+      } break;
+      case kNuiCameraRequestSetTiming:
+      case kNuiCameraRequestSetExposure: {
+        result = HandleAsyncRequest(request_ptr);
+      } break;
+      case kNuiCameraRequestConfigure: {
+        // The stream bits live where a queued frame keeps its buffer: bit 0
+        // is depth, bit 1 is 640x480 colour.
+        if (nui_state_->IsGuestRangeReadable(request_ptr,
+                                             sizeof(NuiCameraRequest))) {
+          const auto* request =
+              memory->TranslateVirtual<const NuiCameraRequest*>(request_ptr);
+          stream_flags_.store(request->buffer, std::memory_order_relaxed);
+        }
+        result = X_STATUS_SUCCESS;
+      } break;
+      case kNuiCameraRequestSetMode:
+      case kNuiCameraRequestStop: {
+        // Nothing to configure on this side, and neither request has an
+        // output the runtime reads back.
+        result = X_STATUS_SUCCESS;
+      } break;
+      default: {
+        // Anything else is a request no run has produced; fail it the way a
+        // camera that does not understand it would.
+      } break;
+    }
+  }
+
+  if (log) {
+    const uint32_t request_size = NuiCameraRequestSize(code);
+    XELOGI("NUI: camera request {} ({}) at {:08X} = {:08X} [{}]", code,
+           NuiCameraRequestCodeName(code), request_ptr, result,
+           nui_state_->DumpGuestBytes(
+               request_ptr, std::min(request_size, kNuiCameraRequestDumpMax)));
+  }
+  return result;
+}
+
+X_STATUS NuiCamera::HandleQueryState(uint32_t request_ptr, uint32_t state) {
+  // The answer goes back into the block, so it has to be writable.
+  if (!nui_state_->IsGuestRangeWritable(request_ptr,
+                                        kNuiCameraQueryStateRequestSize)) {
+    XELOGW("NUI: camera state request at {:08X} is not writable", request_ptr);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  xe::store_and_swap<uint32_t>(
+      kernel_state_->memory()->TranslateVirtual(
+          request_ptr + offsetof(NuiCameraRequest, arg0)),
+      state);
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleGetVersion(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeWritable(request_ptr,
+                                        sizeof(NuiCameraGetVersionRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* block =
+      kernel_state_->memory()->TranslateVirtual<NuiCameraGetVersionRequest*>(
+          request_ptr);
+  block->major = kCameraFirmwareMajor;
+  block->minor = kCameraFirmwareMinor;
+  block->unknown[0] = 0;
+  block->unknown[1] = 0;
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleGetRemapTable(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeReadable(
+          request_ptr, sizeof(NuiCameraGetRemapTableRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* memory = kernel_state_->memory();
+  const auto* block =
+      memory->TranslateVirtual<const NuiCameraGetRemapTableRequest*>(
+          request_ptr);
+  const uint32_t table_ptr = block->buffer;
+  const uint32_t entry_count = block->entry_count;
+  const uint32_t table_bytes = entry_count * uint32_t(sizeof(uint16_t));
+  if (entry_count != kRemapTableEntries ||
+      !nui_state_->IsGuestRangeWritable(table_ptr, table_bytes)) {
+    XELOGW("NUI: remap table of {} entries at {:08X} cannot be filled",
+           entry_count, table_ptr);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  // The identity ramp: a raw depth value is the index of its own lookup
+  // table entry. It is also what the runtime pre-fills and keeps when this
+  // request fails, so nothing changes shape if it ever does.
+  auto* table = memory->TranslateVirtual<uint8_t*>(table_ptr);
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    xe::store_and_swap<uint16_t>(table + i * sizeof(uint16_t),
+                                 static_cast<uint16_t>(i));
+  }
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeWritable(request_ptr,
+                                        sizeof(NuiCameraGetTimingRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  // What the fourteen values mean is unknown; the runtime only multiplies
+  // them by 50 and hands them straight back with code 15.
+  auto* block =
+      kernel_state_->memory()->TranslateVirtual<NuiCameraGetTimingRequest*>(
+          request_ptr);
+  for (auto& value : block->values) {
+    value = 0u;
+  }
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleGetDepthParameters(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeWritable(
+          request_ptr, sizeof(NuiCameraDepthParametersRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* block =
+      kernel_state_->memory()
+          ->TranslateVirtual<NuiCameraDepthParametersRequest*>(request_ptr);
+  // The runtime does not clear the block before the call, so everything the
+  // kernel has no answer for has to be zeroed here. Zero bytes need no
+  // byte-swapping, which is why this is one memset rather than a field walk.
+  std::memset(reinterpret_cast<uint8_t*>(block) + sizeof(uint32_t), 0,
+              sizeof(*block) - sizeof(uint32_t));
+
+  const auto& calibration = xe::nui::kLutCalibration;
+  block->a = calibration.a;
+  block->b = calibration.b;
+  block->c = calibration.c;
+  block->d = calibration.d;
+  block->w = calibration.w;
+  block->h = calibration.h;
+  if (cvars::nui_log_messages) {
+    XELOGI(
+        "NUI: depth calibration a={} b={} c={} d={} w={} h={}, raw {}..{} "
+        "covers {}..{} mm",
+        calibration.a, calibration.b, calibration.c, calibration.d,
+        calibration.w, calibration.h, xe::nui::kLutIndexAtMaxDepth,
+        xe::nui::kLutIndexMax,
+        xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexMax),
+        xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexAtMaxDepth));
+  }
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleUnpackFrame(uint32_t request_ptr) {
+  // Frames are delivered unpacked, so the runtime never asks for this. If it
+  // ever does, the honest answer is the size it would have unpacked to: the
+  // 16-bit frame is already there.
+  if (!nui_state_->IsGuestRangeReadable(request_ptr,
+                                        sizeof(NuiCameraRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* memory = kernel_state_->memory();
+  const auto* request =
+      memory->TranslateVirtual<const NuiCameraRequest*>(request_ptr);
+  // The unpacked size goes back through a pointer that sits where every other
+  // request keeps its context.
+  const uint32_t out_ptr = request->context;
+  if (!nui_state_->IsGuestRangeWritable(out_ptr, sizeof(uint32_t))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  xe::store_and_swap<uint32_t>(memory->TranslateVirtual(out_ptr),
+                               kNuiCameraDepthFrameSize);
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleQueueBuffer(uint32_t request_ptr) {
+  // The block has to reach the sequence number the feed writes past the end
+  // of the common header, and all of it is written.
+  if (!nui_state_->IsGuestRangeWritable(
+          request_ptr, NuiCameraRequestSize(kNuiCameraRequestQueueBuffer))) {
+    XELOGW("NUI: queued frame request at {:08X} is not writable", request_ptr);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  const auto* request =
+      kernel_state_->memory()->TranslateVirtual<const NuiCameraRequest*>(
+          request_ptr);
+  const NuiPendingRequest pending = {request_ptr, request->image_type,
+                                     request->buffer, request->length,
+                                     request->completion};
+
+  const bool is_depth = pending.image_type == kNuiCameraImageDepth;
+  const bool is_colour = pending.image_type == kNuiCameraImageColour;
+  const bool length_fits =
+      is_depth ? pending.length == kNuiCameraDepthFrameSize
+               : pending.length != 0 && pending.length % 2 == 0 &&
+                     pending.length <= kNuiCameraDepthFrameSize;
+  if ((!is_depth && !is_colour) || !length_fits || !pending.completion) {
+    XELOGW(
+        "NUI: queued frame request at {:08X} asks for image type {} of {} "
+        "bytes, which is not a frame this camera produces",
+        request_ptr, pending.image_type, pending.length);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  if (!nui_state_->IsGuestRangeWritable(pending.buffer, pending.length)) {
+    XELOGW("NUI: frame buffer {:08X} of {} bytes is not writable",
+           pending.buffer, pending.length);
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
+  if (shut_down_.load(std::memory_order_acquire) || !EnsureFeedThread()) {
+    return X_STATUS_DEVICE_NOT_READY;
+  }
+  auto& queue = is_depth ? depth_requests_ : colour_requests_;
+  if (!queue.Enqueue(pending)) {
+    XELOGW("NUI: no room for another queued {} frame request",
+           is_depth ? "depth" : "colour");
+    return X_STATUS_DEVICE_NOT_READY;
+  }
+  return X_STATUS_PENDING;
+}
+
+X_STATUS NuiCamera::HandleAsyncRequest(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeReadable(request_ptr,
+                                        sizeof(NuiCameraRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  const auto* request =
+      kernel_state_->memory()->TranslateVirtual<const NuiCameraRequest*>(
+          request_ptr);
+  const NuiPendingRequest pending = {request_ptr, 0, 0, 0, request->completion};
+  if (!pending.completion || shut_down_.load(std::memory_order_acquire) ||
+      !EnsureFeedThread() || !async_requests_.Enqueue(pending)) {
+    // Nothing can call the completion routine later, so the request has to
+    // count as finished now. The runtime treats any non-negative answer that
+    // is not X_STATUS_PENDING as a synchronous success.
+    return X_STATUS_SUCCESS;
+  }
+  return X_STATUS_PENDING;
+}
+
+bool NuiCamera::EnsureFeedThread() {
+  std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+  if (feed_thread_) {
+    return true;
+  }
+  if (shut_down_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  feed_running_.store(true, std::memory_order_release);
+  feed_thread_ = object_ref<XHostThread>(new XHostThread(
+      kernel_state_, 128 * 1024, 0,
+      [this]() {
+        FeedThreadMain();
+        return 0;
+      },
+      kernel_state_->GetSystemProcess()));
+  // The feed runs the runtime's completion routines, which is guest code, so
+  // the debugger has to be able to stop it.
+  feed_thread_->set_can_debugger_suspend(true);
+  feed_thread_->set_name("NUI Frame Feed");
+  if (XFAILED(feed_thread_->Create())) {
+    XELOGE("NUI: could not create the frame feed thread");
+    feed_running_.store(false, std::memory_order_release);
+    feed_thread_.reset();
+    return false;
+  }
+  XELOGI("NUI: frame feed started");
+  return true;
+}
+
+void NuiCamera::Shutdown() {
+  shut_down_.store(true, std::memory_order_release);
+  // Everything still queued is dropped without being completed: the guest may
+  // already be on its way out, and a completion routine is guest code.
+  depth_requests_.Stop();
+  colour_requests_.Stop();
+  async_requests_.Stop();
+  feed_running_.store(false, std::memory_order_release);
+
+  object_ref<XHostThread> thread;
+  {
+    std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+    thread = feed_thread_;
+  }
+  if (!thread) {
+    return;
+  }
+  // The feed may be waiting for a frame or inside a completion routine; both
+  // come back out on their own, and it must not be running when the host NUI
+  // system or the kernel goes away.
+  thread->Wait(0, 0, 0, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+    feed_thread_.reset();
+  }
+  XELOGI(
+      "NUI: frame feed stopped after {} depth and {} colour frames, {} "
+      "dropped",
+      depth_sequence_.load(std::memory_order_relaxed),
+      colour_sequence_.load(std::memory_order_relaxed),
+      depth_frames_dropped_.load(std::memory_order_relaxed));
+}
+
+NuiCameraStats NuiCamera::GetStats() const {
+  NuiCameraStats stats;
+  stats.streaming = feed_running_.load(std::memory_order_acquire);
+  stats.keep_alive = nui_state_->IsCameraKeepAliveActive();
+  stats.stream_flags = stream_flags_.load(std::memory_order_relaxed);
+  stats.pending_depth_requests = depth_requests_.size();
+  stats.pending_colour_requests = colour_requests_.size();
+  stats.depth_frames_fed = depth_sequence_.load(std::memory_order_relaxed);
+  stats.colour_frames_fed = colour_sequence_.load(std::memory_order_relaxed);
+  stats.depth_frames_dropped =
+      depth_frames_dropped_.load(std::memory_order_relaxed);
+  return stats;
+}
+
+void NuiCamera::FeedThreadMain() {
+  uint64_t last_sequence = 0;
+  while (feed_running_.load(std::memory_order_acquire)) {
+    auto* system = nui_system();
+    if (!system) {
+      break;
+    }
+    const auto wait_started = std::chrono::steady_clock::now();
+    const bool have_frame =
+        system->WaitForFrame(last_sequence, kFrameWaitTimeout);
+    if (!feed_running_.load(std::memory_order_acquire)) {
+      break;
+    }
+    CompleteAsyncRequests();
+    if (!have_frame) {
+      if (std::chrono::steady_clock::now() - wait_started <
+          kFrameWaitTimeout / 2) {
+        // A wait that comes back early with no frame means the host system is
+        // releasing its waiters, and nothing will ever arrive again.
+        break;
+      }
+      continue;
+    }
+    std::shared_ptr<const xe::nui::DepthFrame> frame =
+        system->AcquireLatestDepthFrame();
+    if (!frame || frame->sequence <= last_sequence) {
+      continue;
+    }
+    last_sequence = frame->sequence;
+    FeedDepthFrame(*frame);
+    FeedColourFrame();
+  }
+}
+
+void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
+  NuiPendingRequest request = {};
+  if (!depth_requests_.TakeOldest(&request)) {
+    // The runtime only ever wants the newest frame, so one that arrives with
+    // no buffer waiting for it is dropped rather than queued up.
+    depth_frames_dropped_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+
+  const size_t pixel_count = static_cast<size_t>(frame.width) * frame.height;
+  if (frame.depth_mm.size() < pixel_count ||
+      pixel_count * sizeof(uint16_t) != request.length) {
+    XELOGW("NUI: a {}x{} depth frame does not fit the guest's {} byte buffer",
+           frame.width, frame.height, request.length);
+    CompleteRequest(request, X_STATUS_UNSUCCESSFUL, 0);
+    return;
+  }
+
+  staging_.resize(pixel_count);
+  xe::nui::ConvertDepthFrame(frame, xe::nui::GuestDepthFormat::kLutIndex,
+                             nullptr, staging_.data());
+  auto* memory = kernel_state_->memory();
+  auto* slot = memory->TranslateVirtual<uint16_t*>(request.buffer);
+  if constexpr (kRingIsBigEndian) {
+    xe::copy_and_swap_16_aligned(slot, staging_.data(), pixel_count);
+  } else {
+    std::memcpy(slot, staging_.data(), pixel_count * sizeof(uint16_t));
+  }
+
+  const uint32_t sequence =
+      depth_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+  xe::store_and_swap<uint32_t>(
+      memory->TranslateVirtual(request.request + kNuiCameraFrameSequenceOffset),
+      sequence);
+  if (cvars::nui_log_messages) {
+    XELOGD("NUI: depth frame {} (host {}) fed to request {:08X}", sequence,
+           frame.sequence, request.request);
+  }
+  CompleteRequest(request, X_STATUS_SUCCESS, request.length);
+}
+
+void NuiCamera::FeedColourFrame() {
+  NuiPendingRequest request = {};
+  if (!colour_requests_.TakeOldest(&request)) {
+    return;
+  }
+  // There is no colour camera behind the host NUI system, and the tracker
+  // only consumes depth; a constant black image keeps the runtime's colour
+  // ring turning over instead of starving.
+  auto* memory = kernel_state_->memory();
+  auto* bytes = memory->TranslateVirtual<uint8_t*>(request.buffer);
+  for (uint32_t i = 0; i + 1 < request.length; i += 2) {
+    bytes[i] = kColourBlackLuma;
+    bytes[i + 1] = kColourBlackChroma;
+  }
+
+  const uint32_t sequence =
+      colour_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+  xe::store_and_swap<uint32_t>(
+      memory->TranslateVirtual(request.request + kNuiCameraFrameSequenceOffset),
+      sequence);
+  CompleteRequest(request, X_STATUS_SUCCESS, request.length);
+}
+
+void NuiCamera::CompleteAsyncRequests() {
+  NuiPendingRequest request = {};
+  while (async_requests_.TakeOldest(&request)) {
+    CompleteRequest(request, X_STATUS_SUCCESS, 0);
+  }
+}
+
+void NuiCamera::CompleteRequest(const NuiPendingRequest& request,
+                                X_STATUS status, uint32_t bytes) {
+  uint64_t args[] = {request.request, static_cast<uint32_t>(status), bytes};
+  kernel_state_->processor()->Execute(feed_thread_->thread_state(),
+                                      request.completion, args,
+                                      xe::countof(args));
+}
+
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe

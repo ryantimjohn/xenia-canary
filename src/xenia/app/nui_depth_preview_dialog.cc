@@ -15,6 +15,10 @@
 #include "third_party/imgui/imgui.h"
 #include "xenia/base/string_util.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/nui_camera.h"
+#include "xenia/kernel/xam/nui_state.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/nui/depth_frame.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -95,6 +99,8 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
     ImGui::TextUnformatted("Tilt: unavailable");
   }
 
+  DrawCameraStats();
+
   UpdatePreviewTexture(nui_system);
   if (texture_) {
     ImGui::Image(reinterpret_cast<ImTextureID>(texture_.get()),
@@ -103,6 +109,34 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
   }
 
   ImGui::End();
+}
+
+void NuiDepthPreviewDialog::DrawCameraStats() {
+  // The camera transport belongs to the kernel, which only exists while a
+  // title is loaded.
+  auto* kernel_state = emulator_ ? emulator_->kernel_state() : nullptr;
+  auto* xam_state = kernel_state ? kernel_state->xam_state() : nullptr;
+  auto* nui_state = xam_state ? xam_state->nui_state() : nullptr;
+  if (!nui_state) {
+    ImGui::TextUnformatted("Guest: no title");
+    return;
+  }
+
+  const kernel::xam::NuiCameraStats stats = nui_state->GetCameraStats();
+  ImGui::TextUnformatted(fmt::format("Guest: {}, streams {:X}, keep-alive {}",
+                                     stats.streaming ? "streaming" : "idle",
+                                     stats.stream_flags,
+                                     stats.keep_alive ? "held" : "released")
+                             .c_str());
+  ImGui::TextUnformatted(fmt::format("Queued: {} depth, {} colour",
+                                     stats.pending_depth_requests,
+                                     stats.pending_colour_requests)
+                             .c_str());
+  ImGui::TextUnformatted(fmt::format("Fed: {} depth ({} dropped), {} colour",
+                                     stats.depth_frames_fed,
+                                     stats.depth_frames_dropped,
+                                     stats.colour_frames_fed)
+                             .c_str());
 }
 
 void NuiDepthPreviewDialog::UpdatePreviewTexture(nui::NuiSystem* nui_system) {

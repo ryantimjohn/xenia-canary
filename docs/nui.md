@@ -23,8 +23,8 @@ runtime (`NuiApi`), which uses three channels:
 3. **The xboxkrnl export `PsCamDeviceRequest`** (ordinal 0x30D), the depth and
    colour camera transport. Every camera operation is one call with a pointer
    to a request block whose first dword is the request code. Handled by
-   `NuiState::HandleCameraRequest` (`src/xenia/kernel/xboxkrnl/xboxkrnl_nui.cc`
-   forwards to it).
+   `xe::kernel::xam::NuiCamera` (`src/xenia/kernel/xboxkrnl/xboxkrnl_nui.cc`
+   forwards to it through `NuiState::HandleCameraRequest`).
 
 Body-part classification and skeleton fitting run inside the title (Xenos
 shaders such as `ShadePixelExemplarClassify*`, see the strings at
@@ -34,13 +34,15 @@ skeletons itself.
 
 The host side of the sensor is `xe::nui::NuiSystem` (`src/xenia/nui/`), which
 publishes 640x480 16-bit millimetre frames from a Kinect for Windows sensor.
-Converting those to what the guest expects is not implemented yet: today
-`PsCamDeviceRequest` reports "no camera".
+`xe::kernel::xam::NuiCamera` (`src/xenia/kernel/xam/nui_camera.cc`) answers the
+camera requests and feeds those frames into the title's rings, converting each
+millimetre reading into an index of the lookup table the runtime builds from
+the calibration answer (`xe::nui::kLutCalibration`).
 
 Two further pieces of the console that the runtime relies on -- the xboxkrnl
 LZX decompression exports (`LDI*`), which the ST loader uses to inflate its
 database, and success answers to the identity messages -- are implemented, so
-`NuiInitialize` now succeeds (see "Where the title stops today").
+`NuiInitialize` now succeeds (see "Where the title stands today").
 
 ## Title startup sequence
 
@@ -102,16 +104,24 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
 4. `XamContentClose("stexemplar")` and `XamContentClose("nuiidentity")`: the
    packages only need to be mounted for the duration of the call.
 
-### Where the title stops today
+### Where the title stands today
 
-`NuiInitialize` succeeds (runs `t6kinect` and `t6nop` in the Kinect plan
+`NuiInitialize` succeeds and frames flow (run `t7kinect` in the Kinect plan
 workspace): the ST database inflates through the `LDI*` exports (691 blocks,
 22,614,016 bytes), 0x2B003 is sent, the identity init registers its features
-and its callback, and the runtime reaches `XamXStudioRequest(769)` and the
-camera state probe on its worker thread. What is missing now is the frame
-feed: `PsCamDeviceRequest` answers the state probe with "not present", so the
-title has nothing to track and shows "Is anybody there?" -- but as the attract
-loop, not as a dead end. The camera protocol below is what remains.
+and its callback, the runtime reaches `XamXStudioRequest(769)` and its camera
+state probe is answered with state 4. It then runs the configuration
+(27, 24, 33, 13, 14, 25 and the asynchronous 35; it did not send 15 in that
+run), queues its four depth and four colour buffers, and the kernel completes
+each of them with a converted host frame -- 3277 depth frames in 110 seconds,
+one per sensor frame and none dropped.
+
+One request the title issues has not been decoded: **code 36** (0x24), sent
+three times by the identity thread through the synchronous submit helper, with
+two function pointers in the block (`+24` and `+28`, one of them the identity
+thread's own entry). The kernel fails it with `STATUS_DEVICE_NOT_CONNECTED`;
+the caller turns that into `ERROR_DEVICE_NOT_CONNECTED` and carries on, and
+the frame feed is unaffected.
 
 ## Message table (app 0xFE)
 
@@ -305,14 +315,21 @@ value is a **table index below 8192**: the sensor's raw disparity ("shift"),
 which is 11 bits (0..2047) on a Kinect. The packed 11-bit frame size
 (0x67200 = 640 x 480 x 11 / 8) confirms 11 significant bits per pixel. How the
 11 bits sit inside the 16-bit slot (low-aligned, or shifted) has not been
-observed yet; the table lookup makes low-aligned the natural reading and Task
-6 must confirm it with a real frame (see Open questions). Orientation is
-row-major 640x480 (the texture width is 307,200 texels of 4 pixels).
+observed; the table lookup makes low-aligned the natural reading, and the
+remap loop indexes the table with the raw value itself, so xenia writes the
+index low-aligned (`xe::nui::kLutIndexSlotShift`). Orientation is row-major
+640x480 (the texture width is 307,200 texels of 4 pixels).
+
+The ring is also bound as a `k_16_16_16_16` texture whose format word
+(0x1A22005A) has endianness 1 = 8-in-16, i.e. the GPU byte-swaps every
+halfword on its way in, so the ring holds **big-endian** 16-bit values;
+xenia writes it with `xe::copy_and_swap_16_aligned`
+(`kRingIsBigEndian` in `src/xenia/kernel/xam/nui_camera.cc`).
 
 The lookup table's contents are built by the runtime from the calibration
-answer, so xenia controls both sides: it can deliver `shift =
-MmToShiftApprox(mm)` (`src/xenia/nui/nui_depth_convert.h`) as long as the
-table it hands back maps that shift to the same millimetres.
+answer, so xenia controls both sides: it delivers the table index for a
+millimetre reading (`xe::nui::LutIndexFromDepthMm`) and hands back parameters
+whose table maps that index to the same millimetres.
 
 ### Calibration source
 
@@ -339,6 +356,19 @@ Both paths therefore produce depth in units of 1/16 of whatever unit the
 parameters use; with millimetre parameters the 16-bit table holds `mm * 16`
 (4095 mm fits). The exact unit is an open question until a sensor answer is
 seen (see below). `XamNuiGetDepthCalibration` is not imported by this title.
+
+xenia answers code 13 with version 5.1 and therefore takes the code-14 path.
+Folding `k`, `w` and `h` into the expression leaves `LUT[i] = A - B/i`, a
+hyperbola, so the parameters it picks (`xe::nui::kLutCalibration`, derived in
+`src/xenia/nui/nui_depth_convert.h`) put the depth window 400..4000 mm on the
+raw values 2000..3999: the far end halfway up the range is what makes the
+widest table step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm at
+400 mm. Raw 0 and anything from 4000 up are "no reading" through the runtime's
+own remap rule; raw values below 1974 would overflow the 16-bit entry, and the
+encoder never produces one. The values are `a = 1`, `b = -30007.50375187594`,
+`c = -3202.8009004502255`, `d = 1`, `w = 640`, `h = 480`, and the registration
+integers the runtime turns into shader constants are zeroed, because nothing
+is known about them.
 
 ### Notification bits
 
@@ -376,19 +406,27 @@ part of the tree.
 
 ## Open questions
 
-1. Bit placement of the 11-bit shift inside the 16-bit ring slot, and the
-   depth unit of the calibration parameters (mm vs. m): needs one real code
-   11/14 answer or one real frame from a console, or an experiment while the
-   frame feed is built (deliver `shift` low-aligned with a table in mm*16 and
-   check that the tracker sees a person at the right distance).
-2. What the code-25/15 timing values and the thirteen code-11 doubles mean;
-   the frame feed can start with zeros for timing and the parameter path
-   (code 14) for depth.
-3. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
-4. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
-5. Whether the colour ring must be fed for the title to progress (the runtime
-   queues it but the ST path only consumes depth).
-6. What xam answers to 0x2C00C, 0x2A005/0x2A006 and 0x2C009 beyond "success",
+1. Bit placement of the raw value inside the 16-bit ring slot, and the depth
+   unit of the calibration parameters (mm vs. m): needs one real code 11/14
+   answer or one real frame from a console. xenia writes the table index
+   low-aligned with millimetre parameters; each reading is a one-line switch
+   (`kLutIndexSlotShift` and `kLutDepthUnitMm` in
+   `src/xenia/nui/nui_depth_convert.h`), and so is the ring's byte order
+   (`kRingIsBigEndian` in `src/xenia/kernel/xam/nui_camera.cc`). A millimetre
+   table sets bit 15 of an entry past 2048 mm, which matters if the tracker
+   reads the runtime's 0x8000 "no reading" marker as a sign bit.
+2. Camera request code 36 (0x24), issued three times by the identity thread
+   with two function pointers in its block; xenia fails it and nothing seems
+   to depend on it.
+3. What the code-25/15 timing values and the thirteen code-11 doubles mean;
+   the frame feed runs with zeros for timing and the parameter path (code 14)
+   for depth.
+4. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
+5. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
+6. Whether the colour ring must be fed for the title to progress (the runtime
+   queues it but the ST path only consumes depth); xenia feeds it a constant
+   black YUV 4:2:2 image.
+7. What xam answers to 0x2C00C, 0x2A005/0x2A006 and 0x2C009 beyond "success",
    and whether the identity thread needs anything else before the title
    tolerates a running NUI (the identity callback registered with 0x2C009 is
    0x82d31f18; it has not been exercised).

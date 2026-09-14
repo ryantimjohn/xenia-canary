@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -29,6 +30,9 @@ class KernelState;
 namespace xe {
 namespace kernel {
 namespace xam {
+
+class NuiCamera;
+struct NuiCameraStats;
 
 // Filled in by XamNuiGetDeviceStatus.
 /* Notes:
@@ -64,16 +68,21 @@ class NuiState {
   explicit NuiState(KernelState* kernel_state);
   ~NuiState();
 
+  // Stops the camera's frame feed. Must run before either the host NUI system
+  // or the guest goes away, because the feed touches both.
+  void Shutdown();
+
   // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range, or one
   // of the two identity I/O requests in the 0x0002Axxx range.
   X_HRESULT DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
                                uint32_t buffer_length);
 
-  // Handles a depth camera request from the xboxkrnl export
-  // PsCamDeviceRequest; request_ptr points at a NuiCameraRequest. Until a
-  // frame feed exists the camera is reported as not present, which keeps the
-  // NUI runtime polling quietly instead of streaming.
+  // Handles a camera request from the xboxkrnl export PsCamDeviceRequest;
+  // request_ptr points at a NuiCameraRequest.
   X_STATUS HandleCameraRequest(uint32_t request_ptr);
+
+  // What the camera transport is doing, for the depth preview overlay.
+  NuiCameraStats GetCameraStats() const;
 
   // True when a sensor is attached, ready, and not hidden by the user.
   bool IsDevicePresent() const;
@@ -118,6 +127,20 @@ class NuiState {
   // True while an unexpired 0x2B001 camera keep-alive request is outstanding.
   bool IsCameraKeepAliveActive() const;
 
+  // Guest memory helpers, shared with the camera transport. A request or a
+  // message arrives with pointers the title chose, and an address inside a
+  // heap can still sit on pages that are not committed or not readable.
+
+  // True when length bytes can really be read from the guest at address.
+  bool IsGuestRangeReadable(uint32_t address, uint32_t length) const;
+
+  // True when length bytes at address can be written as well as read.
+  bool IsGuestRangeWritable(uint32_t address, uint32_t length) const;
+
+  // Hex dump of length bytes of guest memory, cut short at the end of the
+  // page or heap they start in.
+  std::string DumpGuestBytes(uint32_t address, uint32_t length) const;
+
  private:
   // The host NUI system, or null when the emulator was created without one.
   xe::nui::NuiSystem* nui_system() const;
@@ -154,19 +177,10 @@ class NuiState {
   std::string DumpMessageBuffer(uint32_t buffer_ptr,
                                 uint32_t buffer_length) const;
 
-  // Hex dump of length bytes of guest memory, cut short at the end of the
-  // page or heap they start in.
-  std::string DumpGuestBytes(uint32_t address, uint32_t length) const;
-
-  // True when length bytes can really be read from the guest at address. A
-  // message pointer comes from the title unvetted, and an address inside a
-  // heap can still sit on pages that are not committed or not readable.
-  bool IsGuestRangeReadable(uint32_t address, uint32_t length) const;
-
-  // True when length bytes at address can be written as well as read.
-  bool IsGuestRangeWritable(uint32_t address, uint32_t length) const;
-
   KernelState* kernel_state_;
+
+  // The depth and colour camera transport behind PsCamDeviceRequest.
+  std::unique_ptr<NuiCamera> camera_;
 
   std::atomic<bool> force_off_ = {false};
 
@@ -180,11 +194,6 @@ class NuiState {
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;
   NuiKeepAlive keep_alive_;
-
-  // The device state last logged for a query-state camera request. The NUI
-  // runtime polls that request every 30 ms while no camera is present, so it
-  // is only logged when the answer changes.
-  std::atomic<uint32_t> last_logged_camera_state_ = {0};
 };
 
 }  // namespace xam

@@ -49,6 +49,10 @@ class NuiDepthPreviewDialog final : public xe::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override;
 
  private:
+  // Shows what the guest side of the camera is doing: the keep-alive, the
+  // frame requests it has queued and the frames that have been fed to them.
+  void DrawCameraStats();
+
   // Rebuilds the preview texture when the backend has a frame we have not
   // shown yet.
   void UpdatePreviewTexture(nui::NuiSystem* nui_system);

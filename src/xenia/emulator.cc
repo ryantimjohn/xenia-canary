@@ -43,7 +43,9 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xbdm/xbdm_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
@@ -179,6 +181,12 @@ Emulator::~Emulator() {
     audio_system_->Shutdown();
   }
   if (nui_system_) {
+    // The kernel's frame feed reads the NUI system and calls into the guest,
+    // so it has to be stopped before either of them is torn down.
+    if (kernel_state_ && kernel_state_->xam_state() &&
+        kernel_state_->xam_state()->nui_state()) {
+      kernel_state_->xam_state()->nui_state()->Shutdown();
+    }
     nui_system_->Shutdown();
   }
 

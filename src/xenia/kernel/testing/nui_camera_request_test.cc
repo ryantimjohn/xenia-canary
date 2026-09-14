@@ -64,6 +64,113 @@ TEST_CASE("NuiCameraRequest parses a big-endian queue-buffer request",
   CHECK(request.length == 0x96000u);
 }
 
+TEST_CASE("The per-code request blocks match the runtime's builders",
+          "[nui][camera]") {
+  // Every offset below was read off the function that builds the block; the
+  // addresses are in docs/nui.md next to each request code.
+  CHECK(offsetof(NuiCameraGetVersionRequest, major) == 4);
+  CHECK(offsetof(NuiCameraGetVersionRequest, minor) == 5);
+  CHECK(sizeof(NuiCameraGetVersionRequest) == 8);
+
+  CHECK(offsetof(NuiCameraGetRemapTableRequest, buffer) == 8);
+  CHECK(offsetof(NuiCameraGetRemapTableRequest, entry_count) == 12);
+  CHECK(sizeof(NuiCameraGetRemapTableRequest) == 16);
+
+  CHECK(offsetof(NuiCameraGetTimingRequest, values) == 4);
+  CHECK(sizeof(NuiCameraGetTimingRequest) == 60);
+
+  CHECK(offsetof(NuiCameraSetTimingRequest, context) == 16);
+  CHECK(offsetof(NuiCameraSetTimingRequest, completion) == 20);
+  CHECK(sizeof(NuiCameraSetTimingRequest) == 44);
+
+  CHECK(offsetof(NuiCameraDepthParametersRequest, b) == 4232);
+  CHECK(offsetof(NuiCameraDepthParametersRequest, a) == 4240);
+  CHECK(offsetof(NuiCameraDepthParametersRequest, w) == 4248);
+  CHECK(offsetof(NuiCameraDepthParametersRequest, h) == 4250);
+  CHECK(offsetof(NuiCameraDepthParametersRequest, c) == 4256);
+  CHECK(offsetof(NuiCameraDepthParametersRequest, d) == 4264);
+  CHECK(sizeof(NuiCameraDepthParametersRequest) == 4272);
+}
+
+TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
+          "[nui][camera]") {
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestQueryState) ==
+        kNuiCameraQueryStateRequestSize);
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetVersion) ==
+        sizeof(NuiCameraGetVersionRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetRemapTable) ==
+        sizeof(NuiCameraGetRemapTableRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetTiming) ==
+        sizeof(NuiCameraGetTimingRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestSetTiming) ==
+        sizeof(NuiCameraSetTimingRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetDepthParameters) ==
+        sizeof(NuiCameraDepthParametersRequest));
+  // A queued frame has to reach the sequence number the kernel writes past
+  // the end of the common header.
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestQueueBuffer) ==
+        kNuiCameraFrameSequenceOffset + sizeof(uint32_t));
+  // Anything the kernel only reads is sized by the common header.
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestConfigure) ==
+        sizeof(NuiCameraRequest));
+}
+
+TEST_CASE("NuiPendingRequestQueue hands frames back oldest first",
+          "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+  NuiPendingRequest taken = {};
+
+  CHECK(queue.size() == 0);
+  CHECK_FALSE(queue.TakeOldest(&taken));
+
+  CHECK(queue.Enqueue({0x1000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  CHECK(queue.Enqueue({0x1080, 4, 0xA0096000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == 2);
+
+  REQUIRE(queue.TakeOldest(&taken));
+  CHECK(taken.request == 0x1000u);
+  CHECK(taken.image_type == 4u);
+  CHECK(taken.buffer == 0xA0000000u);
+  CHECK(taken.length == 0x96000u);
+  CHECK(taken.completion == 0x82D24360u);
+
+  REQUIRE(queue.TakeOldest(&taken));
+  CHECK(taken.request == 0x1080u);
+  CHECK(queue.size() == 0);
+  CHECK_FALSE(queue.TakeOldest(&taken));
+}
+
+TEST_CASE("NuiPendingRequestQueue drains and closes when it stops",
+          "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+  REQUIRE(queue.Enqueue({0x1000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  REQUIRE(queue.size() == 1);
+
+  queue.Stop();
+
+  // Nothing may reach the guest after a stop, so the queue both forgets what
+  // it held and refuses anything new.
+  CHECK(queue.stopped());
+  CHECK(queue.size() == 0);
+  NuiPendingRequest taken = {};
+  CHECK_FALSE(queue.TakeOldest(&taken));
+  CHECK_FALSE(queue.Enqueue({0x1080, 4, 0xA0096000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == 0);
+}
+
+TEST_CASE("NuiPendingRequestQueue refuses more than a ring's worth",
+          "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+  for (uint32_t i = 0; i < NuiPendingRequestQueue::kMaximumRequests; ++i) {
+    CAPTURE(i);
+    REQUIRE(
+        queue.Enqueue({0x1000 + i * 0x80, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  }
+  CHECK(queue.size() == NuiPendingRequestQueue::kMaximumRequests);
+  CHECK_FALSE(queue.Enqueue({0x2000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == NuiPendingRequestQueue::kMaximumRequests);
+}
+
 TEST_CASE("Every known camera request code has a name", "[nui][camera]") {
   const uint32_t known_codes[] = {0,  2,  5,  11, 13, 14, 15,
                                   24, 25, 27, 30, 33, 35};

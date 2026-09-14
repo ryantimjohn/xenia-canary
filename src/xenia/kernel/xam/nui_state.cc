@@ -18,7 +18,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/xam/nui_camera_request.h"
+#include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
@@ -60,6 +60,7 @@ const char* DeviceStatusName(xe::nui::NuiSystem::DeviceStatus status) {
 NuiState::NuiState(KernelState* kernel_state) : kernel_state_(kernel_state) {
   // Note that the kernel's xconfig does not exist yet at this point, so the
   // constructor must not read any settings.
+  camera_ = std::make_unique<NuiCamera>(this, kernel_state);
   auto* system = nui_system();
   if (system) {
     system->SetDeviceStatusCallback(
@@ -70,6 +71,9 @@ NuiState::NuiState(KernelState* kernel_state) : kernel_state_(kernel_state) {
 }
 
 NuiState::~NuiState() {
+  // The emulator shuts the camera down before it tears the host NUI system
+  // down; this is only the backstop for anything that did not.
+  Shutdown();
   // Unregistering waits for any status callback that is already running to
   // come back out, so the backend cannot be inside this object once this
   // returns. See the contract on NuiSystem::SetDeviceStatusCallback.
@@ -78,6 +82,8 @@ NuiState::~NuiState() {
     system->SetDeviceStatusCallback(nullptr);
   }
 }
+
+void NuiState::Shutdown() { camera_->Shutdown(); }
 
 xe::nui::NuiSystem* NuiState::nui_system() const {
   auto* emulator = kernel_state_->emulator();
@@ -343,52 +349,10 @@ X_HRESULT NuiState::HandleIdentityRegisterFeature(uint32_t buffer_ptr,
 }
 
 X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {
-  // The code comes first, and how much of the block exists depends on it.
-  auto* memory = kernel_state_->memory();
-  if (!IsGuestRangeReadable(request_ptr, sizeof(uint32_t))) {
-    XELOGW("NUI: camera request at {:08X} is not readable", request_ptr);
-    return X_STATUS_INVALID_PARAMETER;
-  }
-  const uint32_t code =
-      xe::load_and_swap<uint32_t>(memory->TranslateVirtual(request_ptr));
-  const uint32_t request_size = code == kNuiCameraRequestQueryState
-                                    ? kNuiCameraQueryStateRequestSize
-                                    : sizeof(NuiCameraRequest);
-
-  X_STATUS result = X_STATUS_DEVICE_NOT_CONNECTED;
-  bool log = cvars::nui_log_messages;
-  switch (code) {
-    case kNuiCameraRequestQueryState: {
-      // The answer goes back into the block, so it has to be writable.
-      if (!IsGuestRangeWritable(request_ptr, request_size)) {
-        XELOGW("NUI: camera state request at {:08X} is not writable",
-               request_ptr);
-        return X_STATUS_INVALID_PARAMETER;
-      }
-      // There is no frame feed yet, so the camera is reported absent even when
-      // a sensor is attached. The runtime polls this every 30 ms until the
-      // state changes, so the answer is only logged when it changes.
-      const uint32_t state = kNuiCameraDeviceNotPresent;
-      xe::store_and_swap<uint32_t>(
-          memory->TranslateVirtual(request_ptr +
-                                   offsetof(NuiCameraRequest, arg0)),
-          state);
-      result = X_STATUS_SUCCESS;
-      log = log && last_logged_camera_state_.exchange(
-                       state, std::memory_order_relaxed) != state;
-    } break;
-    default: {
-      // Anything else assumes the camera is there; the runtime only gets this
-      // far without one through paths that do not check the state first.
-    } break;
-  }
-  if (log) {
-    XELOGI("NUI: camera request {} ({}) at {:08X} = {:08X} [{}]", code,
-           NuiCameraRequestCodeName(code), request_ptr, result,
-           DumpGuestBytes(request_ptr, request_size));
-  }
-  return result;
+  return camera_->HandleRequest(request_ptr);
 }
+
+NuiCameraStats NuiState::GetCameraStats() const { return camera_->GetStats(); }
 
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {
   if (!address || !length) {

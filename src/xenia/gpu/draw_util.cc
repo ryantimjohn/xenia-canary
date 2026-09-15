@@ -996,6 +996,9 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   // captures. Also initialize an invalid resolve to empty.
   info_out.coordinate_info.packed = 0;
   info_out.height_div_8 = 0;
+  info_out.constant_one_blocks_x = 0;
+  info_out.constant_one_blocks_y = 0;
+  info_out.constant_one_pitch_blocks = 0;
 
   auto rb_copy_control = regs.Get<reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
@@ -1336,6 +1339,38 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
     }
     copy_dest_extent_start = copy_dest_base_adjusted;
     copy_dest_extent_end = copy_dest_base_adjusted;
+  }
+  if (dest_is_one_bit_blocks && !rb_copy_dest_info.copy_dest_array && !x0 &&
+      !y0) {
+    // This destination addresses 4x4 blocks, but x0..x1 and y0..y1 count
+    // pixels of the source when they came from vertices and blocks when they
+    // came from RB_COPY_DEST_PITCH, and that pitch is the padded storage pitch
+    // rather than the surface's own width. Neither describes the blocks the
+    // draw covers, so the byte range derived from them can reach far past the
+    // destination - measured at eight times its length on 4D5308ED's smaller
+    // classification surfaces, over the top of the next one.
+    //
+    // The scissor is unambiguous: it is the rasterized area, always in pixels.
+    // Four pixels to a block in each axis gives the blocks that area covers,
+    // and the destination the guest declared - its pitch and height, both
+    // already in blocks for a block-compressed destination - bounds it. The
+    // ones then land inside that surface and nowhere else.
+    uint32_t blocks_x =
+        std::min(uint32_t(scissor.offset[0] + scissor.extent[0]) >> 2,
+                 uint32_t(rb_copy_dest_pitch.copy_dest_pitch));
+    uint32_t blocks_y =
+        std::min(uint32_t(scissor.offset[1] + scissor.extent[1]) >> 2,
+                 uint32_t(rb_copy_dest_pitch.copy_dest_height));
+    if (blocks_x && blocks_y) {
+      info_out.constant_one_blocks_x = blocks_x;
+      info_out.constant_one_blocks_y = blocks_y;
+      info_out.constant_one_pitch_blocks = copy_dest_pitch_aligned;
+      copy_dest_extent_start = rb_copy_dest_base;
+      copy_dest_extent_end =
+          rb_copy_dest_base +
+          texture_util::GetTiledAddressUpperBound2D(blocks_x, blocks_y,
+                                                    copy_dest_pitch_aligned, 3);
+    }
   }
   assert_true(copy_dest_extent_start >= copy_dest_base_adjusted);
   assert_true(copy_dest_extent_end >= copy_dest_base_adjusted);

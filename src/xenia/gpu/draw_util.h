@@ -683,6 +683,18 @@ struct ResolveInfo {
   uint32_t copy_dest_extent_start;
   uint32_t copy_dest_extent_length;
 
+  // A kConstantOne resolve into a one-bit-plane destination sets whole 4x4
+  // blocks rather than copying pixels, so what it needs is the block rectangle
+  // to set rather than a byte range: the byte range between two tiled
+  // addresses also contains blocks outside the rectangle, and for these
+  // destinations it reaches past the surface entirely. These count blocks from
+  // copy_dest_extent_start, which is the origin of the destination. Zero width
+  // or height means the rectangle could not be established, and the whole
+  // extent is set instead, as before.
+  uint32_t constant_one_blocks_x;
+  uint32_t constant_one_blocks_y;
+  uint32_t constant_one_pitch_blocks;
+
   // The clear shaders always write to a uint4 view of EDRAM.
   uint32_t rb_depth_clear;
   uint32_t rb_color_clear;

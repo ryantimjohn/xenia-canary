@@ -27,6 +27,7 @@
 #include "xenia/gpu/dxbc.h"
 #include "xenia/gpu/dxbc_shader_translator.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
 #include "xenia/ui/d3d12/d3d12_provider.h"
@@ -1390,9 +1391,29 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
     // that packs something else it is still what the command says. The write
     // goes through guest memory, so the page watch invalidates whatever the
     // GPU has cached for it, and the texture cache is told as well.
-    std::memset(
-        memory.TranslatePhysical<uint8_t*>(resolve_info.copy_dest_extent_start),
-        0xFF, resolve_info.copy_dest_extent_length);
+    uint8_t* dest =
+        memory.TranslatePhysical<uint8_t*>(resolve_info.copy_dest_extent_start);
+    if (resolve_info.constant_one_blocks_x &&
+        resolve_info.constant_one_blocks_y) {
+      // Set the blocks the rectangle covers, one at a time. Tiled addressing
+      // interleaves them, so the byte range spanning the rectangle also holds
+      // blocks outside it - those belong to the rest of the surface, and to
+      // whatever follows it, and are left as the guest last had them.
+      for (uint32_t block_y = 0; block_y < resolve_info.constant_one_blocks_y;
+           ++block_y) {
+        for (uint32_t block_x = 0; block_x < resolve_info.constant_one_blocks_x;
+             ++block_x) {
+          std::memset(dest + texture_address::Tiled2D(
+                                 int32_t(block_x), int32_t(block_y),
+                                 resolve_info.constant_one_pitch_blocks, 3),
+                      0xFF, 8);
+        }
+      }
+    } else {
+      // No rectangle could be established - set the whole extent, which is
+      // what this did before the rectangle was available.
+      std::memset(dest, 0xFF, resolve_info.copy_dest_extent_length);
+    }
     texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
                                       resolve_info.copy_dest_extent_length,
                                       false);

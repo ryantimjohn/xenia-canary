@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/draw_util.h"
 
+#include <cstring>
 #include <mutex>
 #include <unordered_set>
 
@@ -1542,6 +1543,56 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   return true;
 }
 XE_MSVC_OPTIMIZE_REVERT()
+
+void WriteConstantOneResolve(const ResolveInfo& resolve_info,
+                             const Memory& memory,
+                             SharedMemory& shared_memory) {
+  assert_true(resolve_info.rb_copy_control.copy_command ==
+              xenos::CopyCommand::kConstantOne);
+  assert_true(resolve_info.copy_dest_extent_length != 0);
+  // GetResolveInfo refuses a constant-one resolve without a block rectangle by
+  // leaving the extent empty, so there is no byte range to fall back to
+  // setting here.
+  assert_true(resolve_info.constant_one_blocks_x != 0);
+  assert_true(resolve_info.constant_one_blocks_y != 0);
+  if (!resolve_info.constant_one_blocks_x ||
+      !resolve_info.constant_one_blocks_y) {
+    return;
+  }
+
+  // What "ones" means for the destination's own encoding is the guest's
+  // business: every bit set is every plane set for a mask, and for a format
+  // that packs something else it is still what the command says.
+  //
+  // Set the blocks the rectangle covers, one at a time. Tiled addressing
+  // interleaves them, so the byte range spanning the rectangle also holds
+  // blocks outside it - those belong to the rest of the surface, and to
+  // whatever follows it, and are left as the guest last had them.
+  uint8_t* dest =
+      memory.TranslatePhysical<uint8_t*>(resolve_info.copy_dest_extent_start);
+  for (uint32_t block_y = 0; block_y < resolve_info.constant_one_blocks_y;
+       ++block_y) {
+    for (uint32_t block_x = 0; block_x < resolve_info.constant_one_blocks_x;
+         ++block_x) {
+      std::memset(dest + texture_address::Tiled2D(
+                             int32_t(block_x), int32_t(block_y),
+                             resolve_info.constant_one_pitch_blocks, 3),
+                  0xFF, 8);
+    }
+  }
+
+  // The ones went into guest memory through its physical mapping, which
+  // Memory::AccessViolationCallback deliberately bypasses, so no write watch
+  // fired for them and the GPU's own copy of the range still holds whatever
+  // was there before. Invalidate that copy, exactly as trace playback does
+  // after it writes guest memory itself, so the next use of the range uploads
+  // the ones and every texture covering it is reloaded. The start is masked
+  // into the physical arena the same way TranslatePhysical masks it, so the
+  // range invalidated is the range written.
+  shared_memory.MemoryInvalidationCallback(
+      resolve_info.copy_dest_extent_start & 0x1FFFFFFF,
+      resolve_info.copy_dest_extent_length, true);
+}
 
 // Raw resolve is only safe when the destination would read the same bits the
 // active EDRAM view already stores. Canonical fixed colors are unsigned

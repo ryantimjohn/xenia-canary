@@ -24,6 +24,9 @@
 
 namespace xe {
 namespace gpu {
+
+class SharedMemory;
+
 namespace draw_util {
 
 constexpr bool IsPrimitiveLine(bool vgt_output_path_is_tessellation_enable,
@@ -793,6 +796,17 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
                     bool fixed_rg16_truncated_to_minus_1_to_1,
                     bool fixed_rgba16_truncated_to_minus_1_to_1,
                     ResolveInfo& info_out);
+
+// Carries out a kConstantOne resolve, which is done identically on every
+// backend because it involves no GPU work at all: the command carries no pixel
+// data, so the destination's bytes are written directly, needing neither a
+// copy shader nor a ColorFormat for the destination. Only the block rectangle
+// GetResolveInfo established is written, and the range is then invalidated in
+// the GPU's copy of guest memory so the next use of it uploads the ones. Call
+// only for a resolve whose copy_command is kConstantOne and whose
+// copy_dest_extent_length is not zero.
+void WriteConstantOneResolve(const ResolveInfo& resolve_info,
+                             const Memory& memory, SharedMemory& shared_memory);
 
 // Returns log2 of the resolve copy destination texel size in bytes for the
 // destination info previously returned by a render target cache Resolve (with

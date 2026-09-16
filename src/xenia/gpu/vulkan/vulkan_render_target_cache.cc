@@ -1128,7 +1128,26 @@ bool VulkanRenderTargetCache::Resolve(
 
   // Copying.
   bool copied = false;
-  if (resolve_info.copy_dest_extent_length) {
+  if (resolve_info.rb_copy_control.copy_command ==
+      xenos::CopyCommand::kConstantOne) {
+    // A constant-one resolve carries no pixel data: the draw is a bare
+    // rectangle with no vertex or index buffer, and the only information in
+    // the command is which part of the destination to set. Writing the bytes
+    // directly needs no copy shader and no ColorFormat for the destination,
+    // which is what makes a destination like a one-bit-plane occupancy mask
+    // expressible at all - the format gate exists because of the copy shader,
+    // and there is no copy here. The gate that lets these resolves through and
+    // the block rectangle they write are both in shared code, so running the
+    // ordinary copy shader for one here would write EDRAM contents into a
+    // destination whose format the copy path has no shader for; the fill is in
+    // draw_util so that both backends do the same thing instead.
+    if (resolve_info.copy_dest_extent_length) {
+      draw_util::WriteConstantOneResolve(resolve_info, memory, shared_memory);
+      written_address_out = resolve_info.copy_dest_extent_start;
+      written_length_out = resolve_info.copy_dest_extent_length;
+    }
+    copied = true;
+  } else if (resolve_info.copy_dest_extent_length) {
     // If everything owning the source is native, copy at 1x1 into shared
     // memory.
     bool copy_native = false;

@@ -688,9 +688,10 @@ struct ResolveInfo {
   // to set rather than a byte range: the byte range between two tiled
   // addresses also contains blocks outside the rectangle, and for these
   // destinations it reaches past the surface entirely. These count blocks from
-  // copy_dest_extent_start, which is the origin of the destination. Zero width
-  // or height means the rectangle could not be established, and the whole
-  // extent is set instead, as before.
+  // copy_dest_extent_start, which is the origin of the destination. A
+  // kConstantOne resolve whose rectangle could not be established is refused
+  // by leaving copy_dest_extent_length zero, so these are non-zero whenever
+  // there is an extent to write.
   uint32_t constant_one_blocks_x;
   uint32_t constant_one_blocks_y;
   uint32_t constant_one_pitch_blocks;

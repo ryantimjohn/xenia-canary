@@ -1372,6 +1372,55 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
                                                     copy_dest_pitch_aligned, 3);
     }
   }
+  if (rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne &&
+      !info_out.constant_one_blocks_x) {
+    // A constant-one resolve is carried out by writing the destination's bytes
+    // directly, and the only bytes whose meaning is known are those of the
+    // block rectangle established just above. Without it all that is left is
+    // the byte range between the tiled addresses of two corners, which also
+    // holds blocks belonging to the rest of the destination and to whatever
+    // follows it - writing it was measured overrunning a classification
+    // surface eightfold - and which nothing bounds from above. Leave the
+    // extent empty instead: the resolve is reported as successful and the copy
+    // is skipped downstream, so nothing is written, which is what a
+    // kConstantOne resolve did before it was accepted here at all. Said once
+    // per distinct destination format and reason: a title that does this does
+    // it every frame.
+    static const char* const kRefusalReasons[] = {
+        "its destination is not a one-bit-plane format",
+        "its destination is an array",
+        "its rectangle does not start at the destination's origin",
+        "its rectangle covers no blocks",
+    };
+    size_t reason;
+    if (!dest_is_one_bit_blocks) {
+      reason = 0;
+    } else if (rb_copy_dest_info.copy_dest_array) {
+      reason = 1;
+    } else if (x0 || y0) {
+      reason = 2;
+    } else {
+      reason = 3;
+    }
+    static std::mutex constant_one_refusal_mutex;
+    static std::unordered_set<uint32_t> constant_one_refusals;
+    bool first_time;
+    {
+      std::lock_guard<std::mutex> lock(constant_one_refusal_mutex);
+      first_time = constant_one_refusals
+                       .emplace((uint32_t(dest_format) << 8) | uint32_t(reason))
+                       .second;
+    }
+    if (first_time) {
+      XELOGE(
+          "Unsupported resolve: refusing a constant-one resolve to {} because "
+          "{}, so the blocks to set cannot be established and nothing is "
+          "written",
+          FormatInfo::GetName(dest_format), kRefusalReasons[reason]);
+    }
+    copy_dest_extent_start = copy_dest_base_adjusted;
+    copy_dest_extent_end = copy_dest_base_adjusted;
+  }
   assert_true(copy_dest_extent_start >= copy_dest_base_adjusted);
   assert_true(copy_dest_extent_end >= copy_dest_base_adjusted);
   assert_true(copy_dest_extent_end >= copy_dest_extent_start);

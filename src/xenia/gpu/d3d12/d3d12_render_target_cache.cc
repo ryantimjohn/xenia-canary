@@ -1388,9 +1388,7 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
     //
     // What "ones" means for the destination's own encoding is the guest's
     // business: every bit set is every plane set for a mask, and for a format
-    // that packs something else it is still what the command says. The write
-    // goes through guest memory, so the page watch invalidates whatever the
-    // GPU has cached for it, and the texture cache is told as well.
+    // that packs something else it is still what the command says.
     uint8_t* dest =
         memory.TranslatePhysical<uint8_t*>(resolve_info.copy_dest_extent_start);
     if (resolve_info.constant_one_blocks_x &&
@@ -1414,9 +1412,17 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
       // what this did before the rectangle was available.
       std::memset(dest, 0xFF, resolve_info.copy_dest_extent_length);
     }
-    texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                      resolve_info.copy_dest_extent_length,
-                                      false);
+    // The ones went into guest memory through its physical mapping, which
+    // Memory::AccessViolationCallback deliberately bypasses, so no write watch
+    // fired for them and the GPU's own copy of the range still holds whatever
+    // was there before. Invalidate that copy, exactly as trace playback does
+    // after it writes guest memory itself, so the next use of the range
+    // uploads the ones and every texture covering it is reloaded. The start is
+    // masked into the physical arena the same way TranslatePhysical masks it,
+    // so the range invalidated is the range written.
+    shared_memory.MemoryInvalidationCallback(
+        resolve_info.copy_dest_extent_start & 0x1FFFFFFF,
+        resolve_info.copy_dest_extent_length, true);
     written_address_out = resolve_info.copy_dest_extent_start;
     written_length_out = resolve_info.copy_dest_extent_length;
     copied = true;

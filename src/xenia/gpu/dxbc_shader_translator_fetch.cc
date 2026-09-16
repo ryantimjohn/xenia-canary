@@ -1318,9 +1318,25 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpRoundNI(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
                        dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
           // x_in_row = linear_x - row_index * row_width
-          // coord.x = x_in_row / row_width = fract(scaled)
+          // coord.x = (x_in_row + 0.5) / row_width - sample at the center of
+          // the texel, not at its left edge, like the row below. linear_x has
+          // just been through a float32 round trip: the coordinate was divided
+          // by the true 1D width, which is not a power of two, and is
+          // multiplied by it again here, so a texel index arrives up to an ULP
+          // of the width - 0.125 texels for the widest 1D texture - below the
+          // value the guest asked for. The rounding epsilon added to the
+          // offsets above is 1.5/1024 of a texel, which covers that round trip
+          // only up to a width of 8192, so without the half-texel the sampler
+          // floors the left edge onto the previous texel (4.71% of the fetches
+          // of a 307200-texel texture, 2.93% of a 14400-texel one). With it,
+          // the sampler rounds to the nearest texel instead, and the remap is
+          // a point sampling emulation on both axes.
           a_.OpFrc(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          a_.OpAdd(
+              dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
+              dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
+              dxbc::Src::LF(0.5f / float(xenos::kTexture2DCubeMaxWidthHeight)));
           // num_rows = ceil(original_width / row_width)
           // Recompute original_width / row_width for num_rows calculation
           a_.OpIAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),

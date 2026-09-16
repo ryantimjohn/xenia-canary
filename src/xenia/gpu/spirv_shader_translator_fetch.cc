@@ -1401,9 +1401,25 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
               builder_->createNoContractionBinOp(spv::OpFMul, type_float_,
                                                  row_index, row_width_float));
 
-          // coord_2d.x = x_in_row / row_width (normalized)
+          // coord_2d.x = (x_in_row + 0.5) / row_width (normalized) - sample at
+          // the center of the texel, not at its left edge, like the row below.
+          // linear_x has just been through a float32 round trip: the
+          // coordinate was divided by the true 1D width, which is not a power
+          // of two, and is multiplied by it again here, so a texel index
+          // arrives up to an ULP of the width - 0.125 texels for the widest 1D
+          // texture - below the value the guest asked for. The rounding
+          // epsilon added to the offsets above is 1.5/1024 of a texel, which
+          // covers that round trip only up to a width of 8192, so without the
+          // half-texel the sampler floors the left edge onto the previous
+          // texel (4.71% of the fetches of a 307200-texel texture, 2.93% of a
+          // 14400-texel one). With it, the sampler rounds to the nearest texel
+          // instead, and the remap is a point sampling emulation on both axes.
           coord_x_wide = builder_->createNoContractionBinOp(
-              spv::OpFDiv, type_float_, x_in_row, row_width_float);
+              spv::OpFDiv, type_float_,
+              builder_->createNoContractionBinOp(
+                  spv::OpFAdd, type_float_, x_in_row,
+                  builder_->makeFloatConstant(0.5f)),
+              row_width_float);
 
           // coord_2d.y = (row_index + 0.5) / num_rows (normalized) - sample at
           // the center of the row, not its edge. At the edge, linear filtering

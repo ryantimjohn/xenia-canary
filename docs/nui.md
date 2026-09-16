@@ -268,8 +268,8 @@ sequence number already in guest memory when the call is made.
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
 | 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth calibration as a table; see "Calibration" |
 | 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
-| 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32 | timing parameters; the caller multiplies each by 50 |
-| 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}` (the u32s are the code-25 values divided by 50) | set timing; last step of the state-4 configuration |
+| 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32, in microseconds | timing parameters, multiplied by 50 into `g+1160..g+1212` in order (0x82d20d90-0x82d20e34). **Only `+36` (`g+1192`) is ever tested**, and a zero there skips the tail of the state-4 configuration and with it code 15 (0x82d24118), the whole body of the per-frame graphics callback (0x82d259e0), the exposure scheduler (0x82d21580) and a branch of the colour completion (0x82d24b38). The kernel answers `+36` with 33,333 - one 30 Hz frame, x50 = 1,666,650 ticks, the runtime's own hard-coded modulus at 0x82d241f0 - and zero everywhere else: on those four paths every division is by a constant (10, 50, or that 1,666,666), so no other value is a divisor, a modulus or a loop count. `+20` and `+40` are read nowhere; `+4` and `+24` head two four-value groups, one per stream, that the scheduler walks in its two passes. |
+| 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}`; `+28` is code-25 `+4` and `+36` is code-25 `+24`, each multiplied by 50 and divided by 50 again (0x82d214c4-0x82d214d4), so both are zero as long as the kernel answers only code-25 `+36`. `+24` is 2 from the configuration | set timing; last step of the state-4 configuration (0x82d24268) and also sent by the exposure scheduler (0x82d21f38). Nothing acts on the values; the kernel completes it asynchronously, which is what clears the runtime's "a timing change is in flight" flag `g+1452` |
 | 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`; `+92` buffer again, `+96` offset of the slot in the ring | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and call `completion(request, 0, bytes)`. `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
 | 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
 | 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
@@ -505,9 +505,9 @@ part of the tree.
    `NUI_SKELETON_FRAME` (its ring at `g+2672` stays untouched) and the guest
    binds no 1-D texture at all, i.e. neither the depth ring nor the three
    lookup tables ever reach the GPU as a sampler.
-3. What the code-25/15 timing values and the thirteen code-11 doubles mean;
-   the frame feed runs with zeros for timing and the parameter path (code 14)
-   for depth.
+3. What the code-25 timing values other than `+36` mean, and the thirteen
+   code-11 doubles; the frame feed answers one frame period and zeros for the
+   rest of the timing, and uses the parameter path (code 14) for depth.
 4. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
 5. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
 6. Whether the colour ring must be fed for the title to progress (the runtime

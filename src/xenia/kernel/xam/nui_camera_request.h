@@ -105,8 +105,9 @@ struct NuiCameraGetRemapTableRequest {
 };
 static_assert(sizeof(NuiCameraGetRemapTableRequest) == 16, "Size matters");
 
-// Code 25: the camera's timing parameters. The caller multiplies each value
-// by 50 and hands them back with code 15.
+// Code 25: the camera's timing parameters. The caller multiplies each value by
+// 50 and keeps them as its timing state; the first and the sixth also go back
+// to the camera with code 15, divided by 50 again.
 struct NuiCameraGetTimingRequest {
   xe::be<uint32_t> code;
   xe::be<uint32_t> values[14];

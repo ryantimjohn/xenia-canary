@@ -55,6 +55,22 @@ constexpr uint32_t kRemapTableEntries = 8192;
 constexpr uint8_t kColourBlackLuma = 0x10;
 constexpr uint8_t kColourBlackChroma = 0x80;
 
+// One frame of a 30 Hz depth stream, in microseconds. The runtime multiplies
+// every code-25 value by 50 to reach the Xenon timebase of 49.875 MHz, so this
+// arrives as 1,666,650 ticks, which is the frame period its own hard-coded
+// modulus of 1,666,666 ticks already describes.
+constexpr uint32_t kDepthFramePeriodUs = 33333;
+
+// The ninth of the fourteen code-25 values is the only one the runtime tests:
+// a zero there makes it skip the tail of its configuration - the code-15 "set
+// timing" request included - the whole body of its per-frame graphics
+// callback, its exposure scheduler and one branch of its colour completion.
+// The other thirteen are only added, subtracted, compared or handed straight
+// back with code 15; not one of them is a divisor, a modulus or a loop count,
+// so a zero in them changes no control flow and the camera answers only what
+// the kernel can account for.
+constexpr size_t kTimingFramePeriodIndex = 8;
+
 }  // namespace
 
 NuiCamera::NuiCamera(NuiState* nui_state, KernelState* kernel_state)
@@ -258,13 +274,14 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
   // and every state query from here on says "streaming" rather than
   // "configure me".
   configured_.store(true, std::memory_order_release);
-  // What the fourteen values mean is unknown; the runtime only multiplies
-  // them by 50 and hands them straight back with code 15.
+  // The runtime multiplies each of the fourteen values by 50 and keeps them as
+  // its timing state; the first and the sixth also go back to the camera with
+  // code 15. Only the frame period is answered, for the reasons above.
   auto* block =
       kernel_state_->memory()->TranslateVirtual<NuiCameraGetTimingRequest*>(
           request_ptr);
-  for (auto& value : block->values) {
-    value = 0u;
+  for (size_t i = 0; i < xe::countof(block->values); ++i) {
+    block->values[i] = i == kTimingFramePeriodIndex ? kDepthFramePeriodUs : 0u;
   }
   return X_STATUS_SUCCESS;
 }

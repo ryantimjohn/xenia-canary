@@ -496,12 +496,25 @@ bytes its own allocation left behind, which is why it can report no player at
 all while nothing in the log goes wrong.
 
 Xenia therefore turns both on by itself, once, when a title registers its
-skeletal-tracking runtime with message 0x2B003 - so no title that does not use
-the sensor is affected. A setting that is not at its compiled default was
-chosen by somebody and is left exactly as it is, with a log line saying so;
-`--readback_resolve=fast|full|none` and `--readback_memexport=true|false`
-override the automatic choice. Both cost a GPU-CPU synchronisation, which is
-why they are not on for everything.
+skeletal-tracking runtime with message 0x2B003. Nothing else triggers it, so a
+title that never sends that message is emulated exactly as before.
+
+**The change lasts for the session only.** It is never written to the config
+file, so the next title is back to whatever the config says, and running a
+Kinect title once does not leave every other title paying the GPU-CPU
+synchronisation these two settings cost.
+
+**How to keep your own choice.** Xenia cannot tell a setting the user chose
+from one nobody touched - no cvar records where its value came from - so what
+it tests is whether the setting still holds its compiled default. A value that
+differs from the default is treated as chosen and left exactly as it is, with a
+log line saying so: `--readback_resolve=fast` or `--readback_resolve=full`, or
+`--readback_memexport=true`, all survive, as do the same values written into
+`xenia-canary.config.toml`. The two values that mean "off",
+`--readback_resolve=none` and `--readback_memexport=false`, **are the compiled
+defaults and cannot be told apart from them**, so they are raised anyway; there
+is no way to ask for the tracker's read-back to stay off, and with it off the
+tracker reports no player at all.
 
 ### Recording and replaying a session
 

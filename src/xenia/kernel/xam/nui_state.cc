@@ -191,14 +191,19 @@ void NuiState::EnableSkeletalTrackerReadback() {
   if (readback_enabled_for_tracker_.exchange(true, std::memory_order_relaxed)) {
     return;
   }
+  const gpu::ReadbackResolveMode resolve_mode = gpu::GetReadbackResolveMode();
   const xe::nui::GpuReadbackPlan plan = xe::nui::PlanSkeletalTrackerGpuReadback(
-      gpu::GetReadbackResolveMode() == gpu::ReadbackResolveMode::kDisabled,
+      resolve_mode == gpu::ReadbackResolveMode::kDisabled,
       gpu::GetGPUSetting(gpu::GPUSetting::ReadbackMemexport));
+  // Both settings are raised for this session only. Xenia is deciding this for
+  // the user rather than being asked for it, so it must not end up in the
+  // config the user keeps: a title that needs the stall should not leave every
+  // other title paying it.
   if (plan.enable_resolve) {
-    gpu::SetReadbackResolveMode("full");
+    gpu::SetReadbackResolveModeForSession("full");
   }
   if (plan.enable_memexport) {
-    gpu::SaveGPUSetting(gpu::GPUSetting::ReadbackMemexport, 1);
+    gpu::SetGPUSettingForSession(gpu::GPUSetting::ReadbackMemexport, 1);
   }
   if (plan.enables_resolve_and_memexport()) {
     XELOGI(
@@ -210,14 +215,12 @@ void NuiState::EnableSkeletalTrackerReadback() {
     XELOGI("NUI: enabling memexport read-back for the skeletal tracker");
   }
   if (plan.resolve_configured) {
-    XELOGI(
-        "NUI: leaving resolve read-back as configured, not raising it to "
-        "full for the skeletal tracker");
+    // The only two modes that are not the compiled default.
+    XELOGI("NUI: resolve read-back is already configured as {}, leaving it",
+           resolve_mode == gpu::ReadbackResolveMode::kFull ? "full" : "fast");
   }
   if (plan.memexport_configured) {
-    XELOGI(
-        "NUI: leaving memexport read-back as configured, not turning it on "
-        "for the skeletal tracker");
+    XELOGI("NUI: memexport read-back is already on, leaving it");
   }
 }
 

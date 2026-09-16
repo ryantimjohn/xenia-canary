@@ -3074,9 +3074,14 @@ bool VulkanCommandProcessor::IssueCopy() {
     return false;
   }
 
-  // CPU readback resolve path (if not disabled).
+  // CPU readback resolve path (if not disabled). A kConstantOne resolve is
+  // excluded from it whatever the mode is: it performs no EDRAM copy - its
+  // destination is filled on the CPU by draw_util::WriteConstantOneResolve -
+  // so a read-back would copy the shared memory the resolve never wrote over
+  // the bytes it just wrote.
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
-  if (readback_mode == ReadbackResolveMode::kDisabled || !written_length) {
+  if (readback_mode == ReadbackResolveMode::kDisabled || !written_length ||
+      draw_util::IsConstantOneResolve(*register_file_)) {
     return true;
   }
 

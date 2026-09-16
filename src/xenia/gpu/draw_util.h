@@ -818,6 +818,17 @@ struct ResolveInfo {
   }
 };
 
+// Returns whether the resolve described by the current register values is a
+// kConstantOne resolve. Such a resolve involves no GPU work at all -
+// WriteConstantOneResolve writes the destination's bytes on the CPU and
+// invalidates the GPU's copy of them - so there is nothing anywhere on the GPU
+// to read back from it, and reading its destination back would copy the bytes
+// that were there before the resolve over the ones just written.
+inline bool IsConstantOneResolve(const RegisterFile& regs) {
+  return regs.Get<reg::RB_COPY_CONTROL>().copy_command ==
+         xenos::CopyCommand::kConstantOne;
+}
+
 // Returns false if there was an error obtaining the info making it totally
 // invalid. fixed_rg[ba]16_truncated_to_minus_1_to_1 is false if 16_16[_16_16]
 // color render target formats are properly emulated as -32...32, true if

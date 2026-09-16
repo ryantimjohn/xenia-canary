@@ -3214,7 +3214,12 @@ bool D3D12CommandProcessor::IssueCopy() {
     return false;
   }
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  // A kConstantOne resolve takes the path that does not read back whatever the
+  // mode is. It performs no EDRAM copy - its destination is filled on the CPU
+  // by draw_util::WriteConstantOneResolve - so a read-back would copy the
+  // shared memory the resolve never wrote over the bytes it just wrote.
+  if (readback_mode == ReadbackResolveMode::kDisabled ||
+      draw_util::IsConstantOneResolve(*register_file_)) {
     uint32_t written_address, written_length;
     return render_target_cache_->Resolve(*memory_, *shared_memory_,
                                          *texture_cache_, written_address,

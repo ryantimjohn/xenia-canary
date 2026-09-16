@@ -154,6 +154,17 @@ uint16_t LutDepthMmFromIndex(uint32_t index);
 // nearer than kLutDepthMinMm are clamped to the nearest value the table has.
 uint16_t LutIndexFromDepthMm(uint16_t mm);
 
+// The entry the kernel answers a code-24 camera request with for a raw ring
+// value: the depth in millimetres that value encodes. The title's skeletal
+// tracker reads this table with an unsigned halfword load and uses the entry
+// as its metric depth, with no scaling of any kind, so the table is the
+// sensor's raw-value-to-millimetre conversion - the one a real camera's
+// firmware supplies. See docs/nui.md "Calibration source". 0 means "no
+// reading", the same convention as DepthFrame, and is what index 0 and every
+// index outside the window the encoding lays out (kLutIndexAtMaxDepth to
+// kLutIndexMax) get.
+uint16_t LutDepthTableEntry(uint32_t index);
+
 // Converts a raw PrimeSense shift value to an approximate depth in
 // millimetres, using the standard relation
 // depth_m = 1 / (shift * -0.0030711016 + 3.3309495161). Returns 0 for

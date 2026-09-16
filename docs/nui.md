@@ -264,7 +264,7 @@ sequence number already in guest memory when the call is made.
 | 27 | configuration step 1 | `{27, ...}` with `+28` = 1 plus 2 when the flags have 0x40 | enable streams: bit 0 depth, bit 1 640x480 colour |
 | 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
-| 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 "remap" table; on failure the runtime keeps the identity ramp it pre-filled |
+| 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want |
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
 | 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth calibration as a table; see "Calibration" |
 | 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
@@ -377,6 +377,33 @@ millimetre reading (`xe::nui::LutIndexFromDepthMm`) and hands back parameters
 whose table maps that index to the same millimetres.
 
 ### Calibration source
+
+The camera is asked for two quite different things, and they are worth
+keeping apart.
+
+**Code 24 fills the table the skeletal tracker's CPU reads** (`g+8760`): one
+entry per raw ring value, each entry the depth in **millimetres** that value
+stands for. The tracker's 80x60 pass loads an entry with an unsigned
+halfword load (`lhzx` at 0x82d4f0b4) and hands it straight to its point
+cloud as `z` - no shift, no `fcfid`, no multiply between the two - and the
+tests it then applies are in millimetres accordingly: a standing player at
+1800..2920, a torso 50..300 deep, a silhouette of 0.2 to 2 square metres
+computed with the depth camera's focal length of 583.3 pixels. It reads 0 as
+"no reading" and replaces anything above 3999 with the sentinel 8000, the
+same rule the runtime applies when it composes this table with the next one
+(0x82d239a8..0x82d239e4). So this table is the sensor's conversion from a raw
+value to millimetres, which on real hardware comes from the camera's
+firmware; the kernel fills it from `xe::nui::LutDepthTableEntry`, inverting
+the ring encoding exactly - raw 2000..3999 carry 4000..400 mm, and every
+other raw value, 0 included, reads 0.
+
+**Code 14 (or code 11) supplies the parameters the runtime builds its own
+8192-entry tables from** (`g+8648`, and the derived `g+8704`). Those are
+bound as shader samplers, not read by the tracker's CPU, and the shader that
+binds `g+8652` declares it `g_SensorDepthToRegistrationXShift`, so this pair
+looks like the depth-to-colour registration path rather than a depth source.
+That reading is not yet acted on: the answer below is unchanged, and the
+unit question it raises is open.
 
 Two paths, chosen by the code-13 version answer:
 

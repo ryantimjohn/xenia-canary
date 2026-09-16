@@ -124,6 +124,20 @@ uint16_t LutIndexFromDepthMm(uint16_t mm) {
   return static_cast<uint16_t>(clamped_steps * kLutIndexStep);
 }
 
+uint16_t LutDepthTableEntry(uint32_t index) {
+  // Only the raw values the encoder produces stand for a depth: the window
+  // runs from kLutIndexAtMaxDepth, which carries kLutDepthMaxMm, to
+  // kLutIndexMax, which carries kLutDepthMinMm, and, when the ring shifts its
+  // values up, holds only the multiples of kLutIndexStep between them. Index
+  // 0 and everything outside that window read 0, which is what both the
+  // tracker and the runtime treat as "no reading".
+  if (index < kLutIndexAtMaxDepth || index > kLutIndexMax ||
+      index % kLutIndexStep != 0) {
+    return 0;
+  }
+  return LutDepthMmFromIndex(index);
+}
+
 void BuildMmToShiftTable(const uint16_t* shift_to_mm, size_t shift_count,
                          std::vector<uint16_t>* mm_to_shift) {
   assert_not_null(mm_to_shift);

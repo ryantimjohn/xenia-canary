@@ -45,8 +45,9 @@ constexpr bool kRingIsBigEndian = true;
 constexpr uint8_t kCameraFirmwareMajor = 5;
 constexpr uint8_t kCameraFirmwareMinor = 1;
 
-// The remap table the runtime asks for with code 24 has this many entries;
-// anything else means the request is not the one this kernel knows.
+// The depth table the runtime asks for with code 24 has this many entries,
+// one per 13-bit raw value; anything else means the request is not the one
+// this kernel knows.
 constexpr uint32_t kRemapTableEntries = 8192;
 
 // One YUY2 pixel pair is Y U Y V, and black is a luma of 16 with both chroma
@@ -249,17 +250,22 @@ X_STATUS NuiCamera::HandleGetRemapTable(uint32_t request_ptr) {
   const uint32_t table_bytes = entry_count * uint32_t(sizeof(uint16_t));
   if (entry_count != kRemapTableEntries ||
       !nui_state_->IsGuestRangeWritable(table_ptr, table_bytes)) {
-    XELOGW("NUI: remap table of {} entries at {:08X} cannot be filled",
+    XELOGW("NUI: depth table of {} entries at {:08X} cannot be filled",
            entry_count, table_ptr);
     return X_STATUS_INVALID_PARAMETER;
   }
-  // The identity ramp: a raw depth value is the index of its own lookup
-  // table entry. It is also what the runtime pre-fills and keeps when this
-  // request fails, so nothing changes shape if it ever does.
+  // The depth in millimetres each raw ring value stands for. The title's
+  // skeletal tracker reads this table with an unsigned halfword load and uses
+  // the entry as its metric depth with no scaling of any kind, so the table
+  // is the sensor's raw-value-to-millimetre conversion, which on real
+  // hardware is a property of the camera's firmware. Raw values the encoding
+  // never produces read 0, which both the tracker and the runtime take as "no
+  // reading". The runtime pre-fills the identity ramp and keeps it if this
+  // request fails, which suits a camera whose raw value already is a depth.
   auto* table = memory->TranslateVirtual<uint8_t*>(table_ptr);
   for (uint32_t i = 0; i < entry_count; ++i) {
     xe::store_and_swap<uint16_t>(table + i * sizeof(uint16_t),
-                                 static_cast<uint16_t>(i));
+                                 xe::nui::LutDepthTableEntry(i));
   }
   return X_STATUS_SUCCESS;
 }

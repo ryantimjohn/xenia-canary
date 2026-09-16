@@ -183,6 +183,62 @@ TEST_CASE("LutIndexFromDepthMm marks depths it cannot encode as no reading",
   CHECK(LutIndexFromDepthMm(kLutDepthMaxMm) == kLutIndexAtMaxDepth);
 }
 
+TEST_CASE("LutDepthTableEntry answers a raw value with its depth",
+          "[nui][depth_convert]") {
+  // The tracker reads an entry of 0 as "no reading", so every raw value the
+  // encoding never produces has to be 0: index 0 itself, everything nearer
+  // than the window's far end, and everything past its near end.
+  CHECK(LutDepthTableEntry(0) == 0);
+  CHECK(LutDepthTableEntry(1) == 0);
+  CHECK(LutDepthTableEntry(kLutIndexAtMaxDepth - 1) == 0);
+  CHECK(LutDepthTableEntry(kLutIndexMax + 1) == 0);
+  CHECK(LutDepthTableEntry(kLutIndexLimit) == 0);
+  CHECK(LutDepthTableEntry(8191) == 0);
+  // The two ends of the window carry the two ends of the depth range, the
+  // near one within one entry of 400 mm as everywhere else.
+  CHECK(LutDepthTableEntry(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
+  CHECK(std::abs(static_cast<int32_t>(LutDepthTableEntry(kLutIndexMax)) -
+                 static_cast<int32_t>(kLutDepthMinMm)) <=
+        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
+}
+
+TEST_CASE("LutDepthTableEntry returns the depth the ring encoded",
+          "[nui][depth_convert]") {
+  // The round trip a depth pixel makes: the encoder picks the raw value, the
+  // guest's tracker looks that value up in this table, and what comes back is
+  // its depth in millimetres. The tolerance is one step of the hyperbola at
+  // that depth - 0.9 mm at 400 mm, 3.6 mm at 4000 mm - plus a millimetre for
+  // the two roundings on the way (the runtime truncates an entry to a
+  // sixteenth of the calibration's unit, and LutDepthMmFromIndex rounds to a
+  // whole millimetre). The worst case over the window is 2 mm.
+  for (uint32_t mm = kLutDepthMinMm; mm <= kLutDepthMaxMm; ++mm) {
+    const uint16_t index = LutIndexFromDepthMm(static_cast<uint16_t>(mm));
+    const int32_t recovered_mm =
+        static_cast<int32_t>(LutDepthTableEntry(index));
+    CAPTURE(mm, index, recovered_mm);
+    REQUIRE(recovered_mm != 0);
+    CHECK(std::abs(recovered_mm - static_cast<int32_t>(mm)) <=
+          LutStepMmAt(mm) + 1.0);
+  }
+}
+
+TEST_CASE("LutDepthTableEntry falls as the raw value rises",
+          "[nui][depth_convert]") {
+  // The encoding is a hyperbola, so a larger raw value is a nearer object.
+  // The tracker's own background test reads "nearer" as "numerically
+  // smaller", which only works while the table runs the other way.
+  uint16_t previous_mm = LutDepthTableEntry(kLutIndexAtMaxDepth);
+  REQUIRE(previous_mm == kLutDepthMaxMm);
+  for (uint32_t index = kLutIndexAtMaxDepth + kLutIndexStep;
+       index <= kLutIndexMax; index += kLutIndexStep) {
+    const uint16_t mm = LutDepthTableEntry(index);
+    CAPTURE(index, mm);
+    REQUIRE(mm != 0);
+    REQUIRE(mm <= previous_mm);
+    previous_mm = mm;
+  }
+}
+
 TEST_CASE("LutEntryFromIndex matches the closed form of the runtime's formula",
           "[nui][depth_convert]") {
   // Folding k, w and h into the runtime's expression leaves LUT[i] = A - B/i

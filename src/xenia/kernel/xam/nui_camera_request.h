@@ -92,9 +92,11 @@ struct NuiCameraGetVersionRequest {
 };
 static_assert(sizeof(NuiCameraGetVersionRequest) == 8, "Size matters");
 
-// Code 24: fill an 8192-entry table that maps a raw depth value to the index
-// the runtime looks the depth up with. It pre-fills the identity ramp and
-// keeps it if the request fails.
+// Code 24: fill an 8192-entry table that maps a raw depth value to its depth
+// in millimetres. The skeletal tracker loads an entry unsigned and uses it as
+// its metric depth, and the runtime treats 0 and anything from 4000 up as "no
+// reading". It pre-fills the identity ramp and keeps it if the request fails,
+// which suits a camera whose raw value already is a depth.
 struct NuiCameraGetRemapTableRequest {
   xe::be<uint32_t> code;
   // Always 1 in the only caller.

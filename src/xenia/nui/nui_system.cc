@@ -58,6 +58,12 @@ void NuiSystem::Shutdown() {
   SetDeviceStatusCallback(nullptr);
 }
 
+void NuiSystem::OnGuestStreamStarted() {
+  // A backend with a sensor behind it has nothing to restart: what it
+  // publishes is whatever the sensor is looking at, and the title has just
+  // arrived at the newest frame of it.
+}
+
 std::shared_ptr<const DepthFrame> NuiSystem::AcquireLatestDepthFrame() const {
   std::lock_guard<std::mutex> lock(frame_mutex_);
   return latest_frame_;

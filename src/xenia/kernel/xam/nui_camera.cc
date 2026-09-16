@@ -280,6 +280,10 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
   // and every state query from here on says "streaming" rather than
   // "configure me".
   configured_.store(true, std::memory_order_release);
+  // The stream this configuration opens is a new one, whether it is the
+  // title's first or the one after a stop (code 2), so the host NUI system is
+  // told about its first frame request too.
+  stream_start_announced_.store(false, std::memory_order_release);
   // The runtime multiplies each of the fourteen values by 50 and keeps them as
   // its timing state; the first and the sixth also go back to the camera with
   // code 15. Only the frame period is answered, for the reasons above.
@@ -405,6 +409,22 @@ X_STATUS NuiCamera::HandleQueueBuffer(uint32_t request_ptr) {
     XELOGW("NUI: no room for another queued {} frame request",
            is_depth ? "depth" : "colour");
     return X_STATUS_DEVICE_NOT_READY;
+  }
+
+  // This is where the title's stream begins: the camera has been configured,
+  // the feed is running, and this is the first buffer the title has offered
+  // for a frame to be written into, so the next frame the host publishes is
+  // the first one the title will ever see. Telling the host system here
+  // rather than at the configuration (code 25) is what makes that true - the
+  // configuration is answered several requests before any buffer is queued.
+  // A backend that replays a recording starts it over on this, so that the
+  // recording's first frames are the title's first frames; a stop (code 2)
+  // followed by a reconfiguration arms it again.
+  if (!stream_start_announced_.exchange(true, std::memory_order_acq_rel)) {
+    auto* system = nui_system();
+    if (system) {
+      system->OnGuestStreamStarted();
+    }
   }
   return X_STATUS_PENDING;
 }

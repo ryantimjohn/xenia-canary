@@ -48,6 +48,10 @@ class ReplayNuiSystem : public NuiSystem {
   X_STATUS Setup(kernel::KernelState* kernel_state) override;
   void Shutdown() override;
 
+  // Asks the worker to start the recording over, so that the title's first
+  // frames are the recording's first frames.
+  void OnGuestStreamStarted() override;
+
   bool GetTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
 
@@ -61,6 +65,10 @@ class ReplayNuiSystem : public NuiSystem {
   X_STATUS OpenRecording();
   // Closes the recording. Safe to call when it was never opened.
   void CloseRecording();
+  // Puts the read position back on the recording's first frame. Returns false
+  // when the file can no longer be seeked, which is the end of the replay.
+  // Called on whichever thread owns the recording.
+  bool SeekToFirstFrame();
 
   void WorkerThreadMain();
   // Waits for the given duration unless the worker is asked to stop first.
@@ -80,6 +88,10 @@ class ReplayNuiSystem : public NuiSystem {
 
   std::unique_ptr<threading::Thread> worker_thread_;
   std::atomic<bool> worker_running_ = {false};
+  // Set by OnGuestStreamStarted() and cleared by the worker once it has gone
+  // back to the recording's first frame. The seek itself belongs to the
+  // worker: it is the only thread that owns the read position.
+  std::atomic<bool> restart_requested_ = {false};
   // Signalled by Shutdown() to get the worker out of its waits at once.
   std::unique_ptr<threading::Event> shutdown_event_;
 

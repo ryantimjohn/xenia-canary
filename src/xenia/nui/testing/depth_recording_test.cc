@@ -253,6 +253,50 @@ std::vector<uint8_t> MakeRecordingBytes(const char magic[8],
   return bytes;
 }
 
+// Which frame of a recording these samples are, or the number of frames in it
+// when they are none of them. Held against each other as indices, two frames
+// that should have matched print as two numbers rather than as two lists of
+// 307,200 samples.
+size_t FrameIndexOf(const std::vector<uint16_t>& samples,
+                    const std::vector<PublishedFrame>& published) {
+  for (size_t i = 0; i < published.size(); ++i) {
+    if (published[i].samples == samples) {
+      return i;
+    }
+  }
+  return published.size();
+}
+
+// Writes a recording of kRecordedFrameCount frames, each holding the pattern
+// MakePattern() gives out for it, whose recorded timestamps sit interval_us
+// apart. Unlike MakeRecording() this lets a test choose how long the replay
+// waits between two frames. Returns what was written, in the same shape.
+std::vector<PublishedFrame> WritePacedRecording(
+    const std::filesystem::path& path, uint64_t interval_us) {
+  std::vector<PublishedFrame> published;
+  std::vector<uint8_t> bytes = MakeRecordingBytes(kDepthRecordingMagic, 0);
+  for (uint64_t i = 0; i < kRecordedFrameCount; ++i) {
+    PublishedFrame published_frame = {};
+    published_frame.sequence = i + 1;
+    published_frame.timestamp_us = i * interval_us;
+    published_frame.samples = MakePattern(static_cast<uint16_t>(i));
+
+    DepthRecordingFrameHeader header = {};
+    header.sequence = published_frame.sequence;
+    header.timestamp_us = published_frame.timestamp_us;
+    const auto* header_bytes = reinterpret_cast<const uint8_t*>(&header);
+    bytes.insert(bytes.end(), header_bytes, header_bytes + sizeof(header));
+    const auto* sample_bytes =
+        reinterpret_cast<const uint8_t*>(published_frame.samples.data());
+    bytes.insert(
+        bytes.end(), sample_bytes,
+        sample_bytes + published_frame.samples.size() * sizeof(uint16_t));
+    published.push_back(std::move(published_frame));
+  }
+  REQUIRE(WriteWholeFile(path, bytes));
+  return published;
+}
+
 }  // namespace
 
 TEST_CASE("NuiSystem records every published depth frame",
@@ -359,6 +403,73 @@ TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
   CHECK(system.GetTiltDegrees(&tilt_degrees));
   CHECK(tilt_degrees == 27);
 
+  const auto shutdown_start = std::chrono::steady_clock::now();
+  system.Shutdown();
+  CHECK(std::chrono::steady_clock::now() - shutdown_start < 2000ms);
+}
+
+TEST_CASE("ReplayNuiSystem restarts its recording when the guest stream begins",
+          "[nui][depth_recording]") {
+  ScopedSilentLog silent_log;
+  ScopedRecordingCvars scoped_cvars;
+  ScopedTempFile recording("xenia-nui-restart-test.xdepth");
+  // A fifth of a second between frames, the longest gap the replay plays back
+  // as a gap. It is what makes this test's timing comfortable: the worker
+  // reads a frame and then waits that long before publishing it, so the only
+  // frame of the old position that can still reach the test after the hook is
+  // the one frame the worker was already holding.
+  const std::vector<PublishedFrame> published =
+      WritePacedRecording(recording.path(), 200000);
+  REQUIRE(published.size() == kRecordedFrameCount);
+
+  cvars::nui_record.clear();
+  cvars::nui_replay = recording.utf8_path();
+  replay::ReplayNuiSystem system;
+  REQUIRE(system.Setup(nullptr) == X_STATUS_SUCCESS);
+
+  // The replay starts at the recording's first frame; the loop test above
+  // checks the rest of the order.
+  uint64_t sequence = 0;
+  REQUIRE(system.WaitForFrame(sequence, 5000ms));
+  auto frame = system.AcquireLatestDepthFrame();
+  REQUIRE(frame != nullptr);
+  sequence = frame->sequence;
+  REQUIRE(FrameIndexOf(frame->depth_mm, published) == 0);
+
+  // The title has started consuming frames, so the recording has to start
+  // over rather than let the title join it wherever it had reached.
+  system.OnGuestStreamStarted();
+
+  struct ReplayedFrame {
+    uint64_t sequence;
+    std::vector<uint16_t> samples;
+  };
+  std::vector<ReplayedFrame> replayed;
+  for (int reads = 0; reads < 4 && replayed.size() < 3; ++reads) {
+    REQUIRE(system.WaitForFrame(sequence, 5000ms));
+    frame = system.AcquireLatestDepthFrame();
+    REQUIRE(frame != nullptr);
+    sequence = frame->sequence;
+    replayed.push_back({sequence, frame->depth_mm});
+  }
+  REQUIRE(replayed.size() == 3);
+
+  // The worker had already read the recording's second frame when the hook
+  // was called and publishes that one before it looks at the flag, so the
+  // restart shows up either in the first frame read here or in the second.
+  // Three frames of the old position would mean the file merely looped.
+  const size_t restart =
+      FrameIndexOf(replayed[0].samples, published) == 0 ? 0 : 1;
+  INFO("the restart was expected at read " << restart);
+  CHECK(FrameIndexOf(replayed[restart].samples, published) == 0);
+  CHECK(FrameIndexOf(replayed[restart + 1].samples, published) == 1);
+  // Looping alone publishes the recording's first frame as sequence 1, 4, 7
+  // and so on, three frames being all this recording holds, so a first frame
+  // at any other sequence can only have come from the restart.
+  CHECK(replayed[restart].sequence % kRecordedFrameCount != 1);
+
+  // A restart that is still pending must not keep the worker from stopping.
+  system.OnGuestStreamStarted();
   const auto shutdown_start = std::chrono::steady_clock::now();
   system.Shutdown();
   CHECK(std::chrono::steady_clock::now() - shutdown_start < 2000ms);

@@ -505,6 +505,28 @@ answers tilt requests as if a motor had obeyed them. The replay backend is only
 picks it by accident, and it refuses to start when both flags name the same file
 (recording truncates, so that would destroy the recording being played).
 
+The replay starts the recording over when the title starts consuming frames,
+which is the first frame buffer its NUI runtime queues after it has configured
+the camera. Without that the title would join the loop wherever it had reached
+while the title was booting - about forty seconds in, on Kinect Adventures -
+and which frames it saw first would be a matter of chance. A stop followed by
+a new configuration counts as a new stream and starts the recording over
+again. One frame of the old position can still reach the title: the frame feed
+hands over whichever frame was published last as soon as the first buffer is
+queued, before the replay has read the recording's first frame back.
+
+A recording meant to produce a detection has to begin with nobody in the
+scene. The title's skeletal tracker seeds its background model from the first
+fifteen depth frames it processes, as a per-pixel minimum - the nearest depth
+each pixel ever read - and no later frame can push that background further
+away, so somebody who is already standing there when the tracker starts is
+built into the background and is never released as a foreground object. Half a
+second of the empty room in front of the person is enough. A recording that
+was made without one can be turned into one after the fact: take its first
+frame, replace the person's silhouette with the wall and floor depth around it
+- the depth of the pixels either side of the person, row by row - and put a
+run of copies of that frame in front of the recording.
+
 A recording (`.xdepth`) is a 24-byte file header - `XNUIDEP1`, then the frame
 width and height as two `uint32` and two reserved zero `uint32` - followed by
 one 16-byte frame header (`uint64` sequence, `uint64` timestamp in

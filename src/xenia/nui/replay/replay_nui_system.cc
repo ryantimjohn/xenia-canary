@@ -140,6 +140,14 @@ void ReplayNuiSystem::Shutdown() {
   NuiSystem::Shutdown();
 }
 
+void ReplayNuiSystem::OnGuestStreamStarted() {
+  // Only a flag is raised here. This runs on the guest thread that started the
+  // stream, and the recording's read position belongs to the worker thread
+  // alone, so the seek happens there, at the top of its next turn round the
+  // loop.
+  restart_requested_.store(true, std::memory_order_release);
+}
+
 X_STATUS ReplayNuiSystem::OpenRecording() {
   const std::string path_utf8 = xe::path_to_utf8(path_);
   file_ = xe::filesystem::OpenFile(path_, "rb");
@@ -198,6 +206,10 @@ void ReplayNuiSystem::CloseRecording() {
   }
 }
 
+bool ReplayNuiSystem::SeekToFirstFrame() {
+  return xe::filesystem::Seek(file_, kRecordingHeaderBytes, SEEK_SET);
+}
+
 void ReplayNuiSystem::WorkerThreadMain() {
   SetDeviceStatus(DeviceStatus::kInitializing);
   SetDeviceStatus(DeviceStatus::kReady);
@@ -207,6 +219,24 @@ void ReplayNuiSystem::WorkerThreadMain() {
   bool have_previous_frame = false;
   uint64_t previous_timestamp_us = 0;
   while (worker_running_.load(std::memory_order_acquire)) {
+    if (restart_requested_.exchange(false, std::memory_order_acq_rel)) {
+      // The title has started consuming frames, so it gets the recording from
+      // the beginning rather than from wherever the loop had reached.
+      if (!SeekToFirstFrame()) {
+        XELOGE("NUI: {} could not be rewound; the replay has stopped.",
+               xe::path_to_utf8(path_));
+        SetDeviceStatus(DeviceStatus::kError);
+        break;
+      }
+      // The next frame is the first of the recording again, and there is
+      // nothing left to pace it against, so it goes out as soon as it is read.
+      have_previous_frame = false;
+      XELOGI(
+          "NUI: the title has started streaming; {} restarts at its first "
+          "frame, {} frames in",
+          xe::path_to_utf8(path_), published_frame_count_);
+    }
+
     auto frame = frame_pool_.Acquire();
     uint64_t timestamp_us = 0;
     if (!ReadNextFrame(frame.get(), &timestamp_us)) {
@@ -268,8 +298,7 @@ bool ReplayNuiSystem::ReadNextFrame(DepthFrame* frame,
     // Either the file ended or its last frame was cut short by an emulator
     // that was killed mid-write. Start the recording over. The published
     // sequence numbers keep climbing: PublishFrame is what assigns them.
-    if (ferror(file_) ||
-        !xe::filesystem::Seek(file_, kRecordingHeaderBytes, SEEK_SET)) {
+    if (ferror(file_) || !SeekToFirstFrame()) {
       return false;
     }
   }

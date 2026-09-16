@@ -62,6 +62,13 @@ class NuiSystem {
   // Shutdown(); the owner must then leak the object instead of destroying it.
   virtual bool IsSafeToDestroy() const { return true; }
 
+  // The title has started consuming frames; a backend that replays a
+  // recording restarts it here so that the recording's first frames are the
+  // first the title sees. Called from the guest thread that starts the
+  // stream, and once for every stream the title starts, so an override must
+  // return at once rather than do the work itself. Does nothing by default.
+  virtual void OnGuestStreamStarted();
+
   DeviceStatus device_status() const {
     return device_status_.load(std::memory_order_acquire);
   }

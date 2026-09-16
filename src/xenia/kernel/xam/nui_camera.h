@@ -152,6 +152,11 @@ class NuiCamera {
   // "streaming".
   std::atomic<bool> configured_ = {false};
 
+  // Whether the host NUI system has been told that the title's stream has
+  // begun. Cleared by each configuration, so that a stop and a reconfiguration
+  // count as a new stream rather than as a continuation of the old one.
+  std::atomic<bool> stream_start_announced_ = {false};
+
   // The sequence numbers the completion routines read back, one per ring, and
   // the counters the overlay shows.
   std::atomic<uint32_t> depth_sequence_ = {0};

@@ -485,6 +485,24 @@ runtime polls it every 30 ms). `--nui_show_depth_preview=true` shows the host
 depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt and
 `--nui_allow_tilt=false` ignores tilt requests.
 
+### GPU read-back
+
+The title's skeletal tracker classifies the depth image on the GPU and then
+reads the results back on the CPU: its joint proposals come back through
+resolve read-back and its HUD images through memory-export read-back. Both are
+off by default in xenia (`readback_resolve = "none"`,
+`readback_memexport = false`), and with them off the tracker locks and reads the
+bytes its own allocation left behind, which is why it can report no player at
+all while nothing in the log goes wrong.
+
+Xenia therefore turns both on by itself, once, when a title registers its
+skeletal-tracking runtime with message 0x2B003 - so no title that does not use
+the sensor is affected. A setting that is not at its compiled default was
+chosen by somebody and is left exactly as it is, with a log line saying so;
+`--readback_resolve=fast|full|none` and `--readback_memexport=true|false`
+override the automatic choice. Both cost a GPU-CPU synchronisation, which is
+why they are not on for everything.
+
 ### Recording and replaying a session
 
 A Kinect session needs somebody standing in front of the sensor, which makes

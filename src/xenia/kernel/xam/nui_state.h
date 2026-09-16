@@ -152,6 +152,12 @@ class NuiState {
   // Sets the xconfig retail flag that marks Kinect as set up, if it is clear.
   void MarkKinectInitialized();
 
+  // Turns xenia's resolve and memory-export read-back on, once, so that a
+  // title's skeletal tracker can read its own GPU results back out of guest
+  // memory. A setting that is not at its compiled default was chosen by
+  // somebody and is left as it is.
+  void EnableSkeletalTrackerReadback();
+
   X_HRESULT HandleCameraKeepAlive(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleHudInitialize(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleCameraRelease();
@@ -190,6 +196,7 @@ class NuiState {
   std::atomic<uint32_t> engaged_tracking_id_ = {0};
   std::atomic<uint32_t> identity_callback_ = {0};
   std::atomic<bool> hud_initialized_ = {false};
+  std::atomic<bool> readback_enabled_for_tracker_ = {false};
 
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;

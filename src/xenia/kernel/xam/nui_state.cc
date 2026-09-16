@@ -17,11 +17,13 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
+#include "xenia/gpu/command_processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
+#include "xenia/nui/nui_gpu_readback.h"
 
 namespace xe {
 namespace kernel {
@@ -185,6 +187,40 @@ void NuiState::MarkKinectInitialized() {
   XELOGI("NUI: marked Kinect as initialized in xconfig");
 }
 
+void NuiState::EnableSkeletalTrackerReadback() {
+  if (readback_enabled_for_tracker_.exchange(true, std::memory_order_relaxed)) {
+    return;
+  }
+  const xe::nui::GpuReadbackPlan plan = xe::nui::PlanSkeletalTrackerGpuReadback(
+      gpu::GetReadbackResolveMode() == gpu::ReadbackResolveMode::kDisabled,
+      gpu::GetGPUSetting(gpu::GPUSetting::ReadbackMemexport));
+  if (plan.enable_resolve) {
+    gpu::SetReadbackResolveMode("full");
+  }
+  if (plan.enable_memexport) {
+    gpu::SaveGPUSetting(gpu::GPUSetting::ReadbackMemexport, 1);
+  }
+  if (plan.enables_resolve_and_memexport()) {
+    XELOGI(
+        "NUI: enabling resolve and memexport read-back for the skeletal "
+        "tracker");
+  } else if (plan.enable_resolve) {
+    XELOGI("NUI: enabling resolve read-back for the skeletal tracker");
+  } else if (plan.enable_memexport) {
+    XELOGI("NUI: enabling memexport read-back for the skeletal tracker");
+  }
+  if (plan.resolve_configured) {
+    XELOGI(
+        "NUI: leaving resolve read-back as configured, not raising it to "
+        "full for the skeletal tracker");
+  }
+  if (plan.memexport_configured) {
+    XELOGI(
+        "NUI: leaving memexport read-back as configured, not turning it on "
+        "for the skeletal tracker");
+  }
+}
+
 X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
                                        uint32_t buffer_length) {
   X_HRESULT result = X_E_FAIL;
@@ -265,6 +301,16 @@ X_HRESULT NuiState::HandleHudInitialize(uint32_t buffer_ptr,
              args->flags.get());
     }
   }
+  // This message is the title handing xam the version and the flags of its own
+  // skeletal-tracking runtime, so it is where xenia learns that a title is
+  // about to use the tracker - and the earliest such point that is the title's
+  // own doing. The sensor becoming ready is not: it happens whatever is
+  // running, so raising the read-back settings there would change how every
+  // other title is emulated the moment a Kinect is plugged in. It arrives
+  // before the first depth frame is fed and long before the tracker's first
+  // resolve, which is all the tracker needs of it. A message whose payload
+  // could not be read still counts: the registration happened either way.
+  EnableSkeletalTrackerReadback();
   return X_E_SUCCESS;
 }
 

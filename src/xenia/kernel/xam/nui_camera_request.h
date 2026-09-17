@@ -96,8 +96,10 @@ static_assert(sizeof(NuiCameraGetVersionRequest) == 8, "Size matters");
 // in millimetres. The skeletal tracker loads an entry unsigned and uses it as
 // its metric depth, and the runtime treats 0 and anything from 4000 up as "no
 // reading". It pre-fills the identity ramp and keeps it if the request fails,
-// which suits a camera whose raw value already is a depth.
-struct NuiCameraGetRemapTableRequest {
+// which suits a camera whose raw value already is a depth. It is the table the
+// title's own shaders call g_SamplerShiftToDepth, and it is not the depth
+// calibration of code 11 or code 14, which is a different thing altogether.
+struct NuiCameraGetRawToDepthTableRequest {
   xe::be<uint32_t> code;
   // Always 1 in the only caller.
   xe::be<uint32_t> arg0;
@@ -105,7 +107,7 @@ struct NuiCameraGetRemapTableRequest {
   xe::be<uint32_t> buffer;
   xe::be<uint32_t> entry_count;
 };
-static_assert(sizeof(NuiCameraGetRemapTableRequest) == 16, "Size matters");
+static_assert(sizeof(NuiCameraGetRawToDepthTableRequest) == 16, "Size matters");
 
 // Code 25: the camera's timing parameters. The caller multiplies each value by
 // 50 and keeps them as its timing state; the first and the sixth also go back
@@ -163,7 +165,7 @@ enum NuiCameraRequestCode : uint32_t {
   kNuiCameraRequestGetVersion = 13,
   kNuiCameraRequestGetDepthParameters = 14,
   kNuiCameraRequestSetTiming = 15,
-  kNuiCameraRequestGetRemapTable = 24,
+  kNuiCameraRequestGetRawToDepthTable = 24,
   kNuiCameraRequestGetTiming = 25,
   kNuiCameraRequestConfigure = 27,
   kNuiCameraRequestUnpackFrame = 30,
@@ -197,8 +199,8 @@ inline const char* NuiCameraRequestCodeName(uint32_t code) {
       return "get depth parameters";
     case kNuiCameraRequestSetTiming:
       return "set timing";
-    case kNuiCameraRequestGetRemapTable:
-      return "get remap table";
+    case kNuiCameraRequestGetRawToDepthTable:
+      return "get raw-to-depth table";
     case kNuiCameraRequestGetTiming:
       return "get timing";
     case kNuiCameraRequestConfigure:
@@ -226,8 +228,8 @@ inline uint32_t NuiCameraRequestSize(uint32_t code) {
       return kNuiCameraFrameSequenceOffset + sizeof(uint32_t);
     case kNuiCameraRequestGetVersion:
       return static_cast<uint32_t>(sizeof(NuiCameraGetVersionRequest));
-    case kNuiCameraRequestGetRemapTable:
-      return static_cast<uint32_t>(sizeof(NuiCameraGetRemapTableRequest));
+    case kNuiCameraRequestGetRawToDepthTable:
+      return static_cast<uint32_t>(sizeof(NuiCameraGetRawToDepthTableRequest));
     case kNuiCameraRequestGetTiming:
       return static_cast<uint32_t>(sizeof(NuiCameraGetTimingRequest));
     case kNuiCameraRequestSetTiming:

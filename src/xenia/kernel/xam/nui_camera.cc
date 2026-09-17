@@ -45,10 +45,10 @@ constexpr bool kRingIsBigEndian = true;
 constexpr uint8_t kCameraFirmwareMajor = 5;
 constexpr uint8_t kCameraFirmwareMinor = 1;
 
-// The depth table the runtime asks for with code 24 has this many entries,
-// one per 13-bit raw value; anything else means the request is not the one
-// this kernel knows.
-constexpr uint32_t kRemapTableEntries = 8192;
+// The raw-value-to-millimetre depth table the runtime asks for with code 24
+// has this many entries, one per 13-bit raw value; anything else means the
+// request is not the one this kernel knows.
+constexpr uint32_t kRawToDepthTableEntries = 8192;
 
 // One YUY2 pixel pair is Y U Y V, and black is a luma of 16 with both chroma
 // channels at 128. Written as bytes, so the pattern does not depend on the
@@ -130,8 +130,8 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
       case kNuiCameraRequestGetVersion: {
         result = HandleGetVersion(request_ptr);
       } break;
-      case kNuiCameraRequestGetRemapTable: {
-        result = HandleGetRemapTable(request_ptr);
+      case kNuiCameraRequestGetRawToDepthTable: {
+        result = HandleGetRawToDepthTable(request_ptr);
       } break;
       case kNuiCameraRequestGetTiming: {
         result = HandleGetTiming(request_ptr);
@@ -236,21 +236,21 @@ X_STATUS NuiCamera::HandleGetVersion(uint32_t request_ptr) {
   return X_STATUS_SUCCESS;
 }
 
-X_STATUS NuiCamera::HandleGetRemapTable(uint32_t request_ptr) {
+X_STATUS NuiCamera::HandleGetRawToDepthTable(uint32_t request_ptr) {
   if (!nui_state_->IsGuestRangeReadable(
-          request_ptr, sizeof(NuiCameraGetRemapTableRequest))) {
+          request_ptr, sizeof(NuiCameraGetRawToDepthTableRequest))) {
     return X_STATUS_INVALID_PARAMETER;
   }
   auto* memory = kernel_state_->memory();
   const auto* block =
-      memory->TranslateVirtual<const NuiCameraGetRemapTableRequest*>(
+      memory->TranslateVirtual<const NuiCameraGetRawToDepthTableRequest*>(
           request_ptr);
   const uint32_t table_ptr = block->buffer;
   const uint32_t entry_count = block->entry_count;
   const uint32_t table_bytes = entry_count * uint32_t(sizeof(uint16_t));
-  if (entry_count != kRemapTableEntries ||
+  if (entry_count != kRawToDepthTableEntries ||
       !nui_state_->IsGuestRangeWritable(table_ptr, table_bytes)) {
-    XELOGW("NUI: depth table of {} entries at {:08X} cannot be filled",
+    XELOGW("NUI: raw-to-depth table of {} entries at {:08X} cannot be filled",
            entry_count, table_ptr);
     return X_STATUS_INVALID_PARAMETER;
   }

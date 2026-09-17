@@ -85,7 +85,7 @@ class NuiCamera {
   // handed over. The block has already been checked for writability.
   X_STATUS HandleQueryState(uint32_t request_ptr, uint32_t state);
   X_STATUS HandleGetVersion(uint32_t request_ptr);
-  X_STATUS HandleGetRemapTable(uint32_t request_ptr);
+  X_STATUS HandleGetRawToDepthTable(uint32_t request_ptr);
   X_STATUS HandleGetTiming(uint32_t request_ptr);
   X_STATUS HandleGetDepthParameters(uint32_t request_ptr);
   X_STATUS HandleUnpackFrame(uint32_t request_ptr);

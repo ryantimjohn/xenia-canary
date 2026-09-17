@@ -73,9 +73,9 @@ TEST_CASE("The per-code request blocks match the runtime's builders",
   CHECK(offsetof(NuiCameraGetVersionRequest, minor) == 5);
   CHECK(sizeof(NuiCameraGetVersionRequest) == 8);
 
-  CHECK(offsetof(NuiCameraGetRemapTableRequest, buffer) == 8);
-  CHECK(offsetof(NuiCameraGetRemapTableRequest, entry_count) == 12);
-  CHECK(sizeof(NuiCameraGetRemapTableRequest) == 16);
+  CHECK(offsetof(NuiCameraGetRawToDepthTableRequest, buffer) == 8);
+  CHECK(offsetof(NuiCameraGetRawToDepthTableRequest, entry_count) == 12);
+  CHECK(sizeof(NuiCameraGetRawToDepthTableRequest) == 16);
 
   CHECK(offsetof(NuiCameraGetTimingRequest, values) == 4);
   CHECK(sizeof(NuiCameraGetTimingRequest) == 60);
@@ -99,8 +99,8 @@ TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
         kNuiCameraQueryStateRequestSize);
   CHECK(NuiCameraRequestSize(kNuiCameraRequestGetVersion) ==
         sizeof(NuiCameraGetVersionRequest));
-  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetRemapTable) ==
-        sizeof(NuiCameraGetRemapTableRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetRawToDepthTable) ==
+        sizeof(NuiCameraGetRawToDepthTableRequest));
   CHECK(NuiCameraRequestSize(kNuiCameraRequestGetTiming) ==
         sizeof(NuiCameraGetTimingRequest));
   CHECK(NuiCameraRequestSize(kNuiCameraRequestSetTiming) ==

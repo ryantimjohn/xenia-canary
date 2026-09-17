@@ -152,7 +152,7 @@ unaffected.
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); `X_ERROR_FILE_NOT_FOUND` if the path does not resolve, `X_ERROR_ALREADY_EXISTS` if the root is in use. |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia only reports whether a sensor is present. |
-| `XamNuiCameraTiltGetStatus(void* block)` | 0x82d2d4b8; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | xenia zeroes the block and returns success with a sensor |
+| `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with an accelerometer that reads back as the host sensor's tilt angle, keeping the caller's size and signature (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
 | `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
 | `XamNuiCameraElevationSetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
@@ -201,6 +201,49 @@ tilt motor that is still moving or one that has run out of travel: a sensor
 whose angle can be read at all is a sensor that is where it was asked to be.
 Without a sensor the status is not written, so the guest reads back whatever it
 put there, which is the zero it cleared the stack slot to (0x82a5f850).
+
+### The tilt status block
+
+The 0x50 bytes `XamNuiCameraTiltGetStatus` fills
+(`X_NUI_TILT_STATUS` in `src/xenia/kernel/xam/nui_messages.h`) are the only
+place the NUI runtime's auto-tilt driver looks to find out where the camera is
+actually pointing. It does not trust the angle
+`XamNuiCameraElevationGetAngle` reports; it reads two accelerometer longs back
+out of this block instead.
+
+| offset | field | read at | use |
+|---|---|---|---|
+| +0x00 | `cb_size` | written by the caller (0x82d2dd28/0x82d2dd38) | always 0x50 |
+| +0x04 | `signature` | written by the caller (0x82d2dd24/0x82d2dd34) | `'XtSs'` = 0x58745373 |
+| +0x20..+0x2B | `accel_x/y/z` | 0x82d2d4c8, handed on to the runtime's float4 accelerometer helper 0x82d2c938 | the sensor's accelerometer |
+| +0x24, +0x28 | `accel_y`, `accel_z` | 0x82d2dd44 and 0x82d2dd40, both `extsw` | `atan2(accel_z, accel_y)` |
+| +0x2C | `status_flags` | 0x82d2dd90, and the public "is the motor moving" accessor 0x82d2c6d8 | `& 3` moving, `& 4` the driver returns 25, `& 8` it returns 31; the rest are unknown, and 0 is idle |
+
+The measured elevation is
+`atan2(block[+0x28], block[+0x24]) * 57.2957763671875` (the constant at
+0x82018068, rounded through the 0.5 at 0x82001178 and an `fctiwz` at
+0x82d2dd94). The driver compares that with the angle it last commanded and
+stops moving the motor when the difference is at most the 2.0 it keeps at
+0x82001168 (0x82d2df54-0x82d2df84 and 0x82d2e048-0x82d2e078); otherwise it
+re-issues `XamNuiCameraElevationSetAngle` through the wrapper at 0x82d2c668,
+which clamps the angle to +-27.
+
+xenia therefore synthesizes an accelerometer rather than blanking the block
+(`FillNuiTiltStatus` in `src/xenia/kernel/xam/nui_tilt_status.h`):
+`accel_x = 0`, `accel_y = round(981 * cos(angle))`,
+`accel_z = round(981 * sin(angle))` for the angle the host sensor reports, with
+the caller's size and signature kept and `status_flags = 0`. Only the ratio of
+the two legs reaches the driver's `atan2`, so the 981 is arbitrary - it is one
+gravity in milli-g, large enough that rounding costs under a tenth of a degree
+- and the one thing that could be wrong is a sign, which the unit tests pin by
+running the driver's own `atan2` over every angle in [-27, 27].
+
+Blanking the block was worth a round of its own: it made the measured angle
+`atan2(0, 0) = 0` whatever the sensor did, so the driver could never settle at
+a non-zero target. Kinect Adventures commanded the motor nine times in a 150 s
+replay - five of them the clamped 27 - and put up the "PRESS (X) ... TO LAUNCH
+THE KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint; on a console the motor
+would have been driven into its end stop again and again.
 
 ## Block decompression: the `LDI*` exports
 

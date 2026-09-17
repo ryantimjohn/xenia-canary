@@ -114,6 +114,42 @@ struct NuiMsg2B003 {
 };
 static_assert(sizeof(NuiMsg2B003) == 24, "Size matters");
 
+// The block XamNuiCameraTiltGetStatus fills. It is not a message, but it is
+// the same kind of thing: a piece of guest memory whose layout is only known
+// from what the NUI runtime writes into it and reads back out.
+constexpr uint32_t kNuiTiltStatusSize = 0x50;
+
+// 'XtSs', the tag the caller stamps the block with before the call
+// (0x82d2dd24 builds it, 0x82d2dd34 stores it).
+constexpr uint32_t kNuiTiltStatusSignature = 0x58745373;
+
+// The tilt-status block, as the runtime's auto-tilt driver at 0x82d2dd3c uses
+// it. The caller fills in the first two fields and xam is expected to leave
+// them alone; the three accelerometer longs and the flags word are what it
+// reads back. The field names are the driver's own reading of them: it takes
+// atan2(accel_z, accel_y) for the elevation, so +0x24 is the leg that carries
+// the cosine of the tilt and +0x28 the leg that carries the sine.
+struct X_NUI_TILT_STATUS {
+  xe::be<uint32_t> cb_size;    // +0x00, 0x50
+  xe::be<uint32_t> signature;  // +0x04, 'XtSs'
+  uint8_t reserved0[0x18];     // +0x08
+  // The three accelerometer axes the runtime's public accessor hands on as a
+  // float4 (0x82d2d4c8 passes +0x20 to 0x82d2c938).
+  xe::be<int32_t> accel_x;        // +0x20
+  xe::be<int32_t> accel_y;        // +0x24
+  xe::be<int32_t> accel_z;        // +0x28
+  xe::be<uint32_t> status_flags;  // +0x2C
+  uint8_t reserved1[0x20];        // +0x30
+};
+static_assert(sizeof(X_NUI_TILT_STATUS) == 0x50, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, cb_size) == 0x00, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, signature) == 0x04, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_x) == 0x20, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_y) == 0x24, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_z) == 0x28, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, status_flags) == 0x2C,
+              "Size matters");
+
 // Payloads of the identity messages, which the NUI runtime sends while it
 // brings up player recognition.
 

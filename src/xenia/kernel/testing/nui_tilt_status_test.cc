@@ -9,7 +9,9 @@
 
 #include "xenia/kernel/xam/nui_tilt_status.h"
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -17,6 +19,110 @@ namespace xe {
 namespace kernel {
 namespace xam {
 namespace test {
+
+namespace {
+
+// What the NUI runtime's auto-tilt driver makes of the block, instruction for
+// instruction: atan2 of the two accelerometer legs (0x82d2dd40 reads +0x28 and
+// 0x82d2dd44 reads +0x24, 0x82d2dd6c calls atan2) scaled by the
+// 57.2957763671875 it keeps at 0x82018068. The driver stops moving the motor
+// when this is within two degrees of the angle it asked for.
+double DriverMeasuredAngle(const X_NUI_TILT_STATUS& block) {
+  return std::atan2(static_cast<double>(block.accel_z.get()),
+                    static_cast<double>(block.accel_y.get())) *
+         (180.0 / 3.14159265358979323846);
+}
+
+}  // namespace
+
+TEST_CASE("A filled tilt status block reads back as the angle it was given",
+          "[nui][tilt]") {
+  // The whole point of the block: every angle a Kinect can hold has to come
+  // back out of the driver's atan2 as itself, comfortably inside the two
+  // degrees its convergence test allows (0x82001168 = 2.0, tested at
+  // 0x82d2df7c and 0x82d2e070). Half a degree is the bar here, and with a
+  // gravity of 981 the rounding never costs a tenth of one.
+  for (int32_t degrees = -27; degrees <= 27; ++degrees) {
+    X_NUI_TILT_STATUS block;
+    std::memset(&block, 0xCD, sizeof(block));
+    FillNuiTiltStatus(&block, degrees);
+
+    REQUIRE(std::fabs(DriverMeasuredAngle(block) - degrees) < 0.5);
+    REQUIRE(block.cb_size.get() == kNuiTiltStatusSize);
+    REQUIRE(block.signature.get() == kNuiTiltStatusSignature);
+    REQUIRE(block.status_flags.get() == 0u);
+    REQUIRE(block.accel_x.get() == 0);
+  }
+}
+
+TEST_CASE("A level sensor puts the whole of gravity on the cosine leg",
+          "[nui][tilt]") {
+  X_NUI_TILT_STATUS block;
+  std::memset(&block, 0xCD, sizeof(block));
+  FillNuiTiltStatus(&block, 0);
+
+  CHECK(kNuiTiltGravity == 981);
+  CHECK(block.accel_x.get() == 0);
+  CHECK(block.accel_y.get() == 981);
+  CHECK(block.accel_z.get() == 0);
+  CHECK(DriverMeasuredAngle(block) == Approx(0.0));
+}
+
+TEST_CASE("Tilting the sensor moves the sine leg the way the driver expects",
+          "[nui][tilt]") {
+  // Only the ratio of the two legs matters, but the sign of the sine leg has
+  // to follow the angle or the driver would settle at the wrong end of its
+  // travel.
+  X_NUI_TILT_STATUS up;
+  X_NUI_TILT_STATUS down;
+  FillNuiTiltStatus(&up, 27);
+  FillNuiTiltStatus(&down, -27);
+
+  CHECK(up.accel_z.get() > 0);
+  CHECK(down.accel_z.get() < 0);
+  CHECK(up.accel_y.get() > 0);
+  CHECK(down.accel_y.get() > 0);
+  CHECK(up.accel_y.get() == down.accel_y.get());
+  CHECK(up.accel_z.get() == -down.accel_z.get());
+}
+
+TEST_CASE("The tilt status block reaches the guest big-endian", "[nui][tilt]") {
+  // The title reads the block out of its own memory, so every field has to sit
+  // in guest byte order, and the two reserved regions have to be clean: the
+  // block is a stack buffer the title only partly initializes.
+  X_NUI_TILT_STATUS block;
+  std::memset(&block, 0xCD, sizeof(block));
+  FillNuiTiltStatus(&block, 0);
+
+  uint8_t bytes[sizeof(X_NUI_TILT_STATUS)];
+  std::memcpy(bytes, &block, sizeof(bytes));
+
+  // cb_size = 0x50 and the signature the title itself wrote in, kept rather
+  // than wiped.
+  CHECK(bytes[0x00] == 0x00);
+  CHECK(bytes[0x01] == 0x00);
+  CHECK(bytes[0x02] == 0x00);
+  CHECK(bytes[0x03] == 0x50);
+  CHECK(bytes[0x04] == 0x58);  // 'X'
+  CHECK(bytes[0x05] == 0x74);  // 't'
+  CHECK(bytes[0x06] == 0x53);  // 'S'
+  CHECK(bytes[0x07] == 0x73);  // 's'
+
+  // accel_y = 981 = 0x000003D5, most significant byte first.
+  CHECK(bytes[0x24] == 0x00);
+  CHECK(bytes[0x25] == 0x00);
+  CHECK(bytes[0x26] == 0x03);
+  CHECK(bytes[0x27] == 0xD5);
+
+  uint32_t non_zero_reserved = 0;
+  for (size_t i = 0x08; i < 0x20; ++i) {
+    non_zero_reserved += bytes[i] ? 1u : 0u;
+  }
+  for (size_t i = 0x30; i < 0x50; ++i) {
+    non_zero_reserved += bytes[i] ? 1u : 0u;
+  }
+  CHECK(non_zero_reserved == 0u);
+}
 
 TEST_CASE("A settled sensor reports no tilt status bits", "[nui][tilt]") {
   CHECK(kNuiTiltStatusOk == 0u);

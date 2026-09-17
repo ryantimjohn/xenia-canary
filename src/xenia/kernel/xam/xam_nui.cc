@@ -7,16 +7,24 @@
  ******************************************************************************
  */
 
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_flags.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/nui_log.h"
+#include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/nui_tilt_status.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/nui/nui_flags.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/window.h"
@@ -33,6 +41,35 @@ namespace {
 // Shorthand for the guest-visible Kinect state, which every export below reads
 // or writes. X_NUI_DEVICE_STATUS lives alongside it in nui_state.h.
 NuiState* nui_state() { return kernel_state()->xam_state()->nui_state(); }
+
+// Reports what went into the tilt-status block. The title polls it about fifty
+// times a second - 7,759 calls in a 150 s run - so a line per call would bury
+// the rest of a NUI trace; only a change of angle, or a second's silence, is
+// worth one.
+void LogNuiTiltStatus(int32_t degrees, int32_t accel_y, int32_t accel_z) {
+  if (!cvars::nui_log_messages) {
+    return;
+  }
+  static std::atomic<int32_t> last_degrees = {
+      std::numeric_limits<int32_t>::min()};
+  static std::atomic<uint64_t> last_millis = {0};
+  const uint64_t now_millis = Clock::QueryHostUptimeMillis();
+  const bool angle_changed =
+      last_degrees.exchange(degrees, std::memory_order_relaxed) != degrees;
+  if (!angle_changed &&
+      now_millis - last_millis.load(std::memory_order_relaxed) < 1000) {
+    return;
+  }
+  last_millis.store(now_millis, std::memory_order_relaxed);
+  XELOGI(
+      "NUI: XamNuiCameraTiltGetStatus: angle {}, accelerometer y {} z {} "
+      "(atan2 -> {} degrees)",
+      degrees, accel_y, accel_z,
+      static_cast<int32_t>(
+          std::lround(std::atan2(static_cast<double>(accel_z),
+                                 static_cast<double>(accel_y)) /
+                      kNuiTiltRadiansPerDegree)));
+}
 
 }  // namespace
 
@@ -135,27 +172,49 @@ DECLARE_XAM_EXPORT1(XamNuiSkeletonGetBestSkeletonIndex, kNone, kStub);
    - most require message calls to xam in 0x0002Bxxx area
 */
 
-dword_result_t XamNuiCameraTiltGetStatus_entry(lpvoid_t unk) {
-  /* Notes:
-     - Used by XamNuiCameraElevationGetAngle, and XamNuiCameraSetFlags
-     - if it returns anything greater than -1 then both above functions continue
-     - Both funcs send in a param of *unk = 0x50 bytes to copy
-     - unk2
-     - Ghidra decompile fails
-  */
-  LogNuiCall("NUI: XamNuiCameraTiltGetStatus({:08X})", unk.guest_address());
+// XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block).
+//
+// The NUI runtime's auto-tilt driver polls this about fifty times a second and
+// reads the camera's elevation out of the block's accelerometer rather than
+// out of XamNuiCameraElevationGetAngle: atan2(block[+0x28], block[+0x24]) in
+// degrees (0x82d2dd40-0x82d2dd94), compared against the angle it last
+// commanded with a two-degree tolerance (0x82d2df54-0x82d2df84 and
+// 0x82d2e048-0x82d2e078). Handing it a blank block, as xenia used to, makes
+// that measurement atan2(0, 0) = 0 for every angle, so the driver never
+// settles at a non-zero target: Kinect Adventures re-commanded the motor nine
+// times in a 150 s run, five of those to the clamped 27 degrees, and grew the
+// "PRESS (X) ... TO LAUNCH THE KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint.
+// On a console that is the motor being driven into its end stop over and over.
+//
+/* Notes:
+   - Used by XamNuiCameraElevationGetAngle, and XamNuiCameraSetFlags
+   - if it returns anything greater than -1 then both above functions continue
+   - Both funcs send in a param of *unk = 0x50 bytes to copy
+   - Ghidra decompile fails
+*/
+dword_result_t XamNuiCameraTiltGetStatus_entry(
+    pointer_t<X_NUI_TILT_STATUS> block_ptr) {
+  LogNuiCall("NUI: XamNuiCameraTiltGetStatus({:08X})",
+             block_ptr.guest_address());
 
   if (!nui_state()->IsDevicePresent()) {
     return X_E_DEVICE_NOT_CONNECTED;
   }
-  // We do not know what the block holds yet, so hand back a blank one rather
-  // than whatever the title left in it.
-  if (unk) {
-    unk.Zero(0x50);
+  int32_t degrees = 0;
+  const X_RESULT result = nui_state()->GetTiltDegrees(&degrees);
+  if (!XSUCCEEDED(result)) {
+    // A sensor whose angle xenia cannot read is, as far as the block goes, a
+    // sensor that is not there: nothing is written and the caller keeps what
+    // it put in the block itself.
+    return X_E_DEVICE_NOT_CONNECTED;
+  }
+  if (block_ptr) {
+    FillNuiTiltStatus(block_ptr, degrees);
+    LogNuiTiltStatus(degrees, block_ptr->accel_y, block_ptr->accel_z);
   }
   return X_ERROR_SUCCESS;
 }
-DECLARE_XAM_EXPORT1(XamNuiCameraTiltGetStatus, kNone, kStub);
+DECLARE_XAM_EXPORT1(XamNuiCameraTiltGetStatus, kNone, kImplemented);
 
 // XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags).
 // The two arguments are told apart by what Kinect Adventures does with them:

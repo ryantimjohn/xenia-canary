@@ -10,7 +10,11 @@
 #ifndef XENIA_KERNEL_XAM_NUI_TILT_STATUS_H_
 #define XENIA_KERNEL_XAM_NUI_TILT_STATUS_H_
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+
+#include "xenia/kernel/xam/nui_messages.h"
 
 namespace xe {
 namespace kernel {
@@ -50,6 +54,58 @@ constexpr uint32_t NuiTiltStatusWord(bool busy, bool needs_attention) {
 // report are negative and every one of them has to survive the trip.
 constexpr uint32_t NuiTiltAngleWord(int32_t degrees) {
   return static_cast<uint32_t>(degrees);
+}
+
+// The length of the accelerometer vector the tilt-status block reports. A real
+// sensor reports gravity in its own units; the driver only ever divides one
+// leg by another, so the scale cancels and any magnitude large enough to keep
+// the rounding small will do. 981 is a milli-g reading of one gravity, and at
+// that length a whole degree is seventeen counts.
+constexpr int32_t kNuiTiltGravity = 981;
+
+// Radians per degree, for the sine and cosine below.
+constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
+
+// Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor sitting
+// still at the given angle.
+//
+// The NUI runtime's auto-tilt driver does not believe the angle it is told:
+// it works out where the camera is pointing from the block's accelerometer,
+// as atan2(accel_z, accel_y) * 180/pi (0x82d2dd40-0x82d2dd94), and keeps
+// commanding the motor until that is within two degrees of the angle it asked
+// for (0x82d2df54-0x82d2df84 and 0x82d2e048-0x82d2e078, with the 2.0 at
+// 0x82001168 and the 57.2957763671875 at 0x82018068). Only the ratio of the
+// two legs decides that answer, which is why the magnitude below is arbitrary
+// and why this cannot be got wrong by a scale factor - only by a sign.
+//
+// The flags word is left at zero: the motor is not moving, has not failed and
+// has not run out of travel, so the driver settles one poll after each
+// XamNuiCameraElevationSetAngle instead of commanding the motor again forever.
+// Both reserved regions are cleared, because the caller's block is a stack
+// buffer it only fills the first two fields of.
+inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
+  if (!block) {
+    return;
+  }
+  std::memset(block, 0, sizeof(*block));
+  // The caller wrote both of these in before the call; hand them back rather
+  // than the zero a blanked block would give it.
+  block->cb_size = kNuiTiltStatusSize;
+  block->signature = kNuiTiltStatusSignature;
+
+  const double radians =
+      static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
+  block->accel_x = 0;
+  block->accel_y = static_cast<int32_t>(
+      std::lround(static_cast<double>(kNuiTiltGravity) * std::cos(radians)));
+  block->accel_z = static_cast<int32_t>(
+      std::lround(static_cast<double>(kNuiTiltGravity) * std::sin(radians)));
+  // Zero rather than kNuiTiltStatusOk: this is the block's own flags word,
+  // whose bits are not the ones XamNuiCameraElevationGetAngle reports (the
+  // driver tests & 3 at 0x82d2dd90 for "moving", & 4 at 0x82d2dee4 and & 8 at
+  // 0x82d2ddc8 for two conditions it gives up on), and what the rest of them
+  // mean is not known.
+  block->status_flags = 0;
 }
 
 }  // namespace xam

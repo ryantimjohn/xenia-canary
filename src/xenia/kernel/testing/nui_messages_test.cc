@@ -28,6 +28,7 @@ TEST_CASE("NUI message structures have the sizes the guest expects",
   CHECK(sizeof(NuiMsgIdentityIoRequest) == 24);
   CHECK(sizeof(NuiMsg2C009) == 4);
   CHECK(sizeof(NuiMsg2C00C) == 32);
+  CHECK(sizeof(X_NUI_TILT_STATUS) == 0x50);
 }
 
 TEST_CASE("The HUD skeleton frame is laid out the way the title builds it",
@@ -54,6 +55,25 @@ TEST_CASE("The HUD skeleton frame is laid out the way the title builds it",
   CHECK(offsetof(X_NUI_SKELETON_DATA, skeleton_positions) == 32);
   CHECK(offsetof(X_NUI_SKELETON_DATA, position_tracking_state) == 352);
   CHECK(offsetof(X_NUI_SKELETON_DATA, quality_flags) == 432);
+}
+
+TEST_CASE("The tilt status block is laid out the way the driver reads it",
+          "[nui][messages]") {
+  // The NUI runtime's auto-tilt driver writes the size and the signature into
+  // the block before every call (0x82d2dd28 and 0x82d2dd34) and reads three
+  // accelerometer longs and a flags word back out of it (0x82d2d4c8 hands
+  // +0x20..+0x2B to the runtime's three-long accelerometer helper, 0x82d2dd40
+  // and 0x82d2dd44 take +0x28 and +0x24 for its atan2, 0x82d2dd90 tests +0x2C).
+  CHECK(sizeof(X_NUI_TILT_STATUS) == 0x50);
+  CHECK(kNuiTiltStatusSize == 0x50u);
+  CHECK(kNuiTiltStatusSignature == 0x58745373u);  // 'XtSs'
+
+  CHECK(offsetof(X_NUI_TILT_STATUS, cb_size) == 0x00);
+  CHECK(offsetof(X_NUI_TILT_STATUS, signature) == 0x04);
+  CHECK(offsetof(X_NUI_TILT_STATUS, accel_x) == 0x20);
+  CHECK(offsetof(X_NUI_TILT_STATUS, accel_y) == 0x24);
+  CHECK(offsetof(X_NUI_TILT_STATUS, accel_z) == 0x28);
+  CHECK(offsetof(X_NUI_TILT_STATUS, status_flags) == 0x2C);
 }
 
 TEST_CASE("NuiMsg2B002 parses the header Kinect Adventures sends",

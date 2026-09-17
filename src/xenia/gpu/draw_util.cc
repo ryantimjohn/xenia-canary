@@ -273,6 +273,36 @@ void ReportDroppedMemexportPixelShader(const Shader& shader,
       uint32_t(pa_su_sc_mode_cntl.cull_back));
 }
 
+void ReportKeptMemexportPixelShader(const Shader& shader,
+                                    const RegisterFile& regs) {
+  assert_true(shader.type() == xenos::ShaderType::kPixel);
+  assert_true(shader.is_ucode_analyzed());
+  if (!shader.memexport_eM_written() || !IsFrameBufferExportSuppressed(regs)) {
+    return;
+  }
+  static std::mutex kept_memexport_pixel_shader_mutex;
+  static std::unordered_set<uint64_t> kept_memexport_pixel_shaders;
+  bool first_time;
+  {
+    std::lock_guard<std::mutex> lock(kept_memexport_pixel_shader_mutex);
+    first_time =
+        kept_memexport_pixel_shaders.emplace(shader.ucode_data_hash()).second;
+  }
+  if (!first_time) {
+    return;
+  }
+  XELOGI(
+      "Pixel shader {:016X} writes to memory, and the draw is kept and "
+      "rasterized for it although its frame buffer export is suppressed - "
+      "EDRAM mode {}, vertex shader export mode {}, RB_COLOR_MASK {:08X}. Its "
+      "color and depth / stencil output is discarded, and the memory it "
+      "writes is all the guest will read of the pass",
+      shader.ucode_data_hash(),
+      uint32_t(regs.Get<reg::RB_MODECONTROL>().edram_mode),
+      uint32_t(regs.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode),
+      uint32_t(regs[XE_GPU_REG_RB_COLOR_MASK]));
+}
+
 static float ViewportRecip2_0(float f) {
   float f1 = ArchReciprocalRefined(f);
   return f1 + f1;

@@ -314,6 +314,16 @@ bool IsPixelShaderNeededWithRasterization(const Shader& shader,
 void ReportDroppedMemexportPixelShader(const Shader& shader,
                                        const RegisterFile& regs);
 
+// The symmetric report: once per pixel shader, that a draw whose frame buffer
+// export is suppressed is being kept alive - and rasterized with its color and
+// depth / stencil output discarded - only because this pixel shader writes to
+// memory. Without it the log says when the path drops a shader but never when
+// it engages, so a regression in a title nobody tests would leave no trace.
+// The shader must have had its ucode analyzed; a shader that doesn't write to
+// memory, or a draw whose frame buffer export is not suppressed, is ignored.
+void ReportKeptMemexportPixelShader(const Shader& shader,
+                                    const RegisterFile& regs);
+
 struct ViewportInfo {
   // Offset from render target UV = 0 to +UV.
   // For simplicity of cropping to the maximum size on the host; to match the

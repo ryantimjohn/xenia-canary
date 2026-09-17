@@ -2431,9 +2431,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   if (bound_pixel_shader) {
     pipeline_cache_->AnalyzeShaderUcode(*bound_pixel_shader);
   }
+  // The EDRAM mode is a part of this because the pixel shader is bound only
+  // for kColorDepth below - so in any other mode the shader cannot export
+  // anything, and claiming it can would make this disagree with the pipeline
+  // cache, which re-derives the same decision from the pixel shader it is
+  // handed. draw_util::IsRasterizationPotentiallyDone requires every caller to
+  // supply the same value.
   bool memexport_used_bound_pixel =
       bound_pixel_shader && bound_pixel_shader->memexport_eM_written() != 0 &&
-      device_properties.fragmentStoresAndAtomics;
+      device_properties.fragmentStoresAndAtomics &&
+      edram_mode == xenos::EdramMode::kColorDepth;
   bool is_rasterization_done = draw_util::IsRasterizationPotentiallyDone(
       regs, primitive_polygonal, memexport_used_bound_pixel);
   VulkanShader* pixel_shader = nullptr;
@@ -2450,6 +2457,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
   if (bound_pixel_shader && !pixel_shader) {
     draw_util::ReportDroppedMemexportPixelShader(*bound_pixel_shader, regs);
+  } else if (pixel_shader) {
+    draw_util::ReportKeptMemexportPixelShader(*pixel_shader, regs);
   }
   if (!is_rasterization_done && memexport_ranges_.empty()) {
     // This draw has no effect - without rasterization the pixel shader can't

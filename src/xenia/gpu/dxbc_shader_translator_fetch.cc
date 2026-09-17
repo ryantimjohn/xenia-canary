@@ -1317,7 +1317,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           // row_index = floor(scaled) (stored in coord.w temporarily)
           a_.OpRoundNI(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
                        dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-          // x_in_row = linear_x - row_index * row_width
+          // x_in_row = linear_x - row_index * row_width, without performing
+          // that subtraction: row_width is a power of two, so scaled =
+          // linear_x / row_width is exact, and frc(scaled) is therefore
+          // exactly x_in_row / row_width - the division by row_width the line
+          // below would otherwise need has already been done.
           // coord.x = (x_in_row + 0.5) / row_width - sample at the center of
           // the texel, not at its left edge, like the row below. linear_x has
           // just been through a float32 round trip: the coordinate was divided
@@ -1325,18 +1329,29 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           // multiplied by it again here, so a texel index arrives up to an ULP
           // of the width - 0.125 texels for the widest 1D texture - below the
           // value the guest asked for. The rounding epsilon added to the
-          // offsets above is 1.5/1024 of a texel, which covers that round trip
-          // only up to a width of 8192, so without the half-texel the sampler
-          // floors the left edge onto the previous texel (4.71% of the fetches
-          // of a 307200-texel texture, 2.93% of a 14400-texel one). With it,
-          // the sampler rounds to the nearest texel instead, and the remap is
-          // a point sampling emulation on both axes.
+          // offsets above is 1.5/1024 of a texel, which is about one ULP of
+          // 8192: it covers that round trip for a 14400-texel texture and is
+          // nowhere near covering it for a 307200-texel one. So without the
+          // half-texel the sampler floors the left edge onto the previous
+          // texel - 12664 of the 307200-texel texture's fetches (4.12%) and 0
+          // of the 14400-texel one's. With it, the sampler rounds to the
+          // nearest texel instead, and the remap is a point sampling emulation
+          // on both axes.
+          // The column is then clamped to the last texel's center, because
+          // frc can land in the last texel's upper half, where the half-texel
+          // pushes the coordinate above 1.0 and kRepeat wraps it to texel 0 of
+          // the row instead of staying in the last one.
           a_.OpFrc(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
           a_.OpAdd(
               dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
               dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
               dxbc::Src::LF(0.5f / float(xenos::kTexture2DCubeMaxWidthHeight)));
+          a_.OpMin(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
+                   dxbc::Src::LF(
+                       (float(xenos::kTexture2DCubeMaxWidthHeight) - 0.5f) /
+                       float(xenos::kTexture2DCubeMaxWidthHeight)));
           // num_rows = ceil(original_width / row_width)
           // Recompute original_width / row_width for num_rows calculation
           a_.OpIAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),

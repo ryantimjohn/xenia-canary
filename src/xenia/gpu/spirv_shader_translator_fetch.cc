@@ -1409,16 +1409,26 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           // arrives up to an ULP of the width - 0.125 texels for the widest 1D
           // texture - below the value the guest asked for. The rounding
           // epsilon added to the offsets above is 1.5/1024 of a texel, which
-          // covers that round trip only up to a width of 8192, so without the
-          // half-texel the sampler floors the left edge onto the previous
-          // texel (4.71% of the fetches of a 307200-texel texture, 2.93% of a
-          // 14400-texel one). With it, the sampler rounds to the nearest texel
-          // instead, and the remap is a point sampling emulation on both axes.
+          // is about one ULP of 8192: it covers that round trip for a
+          // 14400-texel texture and is nowhere near covering it for a
+          // 307200-texel one. So without the half-texel the sampler floors the
+          // left edge onto the previous texel - 12664 of the 307200-texel
+          // texture's fetches (4.12%) and 0 of the 14400-texel one's. With it,
+          // the sampler rounds to the nearest texel instead, and the remap is
+          // a point sampling emulation on both axes.
+          // The numerator is clamped to the last texel's center before the
+          // divide, because x_in_row can land in the last texel's upper half,
+          // where the half-texel pushes the coordinate above 1.0 and kRepeat
+          // wraps it to texel 0 of the row instead of staying in the last one.
           coord_x_wide = builder_->createNoContractionBinOp(
               spv::OpFDiv, type_float_,
-              builder_->createNoContractionBinOp(
-                  spv::OpFAdd, type_float_, x_in_row,
-                  builder_->makeFloatConstant(0.5f)),
+              builder_->createBinBuiltinCall(
+                  type_float_, ext_inst_glsl_std_450_, GLSLstd450NMin,
+                  builder_->createNoContractionBinOp(
+                      spv::OpFAdd, type_float_, x_in_row,
+                      builder_->makeFloatConstant(0.5f)),
+                  builder_->makeFloatConstant(
+                      float(xenos::kTexture2DCubeMaxWidthHeight) - 0.5f)),
               row_width_float);
 
           // coord_2d.y = (row_index + 0.5) / num_rows (normalized) - sample at

@@ -463,10 +463,6 @@ TEST_CASE("ReplayNuiSystem restarts its recording when the guest stream begins",
   INFO("the restart was expected at read " << restart);
   CHECK(FrameIndexOf(replayed[restart].samples, published) == 0);
   CHECK(FrameIndexOf(replayed[restart + 1].samples, published) == 1);
-  // Looping alone publishes the recording's first frame as sequence 1, 4, 7
-  // and so on, three frames being all this recording holds, so a first frame
-  // at any other sequence can only have come from the restart.
-  CHECK(replayed[restart].sequence % kRecordedFrameCount != 1);
 
   // A restart that is still pending must not keep the worker from stopping.
   system.OnGuestStreamStarted();

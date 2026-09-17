@@ -79,6 +79,12 @@ TEST_CASE("The per-code request blocks match the runtime's builders",
 
   CHECK(offsetof(NuiCameraGetTimingRequest, values) == 4);
   CHECK(sizeof(NuiCameraGetTimingRequest) == 60);
+  // The frame period is the only one of the fourteen values the handler
+  // answers, and nui_camera.cc writes it at kTimingFramePeriodIndex 8, which
+  // is byte 36 of the block - the word the runtime reads it back from. The
+  // two rows above pin the array's start and the block's size but not that.
+  CHECK(offsetof(NuiCameraGetTimingRequest, values) + 8 * sizeof(uint32_t) ==
+        36);
 
   CHECK(offsetof(NuiCameraSetTimingRequest, context) == 16);
   CHECK(offsetof(NuiCameraSetTimingRequest, completion) == 20);
@@ -95,6 +101,10 @@ TEST_CASE("The per-code request blocks match the runtime's builders",
 
 TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
           "[nui][camera]") {
+  // The six rows that compare against a sizeof pin the mapping from request
+  // code to struct, not the sizes: they fail when a code is answered with the
+  // wrong block or stops being answered at all, and the case above is what
+  // pins the layouts those sizes come from.
   CHECK(NuiCameraRequestSize(kNuiCameraRequestQueryState) ==
         kNuiCameraQueryStateRequestSize);
   CHECK(NuiCameraRequestSize(kNuiCameraRequestGetVersion) ==

@@ -33,8 +33,10 @@ TEST_CASE("ShiftToMmApprox matches the known PrimeSense points",
 
 TEST_CASE("ShiftToMmApprox handles its edge cases", "[nui][depth_convert]") {
   CHECK(ShiftToMmApprox(kShiftNoReading) == 0);
-  // At shift 1084 the PrimeSense denominator is no longer positive, and the
-  // point is far beyond kMmMax regardless.
+  // At shift 1084 the PrimeSense denominator is still positive (about
+  // 0.00188), so the relation does return a depth - about 533 metres. It is
+  // the kMmMax ceiling that turns that into "no reading"; the denominator
+  // only goes negative at 1085.
   CHECK(ShiftToMmApprox(1084) == 0);
 }
 
@@ -124,12 +126,15 @@ TEST_CASE("The LUT calibration anchors the guest depth window",
   CHECK(LutDepthMmFromIndex(kLutIndexLimit) == 0);
 }
 
-TEST_CASE("Every table entry stays inside the guest's signed ceiling",
-          "[nui][depth_convert]") {
+TEST_CASE(
+    "Every entry of raw values 2000 to 3999 stays inside the guest's "
+    "signed ceiling",
+    "[nui][depth_convert]") {
   // The runtime binds its lookup tables as signed 16-bit integers, so an
   // entry above kLutEntryMax reaches the tracker as a negative depth, and
   // -32768 is the runtime's own "no reading" marker. Nothing in the window
-  // may land there.
+  // may land there. That window is the encoder's own - kLutIndexAtMaxDepth
+  // 2000 to kLutIndexMax 3999 - and not the runtime's full index range.
   for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
        index += kLutIndexStep) {
     const uint16_t entry = LutEntryFromIndex(index);

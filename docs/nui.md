@@ -154,7 +154,8 @@ unaffected.
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia only reports whether a sensor is present. |
 | `XamNuiCameraTiltGetStatus(void* block)` | 0x82d2d4b8; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | xenia zeroes the block and returns success with a sensor |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
-| `XamNuiCameraElevationGetAngle/SetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2cd4c, 0x82d2c408, ...) | implemented against the host sensor (angle) or presence stubs |
+| `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
+| `XamNuiCameraElevationSetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
 | `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
 | `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
 | `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
@@ -180,6 +181,26 @@ of xam's camera (`PsCamDeviceRequest`) and microphone-array
 (`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active and
 takes the values 0x1, 0x4 and 0x40 elsewhere. The meaning of `unk0`, `unk4`,
 `unk5` and of the status bits other than 0x2/0x4 is unknown.
+
+### The tilt status word
+
+The second output of `XamNuiCameraElevationGetAngle` is a bitfield about the
+tilt motor, not a second copy of the angle. Kinect Adventures reads the two
+apart at three call sites, which is how the order was settled: 0x82a5fbd0
+compares the **first** output's magnitude against a configured threshold, while
+0x82a5f85c and 0x82a596ac test single bits of the **second**. The two bits the
+title tests are named in `src/xenia/kernel/xam/nui_tilt_status.h`:
+
+| bit | name | what the title does with it |
+|---|---|---|
+| 0x1 | `kNuiTiltStatusBusy` | 0x82a596bc: the tilt driver gives up for this frame |
+| 0x2 | `kNuiTiltStatusNeedsAttention` | 0x82a5f864: the engagement state machine is forced into state 4 ("check the sensor") and the timer that would let it decay back to 0 is reset every frame, so a tracked skeleton is discarded at 0x82a5f6f0 for as long as the bit is set |
+
+xenia reports `kNuiTiltStatusOk` (0), because neither backend has a notion of a
+tilt motor that is still moving or one that has run out of travel: a sensor
+whose angle can be read at all is a sensor that is where it was asked to be.
+Without a sensor the status is not written, so the guest reads back whatever it
+put there, which is the zero it cleared the stack slot to (0x82a5f850).
 
 ## Block decompression: the `LDI*` exports
 

@@ -14,6 +14,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/nui_log.h"
 #include "xenia/kernel/xam/nui_state.h"
+#include "xenia/kernel/xam/nui_tilt_status.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/ui/imgui_dialog.h"
@@ -156,18 +157,41 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(lpvoid_t unk) {
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraTiltGetStatus, kNone, kStub);
 
-dword_result_t XamNuiCameraElevationGetAngle_entry(lpqword_t unk1,
-                                                   lpdword_t angle_ptr) {
-  /* Notes:
-     - Xam 12611 does not show what unk1 is used for (Ghidra)
-  */
-  LogNuiCall("NUI: XamNuiCameraElevationGetAngle({:08X}, {:08X})",
-             unk1.guest_address(), angle_ptr.guest_address());
-
+// XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags).
+// The two arguments are told apart by what Kinect Adventures does with them:
+// 0x82a5fbd0 reads the first back and compares its magnitude against a
+// configured threshold, which only makes sense for an angle, while 0x82a5f85c
+// and 0x82a596ac read the second back and test single bits of it, which only
+// makes sense for a status. Writing the angle into the second argument put the
+// title's engagement HUD into "check the sensor" for every angle that is not a
+// multiple of four and kept it there, skeletons and all. Either pointer may be
+// null: the title's own forwarder rejects a null before it calls, but the
+// other call sites do not all pass both.
+dword_result_t XamNuiCameraElevationGetAngle_entry(lpdword_t angle_ptr,
+                                                   lpdword_t status_ptr) {
   int32_t degrees = 0;
   const X_RESULT result = nui_state()->GetTiltDegrees(&degrees);
-  if (XSUCCEEDED(result) && angle_ptr) {
-    *angle_ptr = static_cast<uint32_t>(degrees);
+  // Neither the Kinect backend nor the replay one reports a tilt motor that is
+  // still moving or one that has run out of travel, so a sensor whose angle
+  // xenia can read at all is a sensor that is where it was asked to be.
+  const uint32_t status = NuiTiltStatusWord(false, false);
+  if (XSUCCEEDED(result)) {
+    if (angle_ptr) {
+      *angle_ptr = NuiTiltAngleWord(degrees);
+    }
+    if (status_ptr) {
+      *status_ptr = status;
+    }
+    LogNuiCall(
+        "NUI: XamNuiCameraElevationGetAngle({:08X}, {:08X}) = {:08X}, angle "
+        "{}, status {:08X}",
+        angle_ptr.guest_address(), status_ptr.guest_address(), result, degrees,
+        status);
+  } else {
+    LogNuiCall(
+        "NUI: XamNuiCameraElevationGetAngle({:08X}, {:08X}) = {:08X}, nothing "
+        "written",
+        angle_ptr.guest_address(), status_ptr.guest_address(), result);
   }
   return result;
 }

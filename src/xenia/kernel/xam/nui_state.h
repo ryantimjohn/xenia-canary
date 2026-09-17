@@ -18,6 +18,7 @@
 
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/xam/nui_keepalive.h"
+#include "xenia/kernel/xam/nui_tilt_status.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/xbox.h"
 

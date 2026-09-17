@@ -556,7 +556,8 @@ X_RESULT xeXamContentOpenFile(const std::string_view root_name,
   // NUI trace line shows it. The resolve itself is asked to stay quiet for the
   // same reason: no update device is mounted on a launch without a title
   // update, and its own Error line would report an expected miss as a fault.
-  auto* entry = kernel_state()->file_system()->ResolvePath(path, false);
+  auto* entry = kernel_state()->file_system()->ResolvePath(
+      path, /*log_missing_device=*/false);
   if (!entry || (entry->attributes() & vfs::kFileAttributeDirectory)) {
     return X_ERROR_FILE_NOT_FOUND;
   }

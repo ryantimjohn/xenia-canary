@@ -120,6 +120,10 @@ dword_result_t LDIDecompress_entry(dword_t context, lpvoid_t src_ptr,
     if (it == lzx_contexts.end()) {
       XELOGW("LDIDecompress: no context {:08X}",
              static_cast<uint32_t>(context));
+      // Every other failure tells the caller that nothing was produced; this
+      // one must too, or a title that reads its size back sees the room it
+      // asked for reported as bytes it was given.
+      *dst_size_ptr = 0;
       return kLdiErrorFailed;
     }
     result =

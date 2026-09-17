@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xboxkrnl/lzx_decompressor.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -232,6 +233,30 @@ TEST_CASE("LzxDecompressor fails a destination with no room", "[lzx]") {
             writer.bytes().data(), static_cast<uint32_t>(writer.bytes().size()),
             &out, 0, &out_size) == kLdiErrorBufferOverflow);
   CHECK(out_size == 0);
+}
+
+TEST_CASE("LzxDecompressor takes a short destination as a short frame",
+          "[lzx]") {
+  // A destination with some room but not enough for the block's frame. The
+  // capacity is the frame's uncompressed size as the caller knows it, and
+  // nothing in the stream tells the decoder otherwise, so a caller that asks
+  // for fewer bytes than the block holds is asking for a shorter final frame
+  // and gets exactly that many bytes.
+  const std::vector<uint8_t> payload = MakePattern(100, 0x11);
+  LzxStreamWriter writer;
+  AppendUncompressedBlock(&writer, true, payload);
+
+  auto decompressor = LzxDecompressor::Create(kWindowSize);
+  REQUIRE(decompressor != nullptr);
+
+  std::vector<uint8_t> out(50);
+  uint32_t out_size = 123;
+  CHECK(decompressor->Decompress(writer.bytes().data(),
+                                 static_cast<uint32_t>(writer.bytes().size()),
+                                 out.data(), static_cast<uint32_t>(out.size()),
+                                 &out_size) == kLdiErrorNoError);
+  CHECK(out_size == out.size());
+  CHECK(std::equal(out.begin(), out.end(), payload.begin()));
 }
 
 TEST_CASE("LzxDecompressor refuses a window outside the LZX range", "[lzx]") {

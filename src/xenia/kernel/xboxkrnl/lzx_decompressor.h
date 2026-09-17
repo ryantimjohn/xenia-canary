@@ -23,6 +23,15 @@ namespace xboxkrnl {
 
 // Result codes of the kernel's block decompression API (the LDI exports), in
 // the guest's numbering.
+//
+// The decoder underneath has a vocabulary of its own - a bad stream, a short
+// read, a failed write, a sticky error left on the stream by an earlier call -
+// and every one of those becomes kLdiErrorFailed, because that is what the
+// exports give a title for a block they could not decode and because mspack's
+// distinctions say nothing a title could act on. The other three codes are
+// only ever raised before the decoder is reached: the window or the stream
+// could not be allocated, the destination has no room, or the shim refused
+// the configuration the title asked for.
 enum LdiError : int32_t {
   kLdiErrorNoError = 0,
   kLdiErrorFailed = 1,
@@ -61,8 +70,6 @@ class LzxDecompressor {
   LzxDecompressor(const LzxDecompressor&) = delete;
   LzxDecompressor& operator=(const LzxDecompressor&) = delete;
 
-  uint32_t window_size() const { return window_size_; }
-
   // Decompresses the single LZX frame in the block at src into dst, which has
   // to have room for dst_capacity bytes. dst_capacity is the frame's
   // uncompressed size as the caller knows it; anything above kFrameSize is
@@ -95,7 +102,6 @@ class LzxDecompressor {
   // Creates the mspack stream, replacing any existing one.
   bool CreateStream();
 
-  uint32_t window_size_ = 0;
   int window_bits_ = 0;
   CallBuffers buffers_;
   std::unique_ptr<mspack_system> system_;

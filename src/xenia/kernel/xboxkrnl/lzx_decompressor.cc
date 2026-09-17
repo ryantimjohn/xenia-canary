@@ -47,7 +47,6 @@ std::unique_ptr<LzxDecompressor> LzxDecompressor::Create(uint32_t window_size) {
   }
 
   auto decompressor = std::unique_ptr<LzxDecompressor>(new LzxDecompressor());
-  decompressor->window_size_ = window_size;
   decompressor->window_bits_ = static_cast<int>(window_bits);
   if (!decompressor->CreateStream()) {
     return nullptr;

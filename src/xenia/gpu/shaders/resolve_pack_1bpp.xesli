@@ -42,8 +42,11 @@ uint XeResolvePack1bppPlaneBit(uint compare_function, uint reference,
   return uint((compare_function & relation) != 0u);
 }
 
-// One pixel's nibble: the four plane bits in the order the texture load that
-// reads this destination back unpacks them.
+// One pixel's nibble: the four plane bits in the hardware's own order, plane c
+// at bit c, which is what XeDXT3AAs1111PixelToNibble writes - the texture load
+// that reads this destination back unpacks from that same order, and so does
+// the k_16_16_16_16 read of these blocks that never goes through the unpack at
+// all.
 uint XeResolvePack1bppNibble(float4_xe pixel, uint4_xe compare_functions,
                              uint4_xe references, uint4_xe masks) {
   // What the compare sees is the source's own 8-bit channel, so the loaded

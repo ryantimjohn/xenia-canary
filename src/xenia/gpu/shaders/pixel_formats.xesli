@@ -829,12 +829,13 @@ uint4_xe XeDXT3AAs1111TwoBlocksRowToBGRA4(uint2_xe halfblocks) {
   // Only 16 bits of half-blocks are used. X contains pixels 0123, Y - 4567 (in
   // the image, halfblocks.y is halfblocks.x + 8).
   // In the row, X contains pixels 01, Y - 23, Z - 45, W - 67.
-  // Plane c of a pixel is bit c of its nibble, plane 0 in the LSB. Measured
-  // from 4D5308ED, the only title that both writes and reads the format: its
-  // body-part base vertex shader E6997924C033DF9E extracts one plane with
-  // sixteen trunc(2 * frac(lane * c5.k)) tests and
-  // c5 = (2^-1, 2^-5, 2^-9, 2^-13), which is bit 0 of each of the four nibbles
-  // of a 16-bit row, and its classifier reads the same nibble as
+  // Plane c of a pixel is bit c of its nibble, plane 0 in the LSB. Plane 0's
+  // position is measured from 4D5308ED, the only title that both writes and
+  // reads the format: its body-part base vertex shader E6997924C033DF9E
+  // extracts one plane with sixteen trunc(2 * frac(lane * c5.k)) tests and
+  // c5 = (2^-1, 2^-5, 2^-9, 2^-13), which selects bit 0 of each of the four
+  // nibbles of a 16-bit row. Planes 1-3 are not measured - they follow at bits
+  // 1-3 from the same title's classifier, which reads the same nibble as
   // label = x + 2*y + 4*z + 8*w, under which the nibble taken as a 4-bit
   // integer is the label. That replaces the opposite order, which was assumed
   // because it is consistent with how DXT1/DXT3/DXT5 color components and CTX1
@@ -881,7 +882,10 @@ uint4_xe XeDXT3AAs1111TwoBlocksRowToARGB4(uint2_xe halfblocks) {
 
 // Packs one pixel's four one-bit planes into the nibble that the two functions
 // above unpack them from: channel c at bit c, which is both the hardware's
-// order and the exact inverse of their bit table. The host format row for
+// order and the exact inverse of their bit table. Concretely, .x lands
+// unshifted in bit 0, .y at bit 1, .z at bit 2 and .w at bit 3 - the four
+// shifts below - so the nibble read as a 4-bit integer is the classifier's
+// label = x + 2*y + 4*z + 8*w. The host format row for
 // k_DXT3A_AS_1_1_1_1 pairs the format with the identity RGBA swizzle, so
 // channel 0 is the sampling shader's .x; the ARGB4 variant moves the whole
 // texel's nibbles, not the plane bits, so the same nibble serves both.

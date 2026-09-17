@@ -131,7 +131,7 @@ unaffected.
 | id | direction / call | buffer | meaning | xenia |
 |---|---|---|---|---|
 | 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
-| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | unhandled (`X_E_FAIL`, logged as a warning) |
+| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, and returns **`X_E_SUCCESS`** — never 0x8301000B, see below |
 | 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back |
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
 | 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
@@ -609,7 +609,11 @@ part of the tree.
 3. What the code-25 timing values other than `+36` mean, and the thirteen
    code-11 doubles; the frame feed answers one frame period and zeros for the
    rest of the timing, and uses the parameter path (code 14) for depth.
-4. The 0x8301000B answer to 0x2B002 and the HUD's use of the two textures.
+4. What a system HUD would do with the two textures 0x2B002 hands over, and
+   what it would write into the message's two engaged-tracking-id fields.
+   Answering 0x2B002 with 0x8301000B is not an open question: it would make
+   the title stop processing skeletons of its own, so xenia answers
+   `X_E_SUCCESS`, which is what a console with the guide closed behaves like.
 5. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
 6. Whether the colour ring must be fed for the title to progress (the runtime
    queues it but the ST path only consumes depth); xenia feeds it a constant

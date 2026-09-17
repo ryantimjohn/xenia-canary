@@ -232,6 +232,9 @@ X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
     case 0x0002B001: {
       result = HandleCameraKeepAlive(buffer_ptr, buffer_length);
     } break;
+    case 0x0002B002: {
+      result = HandleHudSkeletonFrame(buffer_ptr, buffer_length);
+    } break;
     case 0x0002B003: {
       result = HandleHudInitialize(buffer_ptr, buffer_length);
     } break;
@@ -253,9 +256,9 @@ X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
       result = HandleIdentityRegisterFeature(buffer_ptr, buffer_length);
     } break;
     default: {
-      // Everything else, 0x2B002 and the rest of the 0x2Cxxx identity range
-      // included, is still a mystery; fail it the way an unhandled XAM message
-      // would and log the payload so that it can be worked out later.
+      // Everything else, the rest of the 0x2Cxxx identity range included, is
+      // still a mystery; fail it the way an unhandled XAM message would and
+      // log the payload so that it can be worked out later.
       known = false;
     } break;
   }
@@ -314,6 +317,68 @@ X_HRESULT NuiState::HandleHudInitialize(uint32_t buffer_ptr,
   // resolve, which is all the tracker needs of it. A message whose payload
   // could not be read still counts: the registration happened either way.
   EnableSkeletalTrackerReadback();
+  return X_E_SUCCESS;
+}
+
+X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
+                                           uint32_t buffer_length) {
+  // The title hands this over once per frame it processes: the six skeleton
+  // slots its own tracker has just filled in, the floor plane, and the two
+  // locked textures a system silhouette would be drawn from. On a console it
+  // is how the Kinect Guide draws over a game. Nothing in it is xenia's to act
+  // on - the tracker runs inside the title - but the answer matters a great
+  // deal. The title reads 0x8301000B as "the system HUD has taken the
+  // skeleton": it sets [g+96], which makes the next published frame carry
+  // status 2 (0x82d23260), which makes NuiSkeletonGetNextFrame return
+  // 0x8301000B (0x82d2788c), which makes the game skip its own skeleton
+  // processing altogether (0x82a54e14). So this must never answer with that
+  // code, however engaged anybody is; plain success is what a console with the
+  // guide closed behaves like.
+  if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B002)) ||
+      !IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2B002))) {
+    return X_E_INVALIDARG;
+  }
+
+  const auto* args =
+      kernel_state_->memory()->TranslateVirtual<const NuiMsg2B002*>(buffer_ptr);
+
+  NuiHudSkeletonFrame frame;
+  for (size_t i = 0; i < kNuiSkeletonCount; i++) {
+    frame.tracking_states[i] = args->skeletons[i].tracking_state;
+    frame.tracking_ids[i] = args->skeletons[i].tracking_id;
+  }
+  frame.engaged_tracking_ids[0] = args->engaged_tracking_id[0];
+  frame.engaged_tracking_ids[1] = args->engaged_tracking_id[1];
+
+  bool tracking_changed = false;
+  {
+    std::lock_guard<std::mutex> lock(hud_skeleton_frame_mutex_);
+    tracking_changed = !std::equal(
+        std::begin(frame.tracking_states), std::end(frame.tracking_states),
+        std::begin(hud_skeleton_frame_.tracking_states));
+    frame.frames = hud_skeleton_frame_.frames + 1;
+    hud_skeleton_frame_ = frame;
+  }
+
+  // Thousands of these arrive in a run, so only a change of what the tracker
+  // is finding is worth a line.
+  if (tracking_changed && cvars::nui_log_messages) {
+    std::string states;
+    std::string ids;
+    for (size_t i = 0; i < kNuiSkeletonCount; i++) {
+      fmt::format_to(std::back_inserter(states), "{}{}", i ? " " : "",
+                     frame.tracking_states[i]);
+      fmt::format_to(std::back_inserter(ids), "{}{}", i ? " " : "",
+                     frame.tracking_ids[i]);
+    }
+    XELOGI(
+        "NUI: HUD skeleton frame {}: tracking states [{}], tracking ids [{}], "
+        "floor plane {} {} {} {}",
+        frame.frames, states, ids, args->floor_clip_plane.x.get(),
+        args->floor_clip_plane.y.get(), args->floor_clip_plane.z.get(),
+        args->floor_clip_plane.w.get());
+  }
+
   return X_E_SUCCESS;
 }
 
@@ -402,6 +467,11 @@ X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {
 }
 
 NuiCameraStats NuiState::GetCameraStats() const { return camera_->GetStats(); }
+
+NuiHudSkeletonFrame NuiState::GetHudSkeletonFrame() const {
+  std::lock_guard<std::mutex> lock(hud_skeleton_frame_mutex_);
+  return hud_skeleton_frame_;
+}
 
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {
   if (!address || !length) {

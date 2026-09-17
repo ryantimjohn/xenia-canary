@@ -29,12 +29,80 @@ struct NuiMsg2B001 {
 };
 static_assert(sizeof(NuiMsg2B001) == 4, "Size matters");
 
-// 0x0002B002: not understood yet. Sized as a placeholder so that the hex dump
-// in the handler has something to report against.
-struct NuiMsg2B002 {
-  xe::be<uint32_t> unk[4];
+// The number of skeleton slots a NUI frame carries. At most two of them are
+// ever tracked at once, but the array is always six long.
+constexpr size_t kNuiSkeletonCount = 6;
+
+// The number of joints a tracked NUI skeleton has.
+constexpr size_t kNuiSkeletonPositionCount = 20;
+
+// A point or a plane, as the NUI runtime's own math lays it out.
+struct X_NUI_VECTOR4 {
+  xe::be<float> x;
+  xe::be<float> y;
+  xe::be<float> z;
+  xe::be<float> w;
 };
-static_assert(sizeof(NuiMsg2B002) == 16, "Size matters");
+static_assert(sizeof(X_NUI_VECTOR4) == 16, "Size matters");
+
+// One skeleton slot of a NUI frame, as the title's own tracker publishes it
+// (0x82d26fb8) and its engagement selector reads it back (0x82a5f578).
+struct X_NUI_SKELETON_DATA {
+  // NUI_SKELETON_NOT_TRACKED 0, NUI_SKELETON_POSITION_ONLY 1,
+  // NUI_SKELETON_TRACKED 2. A title looks for 2 before it will treat the slot
+  // as a player.
+  xe::be<uint32_t> tracking_state;  // +0
+  xe::be<uint32_t> tracking_id;     // +4
+  // The publisher memsets the whole array and then writes only the fields
+  // around these two, so for this runtime version they are always zero: they
+  // are not a channel xam fills in.
+  xe::be<uint32_t> enrollment_index;  // +8
+  xe::be<uint32_t> user_index;        // +12
+  // Where the skeleton is, in millimetres from the sensor.
+  X_NUI_VECTOR4 position;                                       // +16
+  X_NUI_VECTOR4 skeleton_positions[kNuiSkeletonPositionCount];  // +32
+  // One NUI_SKELETON_POSITION_TRACKING_STATE per joint: not tracked,
+  // inferred or tracked.
+  xe::be<uint32_t> position_tracking_state[kNuiSkeletonPositionCount];  // +352
+  xe::be<uint32_t> quality_flags;                                       // +432
+  xe::be<uint32_t> reserved[3];                                         // +436
+};
+static_assert(sizeof(X_NUI_SKELETON_DATA) == 448, "Size matters");
+static_assert(offsetof(X_NUI_SKELETON_DATA, position) == 16, "Size matters");
+static_assert(offsetof(X_NUI_SKELETON_DATA, skeleton_positions) == 32,
+              "Size matters");
+static_assert(offsetof(X_NUI_SKELETON_DATA, position_tracking_state) == 352,
+              "Size matters");
+static_assert(offsetof(X_NUI_SKELETON_DATA, quality_flags) == 432,
+              "Size matters");
+
+// 0x0002B002: the HUD skeleton feed. The title hands xam the skeleton frame it
+// has just processed together with the two locked HUD textures a system
+// silhouette would be drawn from, once per processed frame. The buffer is
+// built at 0x82d35958 and sent at 0x82d35a40; only the two engaged tracking
+// ids are ever read back out of it, and only when xam answers 0x8301000B.
+struct NuiMsg2B002 {
+  xe::be<uint64_t> version_major;   // +0, 5 in Kinect Adventures
+  xe::be<uint64_t> version_build;   // +8, 11775
+  X_NUI_VECTOR4 floor_clip_plane;   // +16
+  X_NUI_VECTOR4 normal_to_gravity;  // +32
+  X_NUI_SKELETON_DATA skeletons[kNuiSkeletonCount];  // +48
+  xe::be<uint64_t> timestamp;                        // +2736
+  xe::be<uint32_t> reserved0;                        // +2744
+  // The two textures, as D3DLOCKED_RECT pairs of a guest pointer and a pitch.
+  xe::be<uint32_t> depth_bits;              // +2748
+  xe::be<uint32_t> depth_pitch;             // +2752
+  xe::be<uint32_t> player_index_bits;       // +2756
+  xe::be<uint32_t> player_index_pitch;      // +2760
+  xe::be<uint32_t> engaged_tracking_id[2];  // +2764, [out]
+  xe::be<uint32_t> reserved1[3];            // +2772
+};
+static_assert(sizeof(NuiMsg2B002) == 2784, "Size matters");
+static_assert(offsetof(NuiMsg2B002, floor_clip_plane) == 16, "Size matters");
+static_assert(offsetof(NuiMsg2B002, skeletons) == 48, "Size matters");
+static_assert(offsetof(NuiMsg2B002, timestamp) == 2736, "Size matters");
+static_assert(offsetof(NuiMsg2B002, engaged_tracking_id) == 2764,
+              "Size matters");
 
 // 0x0002B003: hands xam the NUI runtime version and the HUD initialization
 // flags. Kinect Adventures sends {5, 11775, flags, 0}.

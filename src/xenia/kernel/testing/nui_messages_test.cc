@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/nui_messages.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -22,11 +23,76 @@ namespace test {
 TEST_CASE("NUI message structures have the sizes the guest expects",
           "[nui][messages]") {
   CHECK(sizeof(NuiMsg2B001) == 4);
-  CHECK(sizeof(NuiMsg2B002) == 16);
+  CHECK(sizeof(NuiMsg2B002) == 2784);
   CHECK(sizeof(NuiMsg2B003) == 24);
   CHECK(sizeof(NuiMsgIdentityIoRequest) == 24);
   CHECK(sizeof(NuiMsg2C009) == 4);
   CHECK(sizeof(NuiMsg2C00C) == 32);
+}
+
+TEST_CASE("The HUD skeleton frame is laid out the way the title builds it",
+          "[nui][messages]") {
+  // The offsets the title's builder at 0x82d35958 writes: the two Vector4 at
+  // +16 and +32, the six skeletons at +48, the timestamp at +2736 and the two
+  // engaged tracking ids xam is allowed to answer with at +2764.
+  CHECK(sizeof(X_NUI_VECTOR4) == 16);
+  CHECK(sizeof(X_NUI_SKELETON_DATA) == 448);
+  CHECK(sizeof(NuiMsg2B002) == 2784);
+
+  CHECK(offsetof(NuiMsg2B002, floor_clip_plane) == 16);
+  CHECK(offsetof(NuiMsg2B002, normal_to_gravity) == 32);
+  CHECK(offsetof(NuiMsg2B002, skeletons) == 48);
+  CHECK(offsetof(NuiMsg2B002, timestamp) == 2736);
+  CHECK(offsetof(NuiMsg2B002, depth_bits) == 2748);
+  CHECK(offsetof(NuiMsg2B002, engaged_tracking_id) == 2764);
+
+  // And the fields inside one skeleton, as the publisher at 0x82d26fb8 writes
+  // them and the title's own selector at 0x82a5f578 reads them back.
+  CHECK(offsetof(X_NUI_SKELETON_DATA, tracking_state) == 0);
+  CHECK(offsetof(X_NUI_SKELETON_DATA, tracking_id) == 4);
+  CHECK(offsetof(X_NUI_SKELETON_DATA, position) == 16);
+  CHECK(offsetof(X_NUI_SKELETON_DATA, skeleton_positions) == 32);
+  CHECK(offsetof(X_NUI_SKELETON_DATA, position_tracking_state) == 352);
+  CHECK(offsetof(X_NUI_SKELETON_DATA, quality_flags) == 432);
+}
+
+TEST_CASE("NuiMsg2B002 parses the header Kinect Adventures sends",
+          "[nui][messages]") {
+  // The first 32 bytes of the buffer, byte for byte as the kernel's hex dump
+  // reports them in every one of the 2,992 sends of a replay run: the runtime
+  // version pair and the floor clip plane the tracker measured.
+  const uint8_t guest_bytes[32] = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,  // version_major = 5
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2D, 0xFF,  // version_build = 11775
+      0xBD, 0x0F, 0x00, 0xE9,                          // floor plane x
+      0x3F, 0x7A, 0x75, 0x8B,                          // floor plane y
+      0xBE, 0x50, 0xDB, 0x6B,                          // floor plane z
+      0x3F, 0xBB, 0x46, 0x25,                          // floor plane w
+  };
+
+  NuiMsg2B002 message;
+  std::memset(&message, 0, sizeof(message));
+  std::memcpy(&message, guest_bytes, sizeof(guest_bytes));
+
+  CHECK(message.version_major == 5);
+  CHECK(message.version_build == 11775);
+  CHECK(message.floor_clip_plane.x.get() == Approx(-0.034913f));
+  CHECK(message.floor_clip_plane.y.get() == Approx(0.978356f));
+  CHECK(message.floor_clip_plane.z.get() == Approx(-0.203962f));
+  CHECK(message.floor_clip_plane.w.get() == Approx(1.463078f));
+
+  // Nothing of the skeleton region reaches into the header the dump covers.
+  CHECK(message.skeletons[0].tracking_state == 0u);
+  CHECK(message.engaged_tracking_id[0] == 0u);
+  CHECK(message.engaged_tracking_id[1] == 0u);
+}
+
+TEST_CASE("A HUD skeleton frame arrives without a length", "[nui][messages]") {
+  // XMsgInProcessCall sends 0x2B002 with a length of zero, so the handler can
+  // only reject a buffer whose length is stated and too small.
+  CHECK(NuiMessageBufferFits(0, sizeof(NuiMsg2B002)));
+  CHECK(NuiMessageBufferFits(2784, sizeof(NuiMsg2B002)));
+  CHECK_FALSE(NuiMessageBufferFits(2736, sizeof(NuiMsg2B002)));
 }
 
 TEST_CASE("NuiMsg2B003 parses a big-endian guest buffer", "[nui][messages]") {

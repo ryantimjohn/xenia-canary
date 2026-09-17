@@ -18,6 +18,7 @@
 
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/xam/nui_keepalive.h"
+#include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xam/nui_tilt_status.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/xbox.h"
@@ -59,6 +60,21 @@ struct X_NUI_DEVICE_STATUS {
 };
 static_assert(sizeof(X_NUI_DEVICE_STATUS) == 24, "Size matters");
 
+// What the last HUD skeleton frame (message 0x2B002) said, kept so that the
+// log and the depth preview overlay can report what the title's own tracker is
+// finding without having to read guest memory themselves.
+struct NuiHudSkeletonFrame {
+  // How many frames have arrived since the title started.
+  uint64_t frames = 0;
+  // Per skeleton slot: NUI_SKELETON_NOT_TRACKED, _POSITION_ONLY or _TRACKED,
+  // and the id the tracker gave whoever is in that slot.
+  uint32_t tracking_states[kNuiSkeletonCount] = {};
+  uint32_t tracking_ids[kNuiSkeletonCount] = {};
+  // The two ids the title asks xam to engage. Nothing sets them: xenia never
+  // answers the message with 0x8301000B, so the title never reads them back.
+  uint32_t engaged_tracking_ids[2] = {};
+};
+
 // Guest-visible state of the NUI (Kinect) device. The host side of the sensor
 // lives in xe::nui::NuiSystem; this class holds everything that only makes
 // sense to the guest, such as the HUD state a title hands over and how long it
@@ -84,6 +100,9 @@ class NuiState {
 
   // What the camera transport is doing, for the depth preview overlay.
   NuiCameraStats GetCameraStats() const;
+
+  // What the last HUD skeleton frame carried, for the same overlay.
+  NuiHudSkeletonFrame GetHudSkeletonFrame() const;
 
   // True when a sensor is attached, ready, and not hidden by the user.
   bool IsDevicePresent() const;
@@ -161,6 +180,7 @@ class NuiState {
 
   X_HRESULT HandleCameraKeepAlive(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleHudInitialize(uint32_t buffer_ptr, uint32_t buffer_length);
+  X_HRESULT HandleHudSkeletonFrame(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleCameraRelease();
   X_HRESULT HandleTiltStatusReport(uint32_t message, uint32_t buffer_ptr,
                                    uint32_t buffer_length);
@@ -202,6 +222,11 @@ class NuiState {
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;
   NuiKeepAlive keep_alive_;
+
+  // Guards hud_skeleton_frame_, which a guest thread writes once per frame and
+  // the UI thread reads.
+  mutable std::mutex hud_skeleton_frame_mutex_;
+  NuiHudSkeletonFrame hud_skeleton_frame_;
 };
 
 }  // namespace xam

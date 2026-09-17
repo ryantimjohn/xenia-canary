@@ -1420,6 +1420,22 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           // divide, because x_in_row can land in the last texel's upper half,
           // where the half-texel pushes the coordinate above 1.0 and kRepeat
           // wraps it to texel 0 of the row instead of staying in the last one.
+          // That needs an x_in_row that is a non-integer in (8191.5, 8192) -
+          // half a texel of every 8192, 0.0061% of the column domain. An
+          // integer texel index does not reach it: the round trip above is
+          // worth at most 0.0156 texels, 32 times too little, and an x_in_row
+          // of 8191.0015 leaves the numerator at 8191.5015, which normalizes
+          // to 0.99993915, not to the 1.0000018 this clamp was first justified
+          // with. The peak numerator does cross the clamp constant 8191.5, by
+          // about 0.002 of a texel, but both floor to texel 8191, so
+          // reproducing this instruction chain in float32 over every index of
+          // the three wide 1D widths a title has been observed to bind here -
+          // 786432, 307200 and 14400 - changes not one fetched texel. The
+          // 786432-texel, 96-row one is the only wide 1D texture those traces
+          // ever bind. The clamp stays: texel 8191 is what the hardware reads
+          // for every coordinate it can touch, and a guest is free to compute
+          // a non-integer one. It is not a fix for anything that has been
+          // measured.
           coord_x_wide = builder_->createNoContractionBinOp(
               spv::OpFDiv, type_float_,
               builder_->createBinBuiltinCall(

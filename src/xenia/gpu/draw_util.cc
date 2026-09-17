@@ -1489,9 +1489,12 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
       // them, so they are read only here - through their unions, so that the
       // layout the shader decodes has exactly one declaration on the C++ side
       // to drift from.
-      info_out.copy_func = regs.Get<reg::RB_COPY_FUNC>().value;
-      info_out.copy_ref = regs.Get<reg::RB_COPY_REF>().value;
-      info_out.copy_mask = regs.Get<reg::RB_COPY_MASK>().value;
+      auto rb_copy_func = regs.Get<reg::RB_COPY_FUNC>();
+      auto rb_copy_ref = regs.Get<reg::RB_COPY_REF>();
+      auto rb_copy_mask = regs.Get<reg::RB_COPY_MASK>();
+      info_out.copy_func = rb_copy_func.value;
+      info_out.copy_ref = rb_copy_ref.value;
+      info_out.copy_mask = rb_copy_mask.value;
       // Said once per distinct triple: a title that resolves this way does it
       // every frame.
       static std::mutex one_bit_plane_compare_mutex;
@@ -1506,10 +1509,28 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
                          .second;
       }
       if (first_time) {
+        // Decoded through the unions' per-channel fields, not just printed as
+        // three words: that gives the declarations in registers.h a consumer,
+        // so a drift between them and the layout resolve_pack_1bpp.xesli
+        // decodes has somewhere to show up.
         XELOGI(
             "Resolve to one-bit planes: RB_COPY_FUNC {:08X} RB_COPY_REF "
-            "{:08X} RB_COPY_MASK {:08X}",
-            info_out.copy_func, info_out.copy_ref, info_out.copy_mask);
+            "{:08X} RB_COPY_MASK {:08X} - plane 0 func {} ref {:02X} mask "
+            "{:02X}, plane 1 func {} ref {:02X} mask {:02X}, plane 2 func {} "
+            "ref {:02X} mask {:02X}, plane 3 func {} ref {:02X} mask {:02X}",
+            info_out.copy_func, info_out.copy_ref, info_out.copy_mask,
+            uint32_t(rb_copy_func.copy_func_0),
+            uint32_t(rb_copy_ref.copy_ref_0),
+            uint32_t(rb_copy_mask.copy_mask_0),
+            uint32_t(rb_copy_func.copy_func_1),
+            uint32_t(rb_copy_ref.copy_ref_1),
+            uint32_t(rb_copy_mask.copy_mask_1),
+            uint32_t(rb_copy_func.copy_func_2),
+            uint32_t(rb_copy_ref.copy_ref_2),
+            uint32_t(rb_copy_mask.copy_mask_2),
+            uint32_t(rb_copy_func.copy_func_3),
+            uint32_t(rb_copy_ref.copy_ref_3),
+            uint32_t(rb_copy_mask.copy_mask_3));
         if (info_out.copy_func != 0x00001111) {
           XELOGW(
               "Resolve to one-bit planes with RB_COPY_FUNC {:08X}, which no "

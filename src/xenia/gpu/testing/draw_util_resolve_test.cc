@@ -252,6 +252,10 @@ TEST_CASE(
   CHECK(info.constant_one_blocks_y == 0);
   CHECK(info.copy_func == 0);
   CHECK_FALSE(info.IsOneBitPlanePack());
+  // The refusal leaves the destination extent empty, which is what stops the
+  // write - nothing downstream reads the block counts without it, and
+  // WriteConstantOneResolve's contract is a non-zero extent.
+  CHECK(info.copy_dest_extent_length == 0);
 }
 
 TEST_CASE("A constant-one resolve to an array destination is refused",
@@ -272,6 +276,45 @@ TEST_CASE("A constant-one resolve to an array destination is refused",
   CHECK(info.constant_one_blocks_y == 0);
   CHECK(info.copy_func == 0);
   CHECK_FALSE(info.IsOneBitPlanePack());
+  // As above: the empty extent is the property that stops the write.
+  CHECK(info.copy_dest_extent_length == 0);
+}
+
+TEST_CASE(
+    "A constant-one resolve is bounded by the destination, not only by the "
+    "scissor",
+    "[gpu][resolve]") {
+  RegisterFile regs;
+  SetUpOneBitPlaneResolveRegisters(regs);
+  // 4D5308ED's FGDataHi L1/L2 destinations, as investigation 23 logged their
+  // registers: RB_COPY_DEST_PITCH says 32 blocks wide by 7 blocks tall, the
+  // scissor is 80x60 pixels and the EDRAM surface pitch is 80. The scissor is
+  // wider and taller than the destination declares, so this is the case where
+  // the destination's own bound is the minimum on one axis and the source's on
+  // the other - the only configuration that exercises the two non-scissor
+  // terms of the rule at draw_util.cc:1456-1462.
+  regs[XE_GPU_REG_RB_COPY_DEST_PITCH] = 32 | (7 << 16);
+  regs[XE_GPU_REG_RB_SURFACE_INFO] = 80;
+  regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = 80 | (60 << 16);
+  draw_util::ResolveInfo info;
+  REQUIRE(GetResolveInfoForTest(regs, info));
+
+  // blocks_x = min(ceil(80 / 4) = 20, copy_dest_pitch = 32,
+  //                surface_pitch_aligned / 4 = 20) = 20, a tie between the
+  // scissor and the source. blocks_y = min(ceil(60 / 4) = 15,
+  // copy_dest_height = 7) = 7, where the destination alone decides. The seven
+  // rows are therefore what the guest's own height register asks for, not a
+  // truncation - see deferred item 120.
+  CHECK(info.constant_one_blocks_x == 20);
+  CHECK(info.constant_one_blocks_y == 7);
+  CHECK(info.IsOneBitPlanePack());
+  // The destination pitch is aligned up to the 32-block storage alignment,
+  // which 32 already is.
+  CHECK(info.constant_one_pitch_blocks == 32);
+  // The source rectangle follows from the block rectangle: 80x28 pixels,
+  // rounded up to the resolve granularity of eight.
+  CHECK(info.coordinate_info.width_div_8 == 10);
+  CHECK(info.height_div_8 == 4);
 }
 
 }  // namespace test

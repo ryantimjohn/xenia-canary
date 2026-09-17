@@ -2457,7 +2457,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
   if (bound_pixel_shader && !pixel_shader) {
     draw_util::ReportDroppedMemexportPixelShader(*bound_pixel_shader, regs);
-  } else if (pixel_shader) {
+  } else if (pixel_shader && pixel_shader->memexport_eM_written() != 0) {
+    // The function checks this itself too, but this branch is taken by
+    // essentially every rasterized draw that binds a pixel shader, and almost
+    // none of them writes to memory - so keep the out-of-line call out of
+    // IssueDraw's hot path entirely.
     draw_util::ReportKeptMemexportPixelShader(*pixel_shader, regs);
   }
   if (!is_rasterization_done && memexport_ranges_.empty()) {

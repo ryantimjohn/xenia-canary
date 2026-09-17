@@ -1347,7 +1347,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           // worth at most 0.0156 texels, 32 times too little, and a coordinate
           // of 8191.5015 texels normalizes to 0.99993915, not to the 1.0000018
           // this clamp was first justified with. The peak does cross the clamp
-          // constant (8192 - 0.5)/8192 = 0.99993896, by about 3e-7, but both
+          // constant (8192 - 0.5)/8192 = 0.99993896, by about 2e-7, but both
           // floor to texel 8191, so reproducing this instruction chain in
           // float32 over every index of the three wide 1D widths a title has
           // been observed to bind here - 786432, 307200 and 14400 - changes

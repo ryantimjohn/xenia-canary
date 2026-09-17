@@ -1427,7 +1427,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           // of 8191.0015 leaves the numerator at 8191.5015, which normalizes
           // to 0.99993915, not to the 1.0000018 this clamp was first justified
           // with. The peak numerator does cross the clamp constant 8191.5, by
-          // about 0.002 of a texel, but both floor to texel 8191, so
+          // about 0.0015 of a texel, but both floor to texel 8191, so
           // reproducing this instruction chain in float32 over every index of
           // the three wide 1D widths a title has been observed to bind here -
           // 786432, 307200 and 14400 - changes not one fetched texel. The

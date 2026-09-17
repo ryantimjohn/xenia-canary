@@ -3214,12 +3214,16 @@ bool D3D12CommandProcessor::IssueCopy() {
     return false;
   }
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
-  // A kConstantOne resolve takes the path that does not read back whatever the
-  // mode is. It performs no EDRAM copy - its destination is filled on the CPU
-  // by draw_util::WriteConstantOneResolve - so a read-back would copy the
-  // shared memory the resolve never wrote over the bytes it just wrote.
+  // A resolve whose destination the render target cache fills on the CPU takes
+  // the path that does not read back whatever the mode is. It performs no
+  // EDRAM copy - draw_util::WriteConstantOneResolve writes the bytes through
+  // guest memory - so a read-back would copy the shared memory the resolve
+  // never wrote over the bytes it just wrote. A kConstantOne resolve packed by
+  // the GPU is read back like any other copy, which is what puts the packed
+  // planes in guest memory.
   if (readback_mode == ReadbackResolveMode::kDisabled ||
-      draw_util::IsConstantOneResolve(*register_file_)) {
+      draw_util::IsCpuFilledConstantOneResolve(
+          *register_file_, render_target_cache_->IsDrawResolutionScaled())) {
     uint32_t written_address, written_length;
     return render_target_cache_->Resolve(*memory_, *shared_memory_,
                                          *texture_cache_, written_address,

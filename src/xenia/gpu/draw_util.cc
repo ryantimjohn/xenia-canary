@@ -11,6 +11,8 @@
 
 #include <cstring>
 #include <mutex>
+#include <set>
+#include <tuple>
 #include <unordered_set>
 
 #include "xenia/base/cvar.h"
@@ -1035,6 +1037,8 @@ constexpr ResolveCopyShaderInfo
         {"Resolve Copy Full 32bpp", 5, 3},
         {"Resolve Copy Full 64bpp", 5, 3},
         {"Resolve Copy Full 128bpp", 4, 3},
+        // 8x8 threads, one 4x4 block each, so a group covers 32x32 pixels.
+        {"Resolve Copy Pack 1bpp Planes", 5, 5},
 };
 XE_MSVC_OPTIMIZE_SMALL()
 bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
@@ -1050,21 +1054,22 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   info_out.constant_one_blocks_x = 0;
   info_out.constant_one_blocks_y = 0;
   info_out.constant_one_pitch_blocks = 0;
+  info_out.copy_func = 0;
+  info_out.copy_ref = 0;
+  info_out.copy_mask = 0;
 
   auto rb_copy_control = regs.Get<reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
 
-  // kRaw, kConvert and kConstantOne are all driven identically from here on:
-  // nothing below this point reads copy_command again, so the field only
-  // decides whether a resolve happens at all. What kConstantOne asks the
-  // hardware for is documented nowhere in this tree - its name suggests
-  // writing a constant of one rather than copying EDRAM, and that reading is
-  // as open as the one where it is a variant of the copy - so accepting it
-  // here is not an implementation of it. It is the choice between running the
-  // same resolve the other two commands get and doing nothing at all, and
-  // 4D5308ED's skeletal tracker resolves this way for every frame of its
-  // classification pipeline. kNull stays refused: nothing is known about it
-  // and no title has been seen using it.
+  // kRaw, kConvert and kConstantOne are all driven identically from here on
+  // except for the destination's addressing unit. kConstantOne is the copy
+  // that packs the source's four channels into four one-bit planes: the
+  // Direct3D 9 runtime selects it purely from a k_DXT3A_AS_1_1_1_1
+  // destination, and only for that destination does it also program
+  // RB_COPY_FUNC, RB_COPY_REF and RB_COPY_MASK, which describe a per-channel
+  // compare against a reference byte. 4D5308ED's skeletal tracker resolves
+  // this way for every frame of its classification pipeline. kNull stays
+  // refused: nothing is known about it and no title has been seen using it.
   if (rb_copy_control.copy_command != xenos::CopyCommand::kRaw &&
       rb_copy_control.copy_command != xenos::CopyCommand::kConvert &&
       rb_copy_control.copy_command != xenos::CopyCommand::kConstantOne) {
@@ -1300,13 +1305,13 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
       copy_dest_height_aligned >> 5;
   const FormatInfo& dest_format_info = *FormatInfo::Get(dest_format);
-  // k_DXT3A_AS_1_1_1_1 is not a ColorFormat and has no copy shader, but a
-  // kConstantOne resolve into it needs neither: it writes ones, so the only
-  // thing missing is where to write them. Its addressing unit is the 4x4 block
-  // of four one-bit planes - eight bytes - and RB_COPY_DEST_PITCH already
-  // counts blocks for a block-compressed destination, so the tiled-address
-  // code below is already in the right units. What that code cannot do is
-  // derive the unit from bits_per_pixel, because 4 >> 3 is 0.
+  // k_DXT3A_AS_1_1_1_1 is not a ColorFormat, but a kConstantOne resolve into
+  // it has a copy shader of its own - kPack1bppPlanes - so the only thing
+  // missing is where to write. Its addressing unit is the 4x4 block of four
+  // one-bit planes - eight bytes - and RB_COPY_DEST_PITCH already counts
+  // blocks for a block-compressed destination, so the tiled-address code below
+  // is already in the right units. What that code cannot do is derive the unit
+  // from bits_per_pixel, because 4 >> 3 is 0.
   const bool dest_is_one_bit_blocks =
       !is_depth && dest_format == xenos::TextureFormat::k_DXT3A_AS_1_1_1_1 &&
       rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne;
@@ -1404,11 +1409,14 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
     // The scissor is unambiguous: it is the rasterized area, always in pixels.
     // Four pixels to a block in each axis gives the blocks that area covers,
     // and the destination the guest declared - its pitch and height, both
-    // already in blocks for a block-compressed destination - bounds it. The
-    // ones then land inside that surface and nowhere else.
+    // already in blocks for a block-compressed destination - bounds it, as
+    // does the EDRAM surface the source is read from. The packed blocks then
+    // land inside that surface and nowhere else, and every pixel they are
+    // packed from is inside the source.
     uint32_t blocks_x =
-        std::min(uint32_t(scissor.offset[0] + scissor.extent[0]) >> 2,
-                 uint32_t(rb_copy_dest_pitch.copy_dest_pitch));
+        std::min({uint32_t(scissor.offset[0] + scissor.extent[0]) >> 2,
+                  uint32_t(rb_copy_dest_pitch.copy_dest_pitch),
+                  uint32_t(surface_pitch_aligned) >> 2});
     uint32_t blocks_y =
         std::min(uint32_t(scissor.offset[1] + scissor.extent[1]) >> 2,
                  uint32_t(rb_copy_dest_pitch.copy_dest_height));
@@ -1421,22 +1429,69 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
           rb_copy_dest_base +
           texture_util::GetTiledAddressUpperBound2D(blocks_x, blocks_y,
                                                     copy_dest_pitch_aligned, 3);
+      // The source rectangle follows from the block rectangle, four pixels to
+      // a block in each axis, and replaces the one derived above - which for
+      // this destination came from RB_COPY_DEST_PITCH and is therefore in
+      // blocks, so it describes neither the source nor, after the alignment to
+      // the resolve granularity, the destination. Everything that reads the
+      // rectangle needs the source extent: the EDRAM tiles to dump before the
+      // copy, the thread groups to dispatch, and the width the shader bounds
+      // itself by. The rounding up to the granularity can only add a block
+      // column or row past the rectangle, which the shader's own block bounds
+      // then discard.
+      info_out.coordinate_info.width_div_8 =
+          ((blocks_x << 2) + (xenos::kResolveAlignmentPixels - 1)) >>
+          xenos::kResolveAlignmentPixelsLog2;
+      info_out.height_div_8 =
+          ((blocks_y << 2) + (xenos::kResolveAlignmentPixels - 1)) >>
+          xenos::kResolveAlignmentPixelsLog2;
+      // The three registers that describe the compare. Only this copy programs
+      // them, so they are read only here.
+      info_out.copy_func = regs[XE_GPU_REG_RB_COPY_FUNC];
+      info_out.copy_ref = regs[XE_GPU_REG_RB_COPY_REF];
+      info_out.copy_mask = regs[XE_GPU_REG_RB_COPY_MASK];
+      // Said once per distinct triple: a title that resolves this way does it
+      // every frame.
+      static std::mutex one_bit_plane_compare_mutex;
+      static std::set<std::tuple<uint32_t, uint32_t, uint32_t>>
+          one_bit_plane_compares;
+      bool first_time;
+      {
+        std::lock_guard<std::mutex> lock(one_bit_plane_compare_mutex);
+        first_time = one_bit_plane_compares
+                         .emplace(info_out.copy_func, info_out.copy_ref,
+                                  info_out.copy_mask)
+                         .second;
+      }
+      if (first_time) {
+        XELOGI(
+            "Resolve to one-bit planes: RB_COPY_FUNC {:08X} RB_COPY_REF "
+            "{:08X} RB_COPY_MASK {:08X}",
+            info_out.copy_func, info_out.copy_ref, info_out.copy_mask);
+        if (info_out.copy_func != 0x00001111) {
+          XELOGW(
+              "Resolve to one-bit planes with RB_COPY_FUNC {:08X}, which no "
+              "title has been seen programming - the compare is implemented "
+              "as `reference function source`, inferred from 4D5308ED's "
+              "0x00001111. Report the game to Xenia developers!",
+              info_out.copy_func);
+        }
+      }
     }
   }
   if (rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne &&
       !info_out.constant_one_blocks_x) {
-    // A constant-one resolve is carried out by writing the destination's bytes
-    // directly, and the only bytes whose meaning is known are those of the
-    // block rectangle established just above. Without it all that is left is
-    // the byte range between the tiled addresses of two corners, which also
-    // holds blocks belonging to the rest of the destination and to whatever
-    // follows it - writing it was measured overrunning a classification
-    // surface eightfold - and which nothing bounds from above. Leave the
-    // extent empty instead: the resolve is reported as successful and the copy
-    // is skipped downstream, so nothing is written, which is what a
-    // kConstantOne resolve did before it was accepted here at all. Said once
-    // per distinct destination format and reason: a title that does this does
-    // it every frame.
+    // A constant-one resolve writes whole 4x4 blocks, and the only bytes whose
+    // meaning is known are those of the block rectangle established just
+    // above. Without it all that is left is the byte range between the tiled
+    // addresses of two corners, which also holds blocks belonging to the rest
+    // of the destination and to whatever follows it - writing it was measured
+    // overrunning a classification surface eightfold - and which nothing
+    // bounds from above. Leave the extent empty instead: the resolve is
+    // reported as successful and the copy is skipped downstream, so nothing is
+    // written, which is what a kConstantOne resolve did before it was accepted
+    // here at all. Said once per distinct destination format and reason: a
+    // title that does this does it every frame.
     static const char* const kRefusalReasons[] = {
         "its destination is not a one-bit-plane format",
         "its destination is an array",
@@ -1610,9 +1665,11 @@ void WriteConstantOneResolve(const ResolveInfo& resolve_info,
     return;
   }
 
-  // What "ones" means for the destination's own encoding is the guest's
-  // business: every bit set is every plane set for a mask, and for a format
-  // that packs something else it is still what the command says.
+  // Every plane of every block set - the result the compare would give if
+  // every channel of every pixel passed it. The real per-pixel compare is
+  // kPack1bppPlanes' job; this is only the resolution-scaling fallback, whose
+  // destination is a guest block surface that a scaled copy has no addressing
+  // for.
   //
   // Set the blocks the rectangle covers, one at a time. Tiled addressing
   // interleaves them, so the byte range spanning the rectangle also holds
@@ -1679,16 +1736,22 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
   bool gamma_decoded_source =
       !is_depth && xenos::ColorRenderTargetFormat(color_edram_info.format) ==
                        xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
-  if (is_depth ||
-      (!gamma_decoded_source && !copy_dest_info.copy_dest_exp_bias &&
-       xenos::IsSingleCopySampleSelected(
-           copy_dest_coordinate_info.copy_sample_select) &&
-       xenos::IsColorResolveFormatBitwiseEquivalent(
-           xenos::ColorRenderTargetFormat(color_edram_info.format),
-           xenos::ColorFormat(copy_dest_info.copy_dest_format)) &&
-       ColorResolveNumberFormatMatches(
-           xenos::ColorFormat(copy_dest_info.copy_dest_format),
-           copy_dest_info.copy_dest_number))) {
+  if (IsOneBitPlanePack()) {
+    // The destination has no bits per pixel to switch on and no ColorFormat to
+    // convert to - its unit is the 4x4 block of four one-bit planes, and what
+    // goes into it is the per-channel compare rather than the channels
+    // themselves.
+    shader = ResolveCopyShaderIndex::kPack1bppPlanes;
+  } else if (is_depth ||
+             (!gamma_decoded_source && !copy_dest_info.copy_dest_exp_bias &&
+              xenos::IsSingleCopySampleSelected(
+                  copy_dest_coordinate_info.copy_sample_select) &&
+              xenos::IsColorResolveFormatBitwiseEquivalent(
+                  xenos::ColorRenderTargetFormat(color_edram_info.format),
+                  xenos::ColorFormat(copy_dest_info.copy_dest_format)) &&
+              ColorResolveNumberFormatMatches(
+                  xenos::ColorFormat(copy_dest_info.copy_dest_format),
+                  copy_dest_info.copy_dest_number))) {
     if (edram_info.msaa_samples >= xenos::MsaaSamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
@@ -1725,6 +1788,11 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
   constants_out.dest_relative.dest_info = copy_dest_info;
   constants_out.dest_relative.dest_coordinate_info = copy_dest_coordinate_info;
   constants_out.dest_base = copy_dest_base;
+  constants_out.one_bit_planes.copy_func = copy_func;
+  constants_out.one_bit_planes.copy_ref = copy_ref;
+  constants_out.one_bit_planes.copy_mask = copy_mask;
+  constants_out.one_bit_planes.blocks =
+      constant_one_blocks_x | (constant_one_blocks_y << 16);
 
   if (shader != ResolveCopyShaderIndex::kUnknown) {
     uint32_t width =

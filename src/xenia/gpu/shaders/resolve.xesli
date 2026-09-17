@@ -38,6 +38,20 @@ push_const_begin_xe(b0, space0)
     #ifndef XE_RESOLVE_RESOLUTION_SCALED
       uint xe_resolve_dest_base;
     #endif
+    #ifdef XE_RESOLVE_COPY_ONE_BIT_PLANES
+      // xe::gpu::draw_util::ResolveCopyShaderConstants::OneBitPlanes - only
+      // the packing copy shader has them, and it is never resolution scaled,
+      // so they follow the destination base that a scaled copy leaves out.
+      // RB_COPY_FUNC, one 3-bit compare function per channel in the low three
+      // bits of each of the four nibbles.
+      uint xe_resolve_copy_func;
+      // RB_COPY_REF, one 8-bit reference per channel.
+      uint xe_resolve_copy_ref;
+      // RB_COPY_MASK, one 8-bit mask per channel.
+      uint xe_resolve_copy_mask;
+      // The destination's block rectangle, blocks_x | blocks_y << 16.
+      uint xe_resolve_copy_blocks;
+    #endif
   #endif
 push_const_end_xe
 

@@ -642,6 +642,11 @@ enum class ResolveCopyShaderIndex {
   kFull64bpp,
   kFull128bpp,
 
+  // One thread per 4x4 block rather than per pixel, for a kConstantOne resolve
+  // into a k_DXT3A_AS_1_1_1_1 destination. This one has no resolution-scaled
+  // variant - see kResolveCopyShaders in the backends.
+  kPack1bppPlanes,
+
   kCount,
   kUnknown = kCount,
 };
@@ -669,6 +674,21 @@ struct ResolveCopyShaderConstants {
   };
   DestRelative dest_relative;
   uint32_t dest_base;
+  // Only kPack1bppPlanes reads these, and it is never used with resolution
+  // scaling, so they are past the DestRelative part that a scaled resolve
+  // passes on its own. Zero for every other copy shader.
+  struct OneBitPlanes {
+    // RB_COPY_FUNC, RB_COPY_REF and RB_COPY_MASK, unmodified.
+    uint32_t copy_func;
+    uint32_t copy_ref;
+    uint32_t copy_mask;
+    // ResolveInfo::constant_one_blocks_x | constant_one_blocks_y << 16 - the
+    // exact block rectangle, because the pixel rectangle is rounded up to the
+    // resolve alignment and a block past the rectangle is a block of another
+    // surface.
+    uint32_t blocks;
+  };
+  OneBitPlanes one_bit_planes;
 };
 
 struct ResolveClearShaderConstants {
@@ -719,11 +739,11 @@ struct ResolveInfo {
   uint32_t copy_dest_extent_start;
   uint32_t copy_dest_extent_length;
 
-  // A kConstantOne resolve into a one-bit-plane destination sets whole 4x4
-  // blocks rather than copying pixels, so what it needs is the block rectangle
-  // to set rather than a byte range: the byte range between two tiled
-  // addresses also contains blocks outside the rectangle, and for these
-  // destinations it reaches past the surface entirely. These count blocks from
+  // A kConstantOne resolve into a one-bit-plane destination writes whole 4x4
+  // blocks rather than pixels, so what it needs is the block rectangle to
+  // write rather than a byte range: the byte range between two tiled addresses
+  // also contains blocks outside the rectangle, and for these destinations it
+  // reaches past the surface entirely. These count blocks from
   // copy_dest_extent_start, which is the origin of the destination. A
   // kConstantOne resolve whose rectangle could not be established is refused
   // by leaving copy_dest_extent_length zero, so these are non-zero whenever
@@ -732,6 +752,21 @@ struct ResolveInfo {
   uint32_t constant_one_blocks_y;
   uint32_t constant_one_pitch_blocks;
 
+  // RB_COPY_FUNC / RB_COPY_REF / RB_COPY_MASK, the per-channel compare a
+  // kConstantOne resolve packs its four one-bit planes with. Filled only for a
+  // resolve that IsOneBitPlanePack, zero otherwise, because no other copy
+  // command programs them and their previous values would be whatever the last
+  // such copy left behind. FUNC holds one 3-bit xenos::CompareFunction per
+  // channel in the low three bits of each of its four nibbles, REF one 8-bit
+  // reference per channel and MASK one 8-bit mask per channel, channel n being
+  // component n of the source colour format. 4D5308ED's skeletal tracker, the
+  // only title known to resolve this way, programs FUNC 0x00001111, REF
+  // 0x80808080 and MASK 0xFFFFFFFF for every one of them, so it does not
+  // distinguish the four positions.
+  uint32_t copy_func;
+  uint32_t copy_ref;
+  uint32_t copy_mask;
+
   // The clear shaders always write to a uint4 view of EDRAM.
   uint32_t rb_depth_clear;
   uint32_t rb_color_clear;
@@ -739,6 +774,17 @@ struct ResolveInfo {
 
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
+  }
+
+  // Whether this resolve compares the source's four channels against
+  // RB_COPY_REF and packs the four results into the four one-bit planes of a
+  // 4x4-block destination - a kConstantOne resolve into a one-bit-plane
+  // destination whose block rectangle GetResolveInfo could establish. The
+  // rectangle is what makes the copy expressible, so a resolve without one is
+  // not a pack, and its extent is left empty as well.
+  bool IsOneBitPlanePack() const {
+    return rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne &&
+           constant_one_blocks_x != 0 && constant_one_blocks_y != 0;
   }
 
   // See GetResolveEdramTileSpan documentation for explanation.
@@ -818,15 +864,21 @@ struct ResolveInfo {
   }
 };
 
-// Returns whether the resolve described by the current register values is a
-// kConstantOne resolve. Such a resolve involves no GPU work at all -
-// WriteConstantOneResolve writes the destination's bytes on the CPU and
-// invalidates the GPU's copy of them - so there is nothing anywhere on the GPU
-// to read back from it, and reading its destination back would copy the bytes
-// that were there before the resolve over the ones just written.
-inline bool IsConstantOneResolve(const RegisterFile& regs) {
-  return regs.Get<reg::RB_COPY_CONTROL>().copy_command ==
-         xenos::CopyCommand::kConstantOne;
+// Returns whether the resolve described by the current register values will
+// have its destination written on the CPU by WriteConstantOneResolve rather
+// than by the packing shader. Such a resolve involves no GPU work at all: it
+// writes the destination's bytes through guest memory and invalidates the
+// GPU's copy of them, so there is nothing anywhere on the GPU to read back
+// from it, and reading its destination back would copy the bytes that were
+// there before the resolve over the ones just written. A kConstantOne resolve
+// is packed on the GPU like any other copy unless resolution scaling is on,
+// which is the one case the packing shader has no form for - see
+// ResolveCopyShaderIndex::kPack1bppPlanes.
+inline bool IsCpuFilledConstantOneResolve(const RegisterFile& regs,
+                                          bool draw_resolution_scaled) {
+  return draw_resolution_scaled &&
+         regs.Get<reg::RB_COPY_CONTROL>().copy_command ==
+             xenos::CopyCommand::kConstantOne;
 }
 
 // Returns false if there was an error obtaining the info making it totally
@@ -841,10 +893,12 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
                     bool fixed_rgba16_truncated_to_minus_1_to_1,
                     ResolveInfo& info_out);
 
-// Carries out a kConstantOne resolve, which is done identically on every
-// backend because it involves no GPU work at all: the command carries no pixel
-// data, so the destination's bytes are written directly, needing neither a
-// copy shader nor a ColorFormat for the destination. Only the block rectangle
+// Approximates a kConstantOne resolve by setting every plane of every block of
+// its rectangle, on the CPU, identically on every backend. This is what the
+// command was implemented as before the compare was known, and it is now only
+// the fallback for resolution scaling, which kPack1bppPlanes has no form for:
+// the planes are a per-pixel function of the source, so ones are right only
+// where the source passes the compare everywhere. Only the block rectangle
 // GetResolveInfo established is written, and the range is then invalidated in
 // the GPU's copy of guest memory so the next use of it uploads the ones. Call
 // only for a resolve whose copy_command is kConstantOne and whose

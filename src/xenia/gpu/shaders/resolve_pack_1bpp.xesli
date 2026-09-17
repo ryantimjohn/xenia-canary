@@ -1,0 +1,154 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#include "endian.xesli"
+#include "pixel_formats.xesli"
+#define XE_RESOLVE_COPY_EDRAM_BYTE_BUFFER_ALIGNMENT 4
+#define XE_RESOLVE_COPY_ONE_BIT_PLANES
+#include "resolve.xesli"
+
+byte_buffer_align8_wo_declare_xe(xe_resolve_dest, set=1, binding=0, u0, space0)
+
+// One plane bit: whether the masked source channel passes the compare against
+// its reference byte.
+//
+// The operand order is `reference function source` - the reference is the left
+// operand. Nothing in the tree names the encoding, and this is inferred from
+// the one title that uses the copy: 4D5308ED's skeletal tracker programs
+// RB_COPY_FUNC 0x00001111 (four kLess) and RB_COPY_REF 0x80808080 against a
+// producer that writes only 0.0 and 1.0, and its classify shader forms
+// label = r1.x + 2*r1.y + 4*r1.z + 8*r1.w out of the four planes and then
+// kills every pixel whose label is not the pass's player index 1, 2 or 3. A
+// 1.0 channel must therefore come out 1 and a 0.0 channel 0, which is
+// `128 less-than 255` and `not 128 less-than 0` - the reference first. The
+// other seven functions follow the same order, and under it kAlways is the
+// all-ones fill this copy used to be and kNever its complement.
+//
+// The three bits of a xenos::CompareFunction are exactly the {less, equal,
+// greater} relations it accepts - kLess 1, kEqual 2, kLessEqual 3, kGreater 4
+// and so on - so the compare is one AND of the function against the relation
+// that actually holds.
+uint XeResolvePack1bppPlaneBit(uint compare_function, uint reference,
+                               uint source) {
+  uint relation = (reference < source ? 1u : 0u) |
+                  (reference == source ? 2u : 0u) |
+                  (reference > source ? 4u : 0u);
+  return uint((compare_function & relation) != 0u);
+}
+
+// One pixel's nibble: the four plane bits in the order the texture load that
+// reads this destination back unpacks them.
+uint XeResolvePack1bppNibble(float4_xe pixel, uint4_xe compare_functions,
+                             uint4_xe references, uint4_xe masks) {
+  // What the compare sees is the source's own 8-bit channel, so the loaded
+  // colour goes back to the range it was stored in. A source format that can
+  // hold values outside 0...1 is clamped into it rather than wrapping.
+  uint4_xe source = uint4_xe(saturate_xe(pixel) * 255.0f + 0.5f) & masks;
+  uint4_xe channel_bits = uint4_xe(
+      XeResolvePack1bppPlaneBit(compare_functions.x, references.x, source.x),
+      XeResolvePack1bppPlaneBit(compare_functions.y, references.y, source.y),
+      XeResolvePack1bppPlaneBit(compare_functions.z, references.z, source.z),
+      XeResolvePack1bppPlaneBit(compare_functions.w, references.w, source.w));
+  return XeDXT3AAs1111PixelToNibble(channel_bits);
+}
+
+// One row of a 4x4 block: the 16-bit half-block that the texture load hands to
+// XeDXT3AAs1111TwoBlocksRowToBGRA4, pixel 0 in the low nibble.
+uint XeResolvePack1bppHalfblock(
+    param_byte_buffer_xe(xe_resolve_edram) param_next_after_byte_buffer_xe
+    XeResolveInfo resolve_info, uint2_xe pixel_index,
+    uint4_xe compare_functions, uint4_xe references, uint4_xe masks) {
+  float4_xe pixel_0, pixel_1, pixel_2, pixel_3;
+  XeResolveLoad4RGBAColors(
+      pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
+      resolve_info, pixel_index, pixel_0, pixel_1, pixel_2, pixel_3);
+  return
+      XeResolvePack1bppNibble(pixel_0, compare_functions, references, masks) |
+      (XeResolvePack1bppNibble(pixel_1, compare_functions, references, masks)
+       << 4u) |
+      (XeResolvePack1bppNibble(pixel_2, compare_functions, references, masks)
+       << 8u) |
+      (XeResolvePack1bppNibble(pixel_3, compare_functions, references, masks)
+       << 12u);
+}
+
+#define LOCAL_SIZE_X_XE 8
+#define LOCAL_SIZE_Y_XE 8
+#define LOCAL_SIZE_Z_XE 1
+entry_bindings_begin_compute_xe
+  XE_RESOLVE_PUSH_CONST_BINDING
+  entry_binding_next_xe
+  byte_buffer_wo_binding_xe(xe_resolve_dest, buffer(1))
+  entry_binding_next_xe
+  XE_RESOLVE_COPY_EDRAM_BINDING
+entry_bindings_end_inputs_begin_compute_xe
+  entry_in_global_thread_id_xe
+entry_inputs_end_code_begin_compute_xe
+{
+  // 1 thread = one 4x4 block of the destination = 8 bytes of four one-bit
+  // planes.
+  XeResolveInfo resolve_info = XeResolveGetInfo(pass_push_consts_xe);
+  // Bounded by the block rectangle rather than by the pixel width, because the
+  // pixel width is rounded up to the resolve granularity and a block past the
+  // rectangle belongs to another part of the surface. Both counts are at most
+  // 14 bits.
+  uint2_xe blocks = (uint_x2_xe(push_const_xe(xe_resolve_copy_blocks)) >>
+                     uint2_xe(0u, 16u)) & 0xFFFFu;
+  uint2_xe block_index = in_global_thread_id_xe.xy;
+  dont_flatten_xe
+  if (any(greater_than_equal_xe(block_index, blocks))) {
+    return;
+  }
+  // The compare is against the source's own channels, so neither the
+  // destination exponent bias nor the destination's red/blue swap - both
+  // conversions towards a destination colour format that this destination does
+  // not have - may be applied to them.
+  resolve_info.dest_exp_bias_factor = 1.0f;
+  resolve_info.dest_swap = false;
+  uint4_xe compare_functions =
+      (uint_x4_xe(push_const_xe(xe_resolve_copy_func)) >>
+       uint4_xe(0u, 4u, 8u, 12u)) & 7u;
+  uint4_xe references = (uint_x4_xe(push_const_xe(xe_resolve_copy_ref)) >>
+                         uint4_xe(0u, 8u, 16u, 24u)) & 0xFFu;
+  uint4_xe masks = (uint_x4_xe(push_const_xe(xe_resolve_copy_mask)) >>
+                    uint4_xe(0u, 8u, 16u, 24u)) & 0xFFu;
+  // Rows 0 and 1 are the low and the high half of the block's first dword,
+  // rows 2 and 3 of its second.
+  uint2_xe pixel_index = block_index << 2u;
+  uint halfblock_0 = XeResolvePack1bppHalfblock(
+      pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
+      resolve_info, pixel_index, compare_functions, references, masks);
+  uint halfblock_1 = XeResolvePack1bppHalfblock(
+      pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
+      resolve_info, pixel_index + uint2_xe(0u, 1u), compare_functions,
+      references, masks);
+  uint halfblock_2 = XeResolvePack1bppHalfblock(
+      pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
+      resolve_info, pixel_index + uint2_xe(0u, 2u), compare_functions,
+      references, masks);
+  uint halfblock_3 = XeResolvePack1bppHalfblock(
+      pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
+      resolve_info, pixel_index + uint2_xe(0u, 3u), compare_functions,
+      references, masks);
+  // The destination address is the block's, with the 4x4 block as the unit -
+  // the same tiled address, in the same units, that the texture load reads the
+  // block from. The rectangle of this copy always starts at the destination's
+  // origin, so the pixel offset XeResolveDestPixelAddress adds is zero and
+  // mixing pixel and block coordinates cannot arise.
+  //
+  // The load applies a 32-bit endian swap to each of the block's two dwords,
+  // so this applies the same one, which makes the pair exactly self-inverse.
+  byte_buffer_align8_store8_xe(
+      xe_resolve_dest,
+      XeResolveDestPixelAddress(resolve_info, block_index, 3u),
+      XeEndianSwap32(uint2_xe(halfblock_0 | (halfblock_1 << 16u),
+                              halfblock_2 | (halfblock_3 << 16u)),
+                     resolve_info.dest_endian_128));
+}
+entry_code_end_compute_xe

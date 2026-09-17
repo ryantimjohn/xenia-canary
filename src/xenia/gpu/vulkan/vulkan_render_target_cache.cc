@@ -83,6 +83,7 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_full_64bpp_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_full_8bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_full_8bpp_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_pack_1bpp_cs.h"
 }  // namespace shaders
 
 const VulkanRenderTargetCache::ResolveCopyShaderCode
@@ -120,6 +121,12 @@ const VulkanRenderTargetCache::ResolveCopyShaderCode
          sizeof(shaders::resolve_full_128bpp_cs),
          shaders::resolve_full_128bpp_scaled_cs,
          sizeof(shaders::resolve_full_128bpp_scaled_cs)},
+        // No resolution-scaled variant: the destination is a guest surface of
+        // 4x4 blocks, which the scaled resolve buffer's host-pixel addressing
+        // cannot express. Resolve falls back to draw_util's constant-one fill
+        // when resolution scaling is on, so no scaled pipeline is needed.
+        {shaders::resolve_pack_1bpp_cs, sizeof(shaders::resolve_pack_1bpp_cs),
+         nullptr, 0},
 };
 
 const VulkanRenderTargetCache::TransferPipelineLayoutInfo
@@ -504,28 +511,35 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
         draw_util::resolve_copy_shader_info[i];
     const ResolveCopyShaderCode& resolve_copy_shader_code =
         kResolveCopyShaders[i];
-    // Somewhat verification whether resolve_copy_shaders_ is up to date.
+    // Somewhat verification whether resolve_copy_shaders_ is up to date. A
+    // shader with no resolution-scaled form leaves the scaled entry null, and
+    // Resolve must not ask for it with resolution scaling on.
     assert_true(resolve_copy_shader_code.unscaled &&
-                resolve_copy_shader_code.unscaled_size_bytes &&
-                resolve_copy_shader_code.scaled &&
-                resolve_copy_shader_code.scaled_size_bytes);
-    VkPipeline resolve_copy_pipeline = ui::vulkan::util::CreateComputePipeline(
-        vulkan_device, resolve_copy_pipeline_layout_,
-        draw_resolution_scaled ? resolve_copy_shader_code.scaled
-                               : resolve_copy_shader_code.unscaled,
-        draw_resolution_scaled ? resolve_copy_shader_code.scaled_size_bytes
-                               : resolve_copy_shader_code.unscaled_size_bytes);
-    if (resolve_copy_pipeline == VK_NULL_HANDLE) {
-      XELOGE(
-          "VulkanRenderTargetCache: Failed to create the resolve copy "
-          "pipeline {}",
-          resolve_copy_shader_info.debug_name);
-      Shutdown();
-      return false;
+                resolve_copy_shader_code.unscaled_size_bytes);
+    assert_true(!resolve_copy_shader_code.scaled ==
+                !resolve_copy_shader_code.scaled_size_bytes);
+    if (!draw_resolution_scaled || resolve_copy_shader_code.scaled) {
+      VkPipeline resolve_copy_pipeline =
+          ui::vulkan::util::CreateComputePipeline(
+              vulkan_device, resolve_copy_pipeline_layout_,
+              draw_resolution_scaled ? resolve_copy_shader_code.scaled
+                                     : resolve_copy_shader_code.unscaled,
+              draw_resolution_scaled
+                  ? resolve_copy_shader_code.scaled_size_bytes
+                  : resolve_copy_shader_code.unscaled_size_bytes);
+      if (resolve_copy_pipeline == VK_NULL_HANDLE) {
+        XELOGE(
+            "VulkanRenderTargetCache: Failed to create the resolve copy "
+            "pipeline {}",
+            resolve_copy_shader_info.debug_name);
+        Shutdown();
+        return false;
+      }
+      vulkan_device->SetObjectName(VK_OBJECT_TYPE_PIPELINE,
+                                   resolve_copy_pipeline,
+                                   resolve_copy_shader_info.debug_name);
+      resolve_copy_pipelines_[i] = resolve_copy_pipeline;
     }
-    vulkan_device->SetObjectName(VK_OBJECT_TYPE_PIPELINE, resolve_copy_pipeline,
-                                 resolve_copy_shader_info.debug_name);
-    resolve_copy_pipelines_[i] = resolve_copy_pipeline;
     if (draw_resolution_scaled) {
       // Unscaled variant for fully native resolves.
       VkPipeline resolve_copy_native_pipeline =
@@ -1128,24 +1142,27 @@ bool VulkanRenderTargetCache::Resolve(
 
   // Copying.
   bool copied = false;
-  if (resolve_info.rb_copy_control.copy_command ==
-      xenos::CopyCommand::kConstantOne) {
-    // A constant-one resolve carries no pixel data: the draw is a bare
-    // rectangle with no vertex or index buffer, and the only information in
-    // the command is which part of the destination to set. Writing the bytes
-    // directly needs no copy shader and no ColorFormat for the destination,
-    // which is what makes a destination like a one-bit-plane occupancy mask
-    // expressible at all - the format gate exists because of the copy shader,
-    // and there is no copy here. The gate that lets these resolves through and
-    // the block rectangle they write are both in shared code, so running the
-    // ordinary copy shader for one here would write EDRAM contents into a
-    // destination whose format the copy path has no shader for; the fill is in
-    // draw_util so that both backends do the same thing instead.
-    if (resolve_info.copy_dest_extent_length) {
-      draw_util::WriteConstantOneResolve(resolve_info, memory, shared_memory);
-      written_address_out = resolve_info.copy_dest_extent_start;
-      written_length_out = resolve_info.copy_dest_extent_length;
+  if (draw_resolution_scaled && resolve_info.IsOneBitPlanePack() &&
+      resolve_info.copy_dest_extent_length) {
+    // kPack1bppPlanes has no resolution-scaled form: its destination is a
+    // guest surface of 4x4 blocks, and a scaled copy writes host pixels into
+    // the scaled resolve buffer, which has no block layout to address. Fall
+    // back to setting every plane of every block, which is what this copy was
+    // implemented as before the per-channel compare beside it was known - the
+    // occupancy mask a title packs this way then reads as fully occupied.
+    // Nothing in the fill is specific to this backend, so it lives in
+    // draw_util and both backends run the same code.
+    static bool scaled_fill_reported = false;
+    if (!scaled_fill_reported) {
+      scaled_fill_reported = true;
+      XELOGW(
+          "Resolve to one-bit planes with resolution scaling: approximating "
+          "the per-channel compare by setting every plane, as there is no "
+          "resolution-scaled packing shader");
     }
+    draw_util::WriteConstantOneResolve(resolve_info, memory, shared_memory);
+    written_address_out = resolve_info.copy_dest_extent_start;
+    written_length_out = resolve_info.copy_dest_extent_length;
     copied = true;
   } else if (resolve_info.copy_dest_extent_length) {
     // If everything owning the source is native, copy at 1x1 into shared

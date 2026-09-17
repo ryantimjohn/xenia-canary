@@ -1343,6 +1343,7 @@ class TestCommand(BaseBuildCommand):
         test_targets = args["target"] or [
             "xenia-base-tests",
             "xenia-cpu-tests",
+            "xenia-gpu-tests",
             "xenia-kernel-tests",
             "xenia-nui-tests",
             ]

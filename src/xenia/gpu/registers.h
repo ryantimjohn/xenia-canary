@@ -896,6 +896,53 @@ union alignas(uint32_t) RB_COPY_DEST_PITCH {
 };
 static_assert_size(RB_COPY_DEST_PITCH, sizeof(uint32_t));
 
+// The three registers below describe the per-channel compare that
+// xenos::CopyCommand::kConstantOne performs while packing the source's four
+// channels into the four one-bit planes of a k_DXT3A_AS_1_1_1_1 destination.
+// They are programmed together, only by that copy, and are meaningless for the
+// other copy commands. Channel n is the source colour format's component n -
+// red, green, blue, alpha - and is the destination's plane n.
+
+union alignas(uint32_t) RB_COPY_FUNC {
+  uint32_t value;
+  struct {
+    xenos::CompareFunction copy_func_0 : 3;  // +0
+    uint32_t _pad_3 : 1;                     // +3
+    xenos::CompareFunction copy_func_1 : 3;  // +4
+    uint32_t _pad_7 : 1;                     // +7
+    xenos::CompareFunction copy_func_2 : 3;  // +8
+    uint32_t _pad_11 : 1;                    // +11
+    xenos::CompareFunction copy_func_3 : 3;  // +12
+    uint32_t _pad_15 : 17;                   // +15
+  };
+  static constexpr Register register_index = XE_GPU_REG_RB_COPY_FUNC;
+};
+static_assert_size(RB_COPY_FUNC, sizeof(uint32_t));
+
+union alignas(uint32_t) RB_COPY_REF {
+  uint32_t value;
+  struct {
+    uint32_t copy_ref_0 : 8;  // +0
+    uint32_t copy_ref_1 : 8;  // +8
+    uint32_t copy_ref_2 : 8;  // +16
+    uint32_t copy_ref_3 : 8;  // +24
+  };
+  static constexpr Register register_index = XE_GPU_REG_RB_COPY_REF;
+};
+static_assert_size(RB_COPY_REF, sizeof(uint32_t));
+
+union alignas(uint32_t) RB_COPY_MASK {
+  uint32_t value;
+  struct {
+    uint32_t copy_mask_0 : 8;  // +0
+    uint32_t copy_mask_1 : 8;  // +8
+    uint32_t copy_mask_2 : 8;  // +16
+    uint32_t copy_mask_3 : 8;  // +24
+  };
+  static constexpr Register register_index = XE_GPU_REG_RB_COPY_MASK;
+};
+static_assert_size(RB_COPY_MASK, sizeof(uint32_t));
+
 /*******************************************************************************
   ___ ___ ___ ___ _      ___   __
  |   \_ _/ __| _ \ |    /_\ \ / /

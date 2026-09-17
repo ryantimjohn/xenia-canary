@@ -100,6 +100,7 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/d3d12_5_1/resolve_full_64bpp_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_5_1/resolve_full_8bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_5_1/resolve_full_8bpp_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/d3d12_5_1/resolve_pack_1bpp_cs.h"
 }  // namespace shaders
 
 constexpr D3D12RenderTargetCache::ResolveCopyShaderCode
@@ -137,6 +138,12 @@ constexpr D3D12RenderTargetCache::ResolveCopyShaderCode
          sizeof(shaders::resolve_full_128bpp_cs),
          shaders::resolve_full_128bpp_scaled_cs,
          sizeof(shaders::resolve_full_128bpp_scaled_cs)},
+        // No resolution-scaled variant: the destination is a guest surface of
+        // 4x4 blocks, which the scaled resolve buffer's host-pixel addressing
+        // cannot express. Resolve falls back to draw_util's constant-one fill
+        // when resolution scaling is on, so no scaled pipeline is needed.
+        {shaders::resolve_pack_1bpp_cs, sizeof(shaders::resolve_pack_1bpp_cs),
+         nullptr, 0},
 };
 
 constexpr uint32_t D3D12RenderTargetCache::kTransferUsedRootParameters[size_t(
@@ -417,31 +424,35 @@ bool D3D12RenderTargetCache::Initialize() {
         draw_util::resolve_copy_shader_info[i];
     const ResolveCopyShaderCode& resolve_copy_shader_code =
         kResolveCopyShaders[i];
-    // Somewhat verification whether resolve_copy_shaders_ is up to date.
+    // Somewhat verification whether resolve_copy_shaders_ is up to date. A
+    // shader with no resolution-scaled form leaves the scaled entry null, and
+    // Resolve must not ask for it with resolution scaling on.
     assert_true(resolve_copy_shader_code.unscaled &&
-                resolve_copy_shader_code.unscaled_size &&
-                resolve_copy_shader_code.scaled &&
-                resolve_copy_shader_code.scaled_size);
-    ID3D12PipelineState* resolve_copy_pipeline =
-        ui::d3d12::util::CreateComputePipeline(
-            device,
-            draw_resolution_scaled ? resolve_copy_shader_code.scaled
-                                   : resolve_copy_shader_code.unscaled,
-            draw_resolution_scaled ? resolve_copy_shader_code.scaled_size
-                                   : resolve_copy_shader_code.unscaled_size,
-            resolve_copy_root_signature_);
-    if (resolve_copy_pipeline == nullptr) {
-      XELOGE(
-          "D3D12RenderTargetCache: Failed to create {} resolve copy pipeline",
-          resolve_copy_shader_info.debug_name);
-      Shutdown();
-      return false;
-    }
+                resolve_copy_shader_code.unscaled_size);
+    assert_true(!resolve_copy_shader_code.scaled ==
+                !resolve_copy_shader_code.scaled_size);
     std::u16string resolve_copy_pipeline_name =
         xe::to_utf16(resolve_copy_shader_info.debug_name);
-    resolve_copy_pipeline->SetName(
-        reinterpret_cast<LPCWSTR>(resolve_copy_pipeline_name.c_str()));
-    resolve_copy_pipelines_[i] = resolve_copy_pipeline;
+    if (!draw_resolution_scaled || resolve_copy_shader_code.scaled) {
+      ID3D12PipelineState* resolve_copy_pipeline =
+          ui::d3d12::util::CreateComputePipeline(
+              device,
+              draw_resolution_scaled ? resolve_copy_shader_code.scaled
+                                     : resolve_copy_shader_code.unscaled,
+              draw_resolution_scaled ? resolve_copy_shader_code.scaled_size
+                                     : resolve_copy_shader_code.unscaled_size,
+              resolve_copy_root_signature_);
+      if (resolve_copy_pipeline == nullptr) {
+        XELOGE(
+            "D3D12RenderTargetCache: Failed to create {} resolve copy pipeline",
+            resolve_copy_shader_info.debug_name);
+        Shutdown();
+        return false;
+      }
+      resolve_copy_pipeline->SetName(
+          reinterpret_cast<LPCWSTR>(resolve_copy_pipeline_name.c_str()));
+      resolve_copy_pipelines_[i] = resolve_copy_pipeline;
+    }
     if (draw_resolution_scaled) {
       // Unscaled variant for fully native resolves.
       ID3D12PipelineState* resolve_copy_native_pipeline =
@@ -1375,17 +1386,24 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
 
   // Copying.
   bool copied = false;
-  if (resolve_info.rb_copy_control.copy_command ==
-          xenos::CopyCommand::kConstantOne &&
+  if (draw_resolution_scaled && resolve_info.IsOneBitPlanePack() &&
       resolve_info.copy_dest_extent_length) {
-    // A constant-one resolve carries no pixel data: the draw is a bare
-    // rectangle with no vertex or index buffer, and the only information in
-    // the command is which part of the destination to set. Writing the bytes
-    // directly needs no copy shader and no ColorFormat for the destination,
-    // which is what makes a destination like a one-bit-plane occupancy mask
-    // expressible at all - the format gate exists because of the copy shader,
-    // and there is no copy here. Nothing in it is specific to this backend, so
-    // it lives in draw_util and both backends run the same code.
+    // kPack1bppPlanes has no resolution-scaled form: its destination is a
+    // guest surface of 4x4 blocks, and a scaled copy writes host pixels into
+    // the scaled resolve buffer, which has no block layout to address. Fall
+    // back to setting every plane of every block, which is what this copy was
+    // implemented as before the per-channel compare beside it was known - the
+    // occupancy mask a title packs this way then reads as fully occupied.
+    // Nothing in the fill is specific to this backend, so it lives in
+    // draw_util and both backends run the same code.
+    static bool scaled_fill_reported = false;
+    if (!scaled_fill_reported) {
+      scaled_fill_reported = true;
+      XELOGW(
+          "Resolve to one-bit planes with resolution scaling: approximating "
+          "the per-channel compare by setting every plane, as there is no "
+          "resolution-scaled packing shader");
+    }
     draw_util::WriteConstantOneResolve(resolve_info, memory, shared_memory);
     written_address_out = resolve_info.copy_dest_extent_start;
     written_length_out = resolve_info.copy_dest_extent_length;

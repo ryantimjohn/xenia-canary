@@ -879,6 +879,28 @@ uint4_xe XeDXT3AAs1111TwoBlocksRowToARGB4(uint2_xe halfblocks) {
   return row;
 }
 
+// Packs one pixel's four one-bit planes into the nibble that the two functions
+// above unpack them from - the exact inverse of their bit table. Xenia is both
+// the only producer of these bytes (the resolve that packs them) and their
+// only consumer (the texture load that unpacks them), so being self-inverse is
+// what matters: whatever the real Xenos plane order is, the shader that samples
+// the texture reads back the channel the resolve compared.
+//
+// Reading the table above: pixel 0 of a half-block row takes bits 3, 2, 1 and 0
+// of the half-block, and they land at `<< 8`, `<< 4`, `<< 0` and `<< 12` of the
+// packed texel, which for DXGI_FORMAT_B4G4R4A4_UNORM - blue in the low nibble,
+// then green, red and alpha, the order DXGI_FORMAT_B5G6R5_UNORM uses - are red,
+// green, blue and alpha. Pixels 1, 2 and 3 repeat it with bits 7...4, 11...8
+// and 15...12. So within a pixel's nibble the bit of channel c is bit 3 - c,
+// and the host format row for k_DXT3A_AS_1_1_1_1 pairs the format with the
+// identity RGBA swizzle, so channel 0 is the sampling shader's .x. The ARGB4
+// variant moves the whole texel's nibbles, not the plane bits, so the same
+// nibble serves both.
+uint XeDXT3AAs1111PixelToNibble(uint4_xe channel_bits) {
+  return (channel_bits.x << 3u) | (channel_bits.y << 2u) |
+         (channel_bits.z << 1u) | channel_bits.w;
+}
+
 // & 0x249249 = bits 0 of 24 bits of DXT5 alpha codes.
 // & 0x492492 = bits 1 of 24 bits of DXT5 alpha codes.
 // & 0x924924 = bits 2 of 24 bits of DXT5 alpha codes.

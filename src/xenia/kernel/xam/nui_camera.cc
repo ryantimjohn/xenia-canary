@@ -135,6 +135,12 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
       } break;
       case kNuiCameraRequestGetTiming: {
         result = HandleGetTiming(request_ptr);
+        if (XSUCCEEDED(result)) {
+          // Answering code 25 is what configures the camera, so the transition
+          // belongs here beside the ones a configure and a stop make, not
+          // inside a handler whose name only promises to fill a block.
+          MarkConfigured();
+        }
       } break;
       case kNuiCameraRequestGetDepthParameters: {
         result = HandleGetDepthParameters(request_ptr);
@@ -275,15 +281,6 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
                                         sizeof(NuiCameraGetTimingRequest))) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  // Code 25 is the last request of the runtime's configuration sequence
-  // (27, 24, 33, 13, 14, 25), so answering it means the camera is configured
-  // and every state query from here on says "streaming" rather than
-  // "configure me".
-  configured_.store(true, std::memory_order_release);
-  // The stream this configuration opens is a new one, whether it is the
-  // title's first or the one after a stop (code 2), so the host NUI system is
-  // told about its first frame request too.
-  stream_start_announced_.store(false, std::memory_order_release);
   // The runtime multiplies each of the fourteen values by 50 and keeps them as
   // its timing state; the first and the sixth also go back to the camera with
   // code 15. Only the frame period is answered, for the reasons above.
@@ -294,6 +291,18 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
     block->values[i] = i == kTimingFramePeriodIndex ? kDepthFramePeriodUs : 0u;
   }
   return X_STATUS_SUCCESS;
+}
+
+void NuiCamera::MarkConfigured() {
+  // Code 25 is the last request of the runtime's configuration sequence
+  // (27, 24, 33, 13, 14, 25), so answering it means the camera is configured
+  // and every state query from here on says "streaming" rather than
+  // "configure me".
+  configured_.store(true, std::memory_order_release);
+  // The stream this configuration opens is a new one, whether it is the
+  // title's first or the one after a stop (code 2), so the host NUI system is
+  // told about its first frame request too.
+  stream_start_announced_.store(false, std::memory_order_release);
 }
 
 X_STATUS NuiCamera::HandleGetDepthParameters(uint32_t request_ptr) {
@@ -469,6 +478,16 @@ void NuiCamera::CancelQueuedFrames(NuiPendingRequestQueue* queue) {
     return;
   }
   std::lock_guard<std::mutex> lock(cancelled_mutex_);
+  if (shut_down_.load(std::memory_order_acquire)) {
+    // Shutdown() empties this vector under this same lock, so a stop that
+    // gets here after that clear would leave its requests waiting for a feed
+    // that is already gone. A shutdown drops everything still queued without
+    // completing it, because a completion routine is guest code and the guest
+    // is on its way out; these are no different.
+    XELOGD("NUI: {} queued frame requests dropped by the camera shutdown",
+           taken.size());
+    return;
+  }
   cancelled_requests_.insert(cancelled_requests_.end(), taken.begin(),
                              taken.end());
 }

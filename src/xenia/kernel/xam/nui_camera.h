@@ -87,6 +87,10 @@ class NuiCamera {
   X_STATUS HandleGetVersion(uint32_t request_ptr);
   X_STATUS HandleGetRawToDepthTable(uint32_t request_ptr);
   X_STATUS HandleGetTiming(uint32_t request_ptr);
+  // Records that the runtime has finished its configuration sequence, which is
+  // what turns the state query's answer from "configure me" into "streaming"
+  // and arms the next stream-start announcement.
+  void MarkConfigured();
   X_STATUS HandleGetDepthParameters(uint32_t request_ptr);
   X_STATUS HandleUnpackFrame(uint32_t request_ptr);
   X_STATUS HandleQueueBuffer(uint32_t request_ptr);

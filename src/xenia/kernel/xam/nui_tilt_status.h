@@ -83,13 +83,17 @@ constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 // XamNuiCameraElevationSetAngle instead of commanding the motor again forever.
 // Both reserved regions are cleared, because the caller's block is a stack
 // buffer it only fills the first two fields of.
+//
+// The whole 0x50 bytes are written; the caller's cb_size is not consulted and
+// nothing is left as the caller wrote it. The block must not be null - every
+// caller checks that before it calls, because a null there is a caller that
+// has nothing to fill.
 inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
-  if (!block) {
-    return;
-  }
   std::memset(block, 0, sizeof(*block));
-  // The caller wrote both of these in before the call; hand them back rather
-  // than the zero a blanked block would give it.
+  // Re-stamped rather than left at the zero the memset just wrote: these are
+  // the two constants every observed caller puts in the block before the call
+  // (0x82d2dd24 builds them, 0x82d2dd34 stores them), so writing them back is
+  // what makes the block the caller reads the block it handed over.
   block->cb_size = kNuiTiltStatusSize;
   block->signature = kNuiTiltStatusSignature;
 

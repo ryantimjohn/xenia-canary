@@ -68,13 +68,18 @@ struct X_NUI_SKELETON_DATA {
   xe::be<uint32_t> reserved[3];                                         // +436
 };
 static_assert(sizeof(X_NUI_SKELETON_DATA) == 448, "Size matters");
-static_assert(offsetof(X_NUI_SKELETON_DATA, position) == 16, "Size matters");
+static_assert(offsetof(X_NUI_SKELETON_DATA, tracking_state) == 0,
+              "tracking_state is the first word of a skeleton slot");
+static_assert(offsetof(X_NUI_SKELETON_DATA, tracking_id) == 4,
+              "tracking_id follows tracking_state");
+static_assert(offsetof(X_NUI_SKELETON_DATA, position) == 16,
+              "position sits after the four index words");
 static_assert(offsetof(X_NUI_SKELETON_DATA, skeleton_positions) == 32,
-              "Size matters");
+              "the joint positions follow the skeleton's own position");
 static_assert(offsetof(X_NUI_SKELETON_DATA, position_tracking_state) == 352,
-              "Size matters");
+              "the per-joint tracking states follow the twenty positions");
 static_assert(offsetof(X_NUI_SKELETON_DATA, quality_flags) == 432,
-              "Size matters");
+              "quality_flags follows the per-joint tracking states");
 
 // 0x0002B002: the HUD skeleton feed. The title hands xam the skeleton frame it
 // has just processed together with the two locked HUD textures a system
@@ -98,11 +103,24 @@ struct NuiMsg2B002 {
   xe::be<uint32_t> reserved1[3];            // +2772
 };
 static_assert(sizeof(NuiMsg2B002) == 2784, "Size matters");
-static_assert(offsetof(NuiMsg2B002, floor_clip_plane) == 16, "Size matters");
-static_assert(offsetof(NuiMsg2B002, skeletons) == 48, "Size matters");
-static_assert(offsetof(NuiMsg2B002, timestamp) == 2736, "Size matters");
+static_assert(offsetof(NuiMsg2B002, floor_clip_plane) == 16,
+              "the floor plane follows the two version words");
+static_assert(offsetof(NuiMsg2B002, normal_to_gravity) == 32,
+              "the gravity normal follows the floor plane");
+static_assert(offsetof(NuiMsg2B002, skeletons) == 48,
+              "the six skeleton slots follow the two planes");
+static_assert(offsetof(NuiMsg2B002, timestamp) == 2736,
+              "the timestamp follows the six skeleton slots");
+static_assert(offsetof(NuiMsg2B002, depth_bits) == 2748,
+              "the depth texture's locked rect follows the timestamp");
+static_assert(offsetof(NuiMsg2B002, depth_pitch) == 2752,
+              "the depth texture's pitch follows its bits pointer");
+static_assert(offsetof(NuiMsg2B002, player_index_bits) == 2756,
+              "the player-index texture's locked rect follows the depth one");
+static_assert(offsetof(NuiMsg2B002, player_index_pitch) == 2760,
+              "the player-index texture's pitch follows its bits pointer");
 static_assert(offsetof(NuiMsg2B002, engaged_tracking_id) == 2764,
-              "Size matters");
+              "the engaged ids follow the two locked rects");
 
 // 0x0002B003: hands xam the NUI runtime version and the HUD initialization
 // flags. Kinect Adventures sends {5, 11775, flags, 0}.
@@ -124,9 +142,11 @@ constexpr uint32_t kNuiTiltStatusSize = 0x50;
 constexpr uint32_t kNuiTiltStatusSignature = 0x58745373;
 
 // The tilt-status block, as the runtime's auto-tilt driver at 0x82d2dd3c uses
-// it. The caller fills in the first two fields and xam is expected to leave
-// them alone; the three accelerometer longs and the flags word are what it
-// reads back. The field names are the driver's own reading of them: it takes
+// it. The caller fills in the first two fields; xam writes the whole 0x50
+// bytes back and re-stamps those two with the same constants, so the caller
+// sees the values it wrote (FillNuiTiltStatus in nui_tilt_status.h). The three
+// accelerometer longs and the flags word are what the caller reads back for
+// itself. The field names are the driver's own reading of them: it takes
 // atan2(accel_z, accel_y) for the elevation, so +0x24 is the leg that carries
 // the cosine of the tilt and +0x28 the leg that carries the sine.
 struct X_NUI_TILT_STATUS {
@@ -142,13 +162,18 @@ struct X_NUI_TILT_STATUS {
   uint8_t reserved1[0x20];        // +0x30
 };
 static_assert(sizeof(X_NUI_TILT_STATUS) == 0x50, "Size matters");
-static_assert(offsetof(X_NUI_TILT_STATUS, cb_size) == 0x00, "Size matters");
-static_assert(offsetof(X_NUI_TILT_STATUS, signature) == 0x04, "Size matters");
-static_assert(offsetof(X_NUI_TILT_STATUS, accel_x) == 0x20, "Size matters");
-static_assert(offsetof(X_NUI_TILT_STATUS, accel_y) == 0x24, "Size matters");
-static_assert(offsetof(X_NUI_TILT_STATUS, accel_z) == 0x28, "Size matters");
+static_assert(offsetof(X_NUI_TILT_STATUS, cb_size) == 0x00,
+              "cb_size is the first word the caller stamps");
+static_assert(offsetof(X_NUI_TILT_STATUS, signature) == 0x04,
+              "the signature follows cb_size");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_x) == 0x20,
+              "the accelerometer starts after the first reserved region");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_y) == 0x24,
+              "accel_y carries the cosine leg of the tilt");
+static_assert(offsetof(X_NUI_TILT_STATUS, accel_z) == 0x28,
+              "accel_z carries the sine leg of the tilt");
 static_assert(offsetof(X_NUI_TILT_STATUS, status_flags) == 0x2C,
-              "Size matters");
+              "the flags word follows the three accelerometer legs");
 
 // Payloads of the identity messages, which the NUI runtime sends while it
 // brings up player recognition.

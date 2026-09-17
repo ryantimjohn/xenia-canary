@@ -70,8 +70,9 @@ struct NuiHudSkeletonFrame {
   // and the id the tracker gave whoever is in that slot.
   uint32_t tracking_states[kNuiSkeletonCount] = {};
   uint32_t tracking_ids[kNuiSkeletonCount] = {};
-  // The two ids the title asks xam to engage. Nothing sets them: xenia never
-  // answers the message with 0x8301000B, so the title never reads them back.
+  // The two ids the title asks xam to engage, as the handler read them out of
+  // the guest's frame. xam never writes them back: xenia never answers the
+  // message with 0x8301000B, so the title never reads them out again.
   uint32_t engaged_tracking_ids[2] = {};
 };
 
@@ -129,6 +130,17 @@ class NuiState {
   // events. Nothing calls it yet: no identity event has a sender.
   uint32_t identity_callback() const {
     return identity_callback_.load(std::memory_order_relaxed);
+  }
+
+  // The routine the NUI runtime registered with XamNuiCameraTiltSetCallback.
+  // It is xam's inbound "the sensor is being moved" channel, so nothing calls
+  // it: xenia never moves a sensor behind the title's back. Kept because the
+  // registration is part of what a Kinect trace has to show.
+  uint32_t tilt_callback() const {
+    return tilt_callback_.load(std::memory_order_relaxed);
+  }
+  void set_tilt_callback(uint32_t callback) {
+    tilt_callback_.store(callback, std::memory_order_relaxed);
   }
 
   uint32_t engaged_tracking_id() const {
@@ -216,6 +228,7 @@ class NuiState {
   std::atomic<uint64_t> st_version_build_ = {0};
   std::atomic<uint32_t> engaged_tracking_id_ = {0};
   std::atomic<uint32_t> identity_callback_ = {0};
+  std::atomic<uint32_t> tilt_callback_ = {0};
   std::atomic<bool> hud_initialized_ = {false};
   std::atomic<bool> readback_enabled_for_tracker_ = {false};
 

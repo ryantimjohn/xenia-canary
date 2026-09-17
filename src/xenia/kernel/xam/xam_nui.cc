@@ -46,6 +46,15 @@ NuiState* nui_state() { return kernel_state()->xam_state()->nui_state(); }
 // times a second - 7,759 calls in a 150 s run - so a line per call would bury
 // the rest of a NUI trace; only a change of angle, or a second's silence, is
 // worth one.
+//
+// The rate limit's state is function-local and static, which means two things
+// worth knowing. It is shared by every thread that polls, and the exchange and
+// the timestamp are not one atomic step, so two simultaneous polls can both
+// decide to print; the race only ever costs an extra line, never a suppressed
+// one, which is the harmless direction. And it outlives a title launch, so the
+// first poll of a second title in the same process is rate-limited against the
+// first one's last line. Neither is worth a lock or a home in NuiState for a
+// diagnostic that only runs under nui_log_messages.
 void LogNuiTiltStatus(int32_t degrees, int32_t accel_y, int32_t accel_z) {
   if (!cvars::nui_log_messages) {
     return;
@@ -208,6 +217,8 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(
     // it put in the block itself.
     return X_E_DEVICE_NOT_CONNECTED;
   }
+  // The one null check on the block: FillNuiTiltStatus writes all 0x50 bytes
+  // and does not repeat it.
   if (block_ptr) {
     FillNuiTiltStatus(block_ptr, degrees);
     LogNuiTiltStatus(degrees, block_ptr->accel_y, block_ptr->accel_z);
@@ -300,8 +311,17 @@ dword_result_t XamNuiCameraRememberFloor_entry() {
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraRememberFloor, kNone, kStub);
 
-dword_result_t XamNuiCameraTiltSetCallback_entry() {
-  LogNuiCall("NUI: XamNuiCameraTiltSetCallback()");
+// XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data)).
+// The NUI runtime registers its tilt callback here: 0x82d2d524 calls this with
+// 0x82D2D150, so the export takes one argument and taking none read the
+// title's callback pointer as nothing at all. The channel runs the other way -
+// xam calls the title when something outside it moves the sensor - so xenia,
+// which never moves a sensor behind the title's back, records the registration
+// and never invokes it.
+dword_result_t XamNuiCameraTiltSetCallback_entry(dword_t callback) {
+  LogNuiCall("NUI: XamNuiCameraTiltSetCallback({:08X})", callback.value());
+
+  nui_state()->set_tilt_callback(callback);
   return nui_state()->IsDevicePresent() ? X_ERROR_SUCCESS
                                         : X_E_DEVICE_NOT_CONNECTED;
 }

@@ -334,6 +334,14 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
   // processing altogether (0x82a54e14). So this must never answer with that
   // code, however engaged anybody is; plain success is what a console with the
   // guide closed behaves like.
+  //
+  // The convention for an unreadable payload, since HandleHudInitialize
+  // answers X_E_SUCCESS to the same situation: a message whose payload only
+  // tells xenia something answers success, because the message still happened
+  // and only the reporting is lost, while a message xam is asked to act on -
+  // this one - answers X_E_INVALIDARG, because a frame it could not read is a
+  // frame it could not have taken. Both answers are safe here: neither is
+  // 0x8301000B, so either way the title keeps processing its own skeleton.
   if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2B002)) ||
       !IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2B002))) {
     return X_E_INVALIDARG;
@@ -434,6 +442,15 @@ X_HRESULT NuiState::HandleIdentityRegisterCallback(uint32_t buffer_ptr,
         kernel_state_->memory()->TranslateVirtual<const NuiMsg2C009*>(
             buffer_ptr);
     callback = args->callback;
+  } else {
+    // Registering no callback at all is still a success - the initialization
+    // this message ends decides whether NuiInitialize succeeds - but it means
+    // xenia has lost the one address an identity event would ever be sent to,
+    // so it does not happen quietly.
+    XELOGW(
+        "NUI: identity callback registration at {:08X} of {} bytes could not "
+        "be read; no callback recorded",
+        buffer_ptr, buffer_length);
   }
   identity_callback_.store(callback, std::memory_order_relaxed);
   if (cvars::nui_log_messages) {

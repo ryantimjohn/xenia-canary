@@ -74,6 +74,10 @@ struct NuiHudSkeletonFrame {
   // the guest's frame. xam never writes them back: xenia never answers the
   // message with 0x8301000B, so the title never reads them out again.
   uint32_t engaged_tracking_ids[2] = {};
+  // The plane the tracker fitted to the floor, in the frame's own order: the
+  // three components of its unit normal and the sensor's distance from it in
+  // metres.
+  float floor_clip_plane[4] = {};
 };
 
 // Guest-visible state of the NUI (Kinect) device. The host side of the sensor

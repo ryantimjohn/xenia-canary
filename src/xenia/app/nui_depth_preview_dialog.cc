@@ -10,6 +10,8 @@
 #include "xenia/app/nui_depth_preview_dialog.h"
 
 #include <algorithm>
+#include <iterator>
+#include <string>
 #include <utility>
 
 #include "third_party/imgui/imgui.h"
@@ -99,7 +101,17 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
     ImGui::TextUnformatted("Tilt: unavailable");
   }
 
-  DrawCameraStats();
+  // The camera transport and the title's own tracker both belong to the
+  // kernel, which only exists while a title is loaded.
+  auto* kernel_state = emulator_ ? emulator_->kernel_state() : nullptr;
+  auto* xam_state = kernel_state ? kernel_state->xam_state() : nullptr;
+  auto* nui_state = xam_state ? xam_state->nui_state() : nullptr;
+  if (nui_state) {
+    DrawCameraStats(*nui_state);
+    DrawTrackerStats(*nui_state);
+  } else {
+    ImGui::TextUnformatted("Guest: no title");
+  }
 
   UpdatePreviewTexture(nui_system);
   if (texture_) {
@@ -111,18 +123,8 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
   ImGui::End();
 }
 
-void NuiDepthPreviewDialog::DrawCameraStats() {
-  // The camera transport belongs to the kernel, which only exists while a
-  // title is loaded.
-  auto* kernel_state = emulator_ ? emulator_->kernel_state() : nullptr;
-  auto* xam_state = kernel_state ? kernel_state->xam_state() : nullptr;
-  auto* nui_state = xam_state ? xam_state->nui_state() : nullptr;
-  if (!nui_state) {
-    ImGui::TextUnformatted("Guest: no title");
-    return;
-  }
-
-  const kernel::xam::NuiCameraStats stats = nui_state->GetCameraStats();
+void NuiDepthPreviewDialog::DrawCameraStats(kernel::xam::NuiState& nui_state) {
+  const kernel::xam::NuiCameraStats stats = nui_state.GetCameraStats();
   ImGui::TextUnformatted(fmt::format("Guest: {}, streams {:X}, keep-alive {}",
                                      stats.streaming ? "streaming" : "idle",
                                      stats.stream_flags,
@@ -137,6 +139,38 @@ void NuiDepthPreviewDialog::DrawCameraStats() {
                                      stats.depth_frames_dropped,
                                      stats.colour_frames_fed)
                              .c_str());
+}
+
+void NuiDepthPreviewDialog::DrawTrackerStats(kernel::xam::NuiState& nui_state) {
+  // The title's tracker runs inside the title; all xenia sees of it is the
+  // HUD skeleton frame the title hands over once per frame it processes, and
+  // this is what the last one said.
+  const kernel::xam::NuiHudSkeletonFrame frame =
+      nui_state.GetHudSkeletonFrame();
+  if (!frame.frames) {
+    ImGui::TextUnformatted("Tracker: no skeleton frame yet");
+    return;
+  }
+
+  // Tracking state per slot is 0 not tracked, 1 position only, 2 tracked, and
+  // a slot that is anything but 0 carries the id the tracker gave whoever is
+  // in it.
+  std::string states;
+  std::string ids;
+  for (size_t i = 0; i < kernel::xam::kNuiSkeletonCount; i++) {
+    fmt::format_to(std::back_inserter(states), "{}{}", i ? " " : "",
+                   frame.tracking_states[i]);
+    fmt::format_to(std::back_inserter(ids), "{}{}", i ? " " : "",
+                   frame.tracking_ids[i]);
+  }
+  ImGui::TextUnformatted(
+      fmt::format("Tracker: states [{}], ids [{}], engaged {} {}, floor "
+                  "{:.2f} {:.2f} {:.2f} {:.2f}",
+                  states, ids, frame.engaged_tracking_ids[0],
+                  frame.engaged_tracking_ids[1], frame.floor_clip_plane[0],
+                  frame.floor_clip_plane[1], frame.floor_clip_plane[2],
+                  frame.floor_clip_plane[3])
+          .c_str());
 }
 
 void NuiDepthPreviewDialog::UpdatePreviewTexture(nui::NuiSystem* nui_system) {

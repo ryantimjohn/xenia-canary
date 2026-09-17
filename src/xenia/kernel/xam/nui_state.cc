@@ -357,6 +357,10 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
   }
   frame.engaged_tracking_ids[0] = args->engaged_tracking_id[0];
   frame.engaged_tracking_ids[1] = args->engaged_tracking_id[1];
+  frame.floor_clip_plane[0] = args->floor_clip_plane.x;
+  frame.floor_clip_plane[1] = args->floor_clip_plane.y;
+  frame.floor_clip_plane[2] = args->floor_clip_plane.z;
+  frame.floor_clip_plane[3] = args->floor_clip_plane.w;
 
   bool tracking_changed = false;
   {
@@ -382,9 +386,9 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
     XELOGI(
         "NUI: HUD skeleton frame {}: tracking states [{}], tracking ids [{}], "
         "floor plane {} {} {} {}",
-        frame.frames, states, ids, args->floor_clip_plane.x.get(),
-        args->floor_clip_plane.y.get(), args->floor_clip_plane.z.get(),
-        args->floor_clip_plane.w.get());
+        frame.frames, states, ids, frame.floor_clip_plane[0],
+        frame.floor_clip_plane[1], frame.floor_clip_plane[2],
+        frame.floor_clip_plane[3]);
   }
 
   return X_E_SUCCESS;

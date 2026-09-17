@@ -21,6 +21,12 @@ namespace xe {
 
 class Emulator;
 
+namespace kernel {
+namespace xam {
+class NuiState;
+}  // namespace xam
+}  // namespace kernel
+
 namespace nui {
 class NuiSystem;
 }  // namespace nui
@@ -28,9 +34,10 @@ class NuiSystem;
 namespace app {
 
 // An overlay that shows what the NUI (Kinect) backend is feeding the guest:
-// the backend's name, the sensor's state and tilt, and the depth frames
-// themselves. Enabled with the nui_show_depth_preview cvar, and happy to run
-// with no sensor - then it just says so.
+// the backend's name, the sensor's state and tilt, the depth frames
+// themselves and what the title's own tracker is making of them. Enabled with
+// the nui_show_depth_preview cvar, and happy to run with no sensor - then it
+// just says so.
 class NuiDepthPreviewDialog final : public xe::ui::ImGuiDialog {
  public:
   // Half of a depth frame in each direction, which is enough to see the room
@@ -51,7 +58,11 @@ class NuiDepthPreviewDialog final : public xe::ui::ImGuiDialog {
  private:
   // Shows what the guest side of the camera is doing: the keep-alive, the
   // frame requests it has queued and the frames that have been fed to them.
-  void DrawCameraStats();
+  void DrawCameraStats(kernel::xam::NuiState& nui_state);
+
+  // Shows what the title's own skeletal tracker is finding, as of the last
+  // HUD skeleton frame it handed over.
+  void DrawTrackerStats(kernel::xam::NuiState& nui_state);
 
   // Rebuilds the preview texture when the backend has a frame we have not
   // shown yet.

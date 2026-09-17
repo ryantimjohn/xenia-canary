@@ -147,23 +147,129 @@ TEST_CASE(
   CHECK_FALSE(info.IsOneBitPlanePack());
 }
 
-TEST_CASE("A constant-one resolve without a block rectangle is refused",
-          "[gpu][resolve]") {
+TEST_CASE(
+    "A constant-one resolve packs a block the rasterized area only partly "
+    "covers",
+    "[gpu][resolve]") {
   RegisterFile regs;
   SetUpOneBitPlaneResolveRegisters(regs);
-  // A one-bit-plane destination, but a rasterized area narrower than one 4x4
-  // block, so there are no whole blocks whose meaning is known.
+  // A one-bit-plane destination and a rasterized area narrower than one 4x4
+  // block. The block is the destination's addressing unit, so the pixels the
+  // area does reach are only reachable by packing the whole block.
   regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = 2 | (2 << 16);
   draw_util::ResolveInfo info;
   REQUIRE(GetResolveInfoForTest(regs, info));
 
-  // The rectangle is not empty - the resolve is not dropped before the
-  // destination is looked at - but the copy is refused by leaving the extent
-  // empty, so nothing is written.
+  CHECK(info.constant_one_blocks_x == 1);
+  CHECK(info.constant_one_blocks_y == 1);
+  CHECK(info.IsOneBitPlanePack());
+  CHECK(info.copy_func == 0x00001111);
+}
+
+TEST_CASE(
+    "A constant-one resolve packs every block row and column the rasterized "
+    "area reaches into",
+    "[gpu][resolve]") {
+  // A rasterized area whose pixel extent is not a multiple of four still
+  // reaches into the blocks its last pixels fall in, and those blocks are
+  // packed - four pixels to a block in each axis, rounding up. The three
+  // sizes are the levels of 4D5308ED's classification pyramid whose extent
+  // stops being a multiple of four (investigation 23 rank 7): truncating
+  // instead drops the last block row of each of them, and the last block
+  // column of the third.
+  struct SeamCase {
+    uint32_t scissor_width;
+    uint32_t scissor_height;
+    uint32_t blocks_x;
+    uint32_t blocks_y;
+    uint32_t width_div_8;
+    uint32_t height_div_8;
+  };
+  // 80 / 4 is 20 exactly; 30 / 4 is 7.5, so eight block rows. 40 / 4 is 10
+  // exactly; 15 / 4 is 3.75, so four. 10 / 4 is 2.5, so three block columns,
+  // and 4 / 4 is one row. The source rectangle that follows is the block
+  // rectangle in pixels, rounded up to the resolve granularity of eight.
+  static constexpr SeamCase kSeamCases[] = {
+      {80, 30, 20, 8, 10, 4},
+      {40, 15, 10, 4, 5, 2},
+      {10, 4, 3, 1, 2, 1},
+  };
+  for (const SeamCase& seam_case : kSeamCases) {
+    INFO("scissor " << seam_case.scissor_width << "x"
+                    << seam_case.scissor_height);
+    RegisterFile regs;
+    SetUpOneBitPlaneResolveRegisters(regs);
+    regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] =
+        seam_case.scissor_width | (seam_case.scissor_height << 16);
+    draw_util::ResolveInfo info;
+    REQUIRE(GetResolveInfoForTest(regs, info));
+
+    CHECK(info.constant_one_blocks_x == seam_case.blocks_x);
+    CHECK(info.constant_one_blocks_y == seam_case.blocks_y);
+    CHECK(info.IsOneBitPlanePack());
+    CHECK(info.coordinate_info.width_div_8 == seam_case.width_div_8);
+    CHECK(info.height_div_8 == seam_case.height_div_8);
+  }
+}
+
+TEST_CASE("The destination format alone decides against the one-bit-plane pack",
+          "[gpu][resolve]") {
+  RegisterFile regs;
+  SetUpOneBitPlaneResolveRegisters(regs);
+  // Copy command 2 as the packing path wants it, and only the destination
+  // format changed - so this pins the format gate on its own, without the
+  // copy command moving with it.
+  regs[XE_GPU_REG_RB_COPY_DEST_INFO] =
+      1 | (uint32_t(xenos::TextureFormat::k_8_8_8_8) << 7);
+  draw_util::ResolveInfo info;
+  REQUIRE(GetResolveInfoForTest(regs, info));
+
+  CHECK(info.copy_func == 0);
+  CHECK(info.copy_ref == 0);
+  CHECK(info.copy_mask == 0);
+  CHECK(info.constant_one_blocks_x == 0);
+  CHECK(info.constant_one_blocks_y == 0);
+  CHECK_FALSE(info.IsOneBitPlanePack());
+}
+
+TEST_CASE(
+    "A constant-one resolve that does not start at the destination's origin "
+    "is refused",
+    "[gpu][resolve]") {
+  RegisterFile regs;
+  SetUpOneBitPlaneResolveRegisters(regs);
+  // The rasterized area starts at pixel 8, 8 rather than at 0, 0, which moves
+  // the resolve rectangle's origin with it. The packing shader writes block
+  // (0, 0) of the destination for the first block it packs, so a rectangle
+  // that does not start at the origin would land in the wrong blocks.
+  regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL] = 8 | (8 << 16);
+  draw_util::ResolveInfo info;
+  REQUIRE(GetResolveInfoForTest(regs, info));
+
   REQUIRE(info.coordinate_info.width_div_8 != 0);
   REQUIRE(info.height_div_8 != 0);
   CHECK(info.constant_one_blocks_x == 0);
-  CHECK(info.copy_dest_extent_length == 0);
+  CHECK(info.constant_one_blocks_y == 0);
+  CHECK(info.copy_func == 0);
+  CHECK_FALSE(info.IsOneBitPlanePack());
+}
+
+TEST_CASE("A constant-one resolve to an array destination is refused",
+          "[gpu][resolve]") {
+  RegisterFile regs;
+  SetUpOneBitPlaneResolveRegisters(regs);
+  // copy_dest_array at bit 3, slice 0. The packing shader addresses the
+  // destination as a plain 2D block surface from its origin, so it has no way
+  // to reach a slice of an array.
+  regs[XE_GPU_REG_RB_COPY_DEST_INFO] =
+      1 | (1 << 3) | (uint32_t(xenos::TextureFormat::k_DXT3A_AS_1_1_1_1) << 7);
+  draw_util::ResolveInfo info;
+  REQUIRE(GetResolveInfoForTest(regs, info));
+
+  REQUIRE(info.coordinate_info.width_div_8 != 0);
+  REQUIRE(info.height_div_8 != 0);
+  CHECK(info.constant_one_blocks_x == 0);
+  CHECK(info.constant_one_blocks_y == 0);
   CHECK(info.copy_func == 0);
   CHECK_FALSE(info.IsOneBitPlanePack());
 }

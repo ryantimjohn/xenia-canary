@@ -1407,18 +1407,28 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
     // classification surfaces, over the top of the next one.
     //
     // The scissor is unambiguous: it is the rasterized area, always in pixels.
-    // Four pixels to a block in each axis gives the blocks that area covers,
-    // and the destination the guest declared - its pitch and height, both
-    // already in blocks for a block-compressed destination - bounds it, as
-    // does the EDRAM surface the source is read from. The packed blocks then
-    // land inside that surface and nowhere else, and every pixel they are
-    // packed from is inside the source.
+    // Four pixels to a block in each axis gives the blocks that area reaches
+    // into, rounding up - a block is the destination's smallest addressable
+    // unit, so the pixels of a partly covered block are only reachable by
+    // packing the whole block, and truncating would drop the last block row of
+    // every destination whose extent is not a multiple of four.
+    //
+    // What bounds the counts from above is not the same on the two axes.
+    // blocks_x is bounded by RB_COPY_DEST_PITCH's pitch, which for a
+    // block-compressed destination counts blocks, and by the EDRAM surface
+    // pitch the source is read from, so no block is packed from pixels outside
+    // the source. blocks_y is bounded only by RB_COPY_DEST_PITCH's height,
+    // also in blocks - the EDRAM surface declares no height to bound it with.
+    // Both of those are the destination's declared storage extent, which is
+    // padded, not its true width and height, so the write stays inside the
+    // destination's own allocation but can reach into its padding columns and
+    // rows past the surface the guest means to fill.
     uint32_t blocks_x =
-        std::min({uint32_t(scissor.offset[0] + scissor.extent[0]) >> 2,
+        std::min({(uint32_t(scissor.offset[0] + scissor.extent[0]) + 3) >> 2,
                   uint32_t(rb_copy_dest_pitch.copy_dest_pitch),
                   uint32_t(surface_pitch_aligned) >> 2});
     uint32_t blocks_y =
-        std::min(uint32_t(scissor.offset[1] + scissor.extent[1]) >> 2,
+        std::min((uint32_t(scissor.offset[1] + scissor.extent[1]) + 3) >> 2,
                  uint32_t(rb_copy_dest_pitch.copy_dest_height));
     if (blocks_x && blocks_y) {
       info_out.constant_one_blocks_x = blocks_x;
@@ -1446,10 +1456,12 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
           ((blocks_y << 2) + (xenos::kResolveAlignmentPixels - 1)) >>
           xenos::kResolveAlignmentPixelsLog2;
       // The three registers that describe the compare. Only this copy programs
-      // them, so they are read only here.
-      info_out.copy_func = regs[XE_GPU_REG_RB_COPY_FUNC];
-      info_out.copy_ref = regs[XE_GPU_REG_RB_COPY_REF];
-      info_out.copy_mask = regs[XE_GPU_REG_RB_COPY_MASK];
+      // them, so they are read only here - through their unions, so that the
+      // layout the shader decodes has exactly one declaration on the C++ side
+      // to drift from.
+      info_out.copy_func = regs.Get<reg::RB_COPY_FUNC>().value;
+      info_out.copy_ref = regs.Get<reg::RB_COPY_REF>().value;
+      info_out.copy_mask = regs.Get<reg::RB_COPY_MASK>().value;
       // Said once per distinct triple: a title that resolves this way does it
       // every frame.
       static std::mutex one_bit_plane_compare_mutex;

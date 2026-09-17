@@ -829,24 +829,30 @@ uint4_xe XeDXT3AAs1111TwoBlocksRowToBGRA4(uint2_xe halfblocks) {
   // Only 16 bits of half-blocks are used. X contains pixels 0123, Y - 4567 (in
   // the image, halfblocks.y is halfblocks.x + 8).
   // In the row, X contains pixels 01, Y - 23, Z - 45, W - 67.
-  // Assuming alpha in LSB and red in MSB, because it's consistent with how
-  // DXT1/DXT3/DXT5 color components and CTX1 X/Y are ordered in:
+  // Plane c of a pixel is bit c of its nibble, plane 0 in the LSB. Measured
+  // from 4D5308ED, the only title that both writes and reads the format: its
+  // body-part base vertex shader E6997924C033DF9E extracts one plane with
+  // sixteen trunc(2 * frac(lane * c5.k)) tests and
+  // c5 = (2^-1, 2^-5, 2^-9, 2^-13), which is bit 0 of each of the four nibbles
+  // of a 16-bit row, and its classifier reads the same nibble as
+  // label = x + 2*y + 4*z + 8*w, under which the nibble taken as a 4-bit
+  // integer is the label. That replaces the opposite order, which was assumed
+  // because it is consistent with how DXT1/DXT3/DXT5 color components and CTX1
+  // X/Y are ordered in:
   // http://fileadmin.cs.lth.se/cs/Personal/Michael_Doggett/talks/unc-xenos-doggett.pdf
-  // (LSB on the right, MSB on the left.)
-  // TODO(Triang3l): Investigate this better, 4D53085B is the only known game
-  // that uses it (for lighting in certain places - one of easy to notice usages
-  // is the T-shaped (or somewhat H-shaped) metal beams in the beginning of the
-  // first mission), however the contents don't say anything about the channel
-  // order.
+  // (LSB on the right, MSB on the left.) 4D53085B, which uses the format for
+  // lighting in certain places - one of easy to notice usages is the T-shaped
+  // (or somewhat H-shaped) metal beams in the beginning of the first mission -
+  // reads guest-authored blocks, so its .x and .w swap, as do its .y and .z.
   uint4_xe row =
-      (((halfblocks.xxyy >> uint2_xe(3u, 11u).xyxy) & 1u) << 8u) |
-      (((halfblocks.xxyy >> uint2_xe(7u, 15u).xyxy) & 1u) << 24u) |
-      (((halfblocks.xxyy >> uint2_xe(2u, 10u).xyxy) & 1u) << 4u) |
-      (((halfblocks.xxyy >> uint2_xe(6u, 14u).xyxy) & 1u) << 20u) |
-      ((halfblocks.xxyy >> uint2_xe(1u, 9u).xyxy) & 1u) |
-      (((halfblocks.xxyy >> uint2_xe(5u, 13u).xyxy) & 1u) << 16u) |
-      (((halfblocks.xxyy >> uint2_xe(0u, 8u).xyxy) & 1u) << 12u) |
-      (((halfblocks.xxyy >> uint2_xe(4u, 12u).xyxy) & 1u) << 28u);
+      (((halfblocks.xxyy >> uint2_xe(3u, 11u).xyxy) & 1u) << 12u) |
+      (((halfblocks.xxyy >> uint2_xe(7u, 15u).xyxy) & 1u) << 28u) |
+      ((halfblocks.xxyy >> uint2_xe(2u, 10u).xyxy) & 1u) |
+      (((halfblocks.xxyy >> uint2_xe(6u, 14u).xyxy) & 1u) << 16u) |
+      (((halfblocks.xxyy >> uint2_xe(1u, 9u).xyxy) & 1u) << 4u) |
+      (((halfblocks.xxyy >> uint2_xe(5u, 13u).xyxy) & 1u) << 20u) |
+      (((halfblocks.xxyy >> uint2_xe(0u, 8u).xyxy) & 1u) << 8u) |
+      (((halfblocks.xxyy >> uint2_xe(4u, 12u).xyxy) & 1u) << 24u);
   row |= row << 1u;
   row |= row << 2u;
   return row;
@@ -856,49 +862,42 @@ uint4_xe XeDXT3AAs1111TwoBlocksRowToARGB4(uint2_xe halfblocks) {
   // Only 16 bits of half-blocks are used. X contains pixels 0123, Y - 4567 (in
   // the image, halfblocks.y is halfblocks.x + 8).
   // In the row, X contains pixels 01, Y - 23, Z - 45, W - 67.
-  // Assuming alpha in LSB and red in MSB, because it's consistent with how
-  // DXT1/DXT3/DXT5 color components and CTX1 X/Y are ordered in:
-  // http://fileadmin.cs.lth.se/cs/Personal/Michael_Doggett/talks/unc-xenos-doggett.pdf
-  // (LSB on the right, MSB on the left.)
-  // TODO(Triang3l): Investigate this better, 4D53085B is the only known game
-  // that uses it (for lighting in certain places - one of easy to notice usages
-  // is the T-shaped (or somewhat H-shaped) metal beams in the beginning of the
-  // first mission), however the contents don't say anything about the channel
-  // order.
+  // Plane c of a pixel is bit c of its nibble, plane 0 in the LSB, measured as
+  // described above XeDXT3AAs1111TwoBlocksRowToBGRA4 - the same nibble, packed
+  // into this variant's own texel layout.
   uint4_xe row =
-      (((halfblocks.xxyy >> uint2_xe(3u, 11u).xyxy) & 1u) << 4u) |
-      (((halfblocks.xxyy >> uint2_xe(7u, 15u).xyxy) & 1u) << 20u) |
-      (((halfblocks.xxyy >> uint2_xe(2u, 10u).xyxy) & 1u) << 8u) |
-      (((halfblocks.xxyy >> uint2_xe(6u, 14u).xyxy) & 1u) << 24u) |
-      (((halfblocks.xxyy >> uint2_xe(1u, 9u).xyxy) & 1u) << 12u) |
-      (((halfblocks.xxyy >> uint2_xe(5u, 13u).xyxy) & 1u) << 28u) |
-      ((halfblocks.xxyy >> uint2_xe(0u, 8u).xyxy) & 1u) |
-      (((halfblocks.xxyy >> uint2_xe(4u, 12u).xyxy) & 1u) << 16u);
+      ((halfblocks.xxyy >> uint2_xe(3u, 11u).xyxy) & 1u) |
+      (((halfblocks.xxyy >> uint2_xe(7u, 15u).xyxy) & 1u) << 16u) |
+      (((halfblocks.xxyy >> uint2_xe(2u, 10u).xyxy) & 1u) << 12u) |
+      (((halfblocks.xxyy >> uint2_xe(6u, 14u).xyxy) & 1u) << 28u) |
+      (((halfblocks.xxyy >> uint2_xe(1u, 9u).xyxy) & 1u) << 8u) |
+      (((halfblocks.xxyy >> uint2_xe(5u, 13u).xyxy) & 1u) << 24u) |
+      (((halfblocks.xxyy >> uint2_xe(0u, 8u).xyxy) & 1u) << 4u) |
+      (((halfblocks.xxyy >> uint2_xe(4u, 12u).xyxy) & 1u) << 20u);
   row |= row << 1u;
   row |= row << 2u;
   return row;
 }
 
 // Packs one pixel's four one-bit planes into the nibble that the two functions
-// above unpack them from - the exact inverse of their bit table. Xenia is both
-// the only producer of these bytes (the resolve that packs them) and their
-// only consumer (the texture load that unpacks them), so being self-inverse is
-// what matters: whatever the real Xenos plane order is, the shader that samples
-// the texture reads back the channel the resolve compared.
+// above unpack them from: channel c at bit c, which is both the hardware's
+// order and the exact inverse of their bit table. The host format row for
+// k_DXT3A_AS_1_1_1_1 pairs the format with the identity RGBA swizzle, so
+// channel 0 is the sampling shader's .x; the ARGB4 variant moves the whole
+// texel's nibbles, not the plane bits, so the same nibble serves both.
 //
-// Reading the table above: pixel 0 of a half-block row takes bits 3, 2, 1 and 0
-// of the half-block, and they land at `<< 8`, `<< 4`, `<< 0` and `<< 12` of the
-// packed texel, which for DXGI_FORMAT_B4G4R4A4_UNORM - blue in the low nibble,
-// then green, red and alpha, the order DXGI_FORMAT_B5G6R5_UNORM uses - are red,
-// green, blue and alpha. Pixels 1, 2 and 3 repeat it with bits 7...4, 11...8
-// and 15...12. So within a pixel's nibble the bit of channel c is bit 3 - c,
-// and the host format row for k_DXT3A_AS_1_1_1_1 pairs the format with the
-// identity RGBA swizzle, so channel 0 is the sampling shader's .x. The ARGB4
-// variant moves the whole texel's nibbles, not the plane bits, so the same
-// nibble serves both.
+// Being the inverse of the unpack is necessary but not sufficient, which is
+// why the order is the measured one rather than a convenient one: these bytes
+// have a second consumer that never goes through the unpack at all. 4D5308ED's
+// body-part base pass reads the very blocks this packs as a k_16_16_16_16
+// texture - one 64-bit texel per 4x4 block - and counts one plane's bits
+// across the block to decide whether to cull it. A plane written to the wrong
+// bit of the nibble is unobservable to the shaders that go through the unpack,
+// because pack and unpack cancel, and fatal to that one, which counts zero and
+// culls everything.
 uint XeDXT3AAs1111PixelToNibble(uint4_xe channel_bits) {
-  return (channel_bits.x << 3u) | (channel_bits.y << 2u) |
-         (channel_bits.z << 1u) | channel_bits.w;
+  return channel_bits.x | (channel_bits.y << 1u) |
+         (channel_bits.z << 2u) | (channel_bits.w << 3u);
 }
 
 // & 0x249249 = bits 0 of 24 bits of DXT5 alpha codes.

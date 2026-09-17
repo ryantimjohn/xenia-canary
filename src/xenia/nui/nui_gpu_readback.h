@@ -33,9 +33,6 @@ struct GpuReadbackPlan {
   bool enables_resolve_and_memexport() const {
     return enable_resolve && enable_memexport;
   }
-  bool leaves_anything_alone() const {
-    return resolve_configured || memexport_configured;
-  }
 };
 
 // Decides that plan from the settings as they stand:

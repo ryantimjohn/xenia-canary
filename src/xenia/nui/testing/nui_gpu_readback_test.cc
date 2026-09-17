@@ -25,7 +25,6 @@ TEST_CASE("The tracker turns both read-backs on from their defaults",
   CHECK_FALSE(plan.resolve_configured);
   CHECK_FALSE(plan.memexport_configured);
   CHECK(plan.enables_resolve_and_memexport());
-  CHECK_FALSE(plan.leaves_anything_alone());
 }
 
 TEST_CASE("A configured resolve read-back is left alone",
@@ -38,7 +37,6 @@ TEST_CASE("A configured resolve read-back is left alone",
   CHECK(plan.enable_memexport);
   CHECK_FALSE(plan.memexport_configured);
   CHECK_FALSE(plan.enables_resolve_and_memexport());
-  CHECK(plan.leaves_anything_alone());
 }
 
 TEST_CASE("A memexport read-back that is already on is left alone",
@@ -49,7 +47,6 @@ TEST_CASE("A memexport read-back that is already on is left alone",
   CHECK_FALSE(plan.enable_memexport);
   CHECK(plan.memexport_configured);
   CHECK_FALSE(plan.enables_resolve_and_memexport());
-  CHECK(plan.leaves_anything_alone());
 }
 
 TEST_CASE("Nothing is changed when both are already configured",
@@ -59,7 +56,6 @@ TEST_CASE("Nothing is changed when both are already configured",
   CHECK_FALSE(plan.enable_memexport);
   CHECK(plan.resolve_configured);
   CHECK(plan.memexport_configured);
-  CHECK(plan.leaves_anything_alone());
 }
 
 }  // namespace test

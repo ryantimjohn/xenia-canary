@@ -26,6 +26,11 @@ namespace {
 constexpr double kShiftToDepthSlope = -0.0030711016;
 constexpr double kShiftToDepthIntercept = 3.3309495161;
 
+// The relation above is in metres and every depth on this side of the API is
+// in millimetres, so the numerator of the one and the target of the other are
+// scaled by this.
+constexpr double kMillimetresPerMetre = 1000.0;
+
 // The largest shift MmToShiftApprox may return: one below kShiftNoReading,
 // so an approximated value is never mistaken for "no reading".
 constexpr uint16_t kShiftApproxMax = 0x7FE;
@@ -48,7 +53,7 @@ uint16_t ShiftToMmApprox(uint16_t shift) {
     // beyond that the sensor's shift range has no corresponding depth.
     return 0;
   }
-  const double mm = 1000.0 / denominator;
+  const double mm = kMillimetresPerMetre / denominator;
   if (mm > static_cast<double>(kMmMax)) {
     return 0;
   }
@@ -59,7 +64,8 @@ uint16_t MmToShiftApprox(uint16_t mm) {
   if (mm == 0 || mm > kMmMax) {
     return kShiftNoReading;
   }
-  const double target_denominator = 1000.0 / static_cast<double>(mm);
+  const double target_denominator =
+      kMillimetresPerMetre / static_cast<double>(mm);
   const double shift =
       (target_denominator - kShiftToDepthIntercept) / kShiftToDepthSlope;
   const long rounded_shift = std::lround(shift);

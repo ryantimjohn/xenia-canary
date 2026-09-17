@@ -100,8 +100,13 @@ class KinectNuiSystem : public NuiSystem {
   // Signalled by Shutdown() to get the worker out of its waits at once.
   void* shutdown_event_ = nullptr;
   // Set when the worker would not stop in time and was left running. Nothing
-  // it might still be using may be freed after that, this object included, so
-  // it is read from the thread that owns us as well as from our own.
+  // it might still be using may be freed after that, this object included.
+  // The thread that owns this object is the only one that touches it:
+  // Shutdown() writes it, and Shutdown(), the destructor and
+  // IsSafeToDestroy() read it. The abandoned worker never looks at it - it is
+  // stuck in a driver call, and nothing it does on the way out depends on
+  // this. Atomic so that an owner which shuts down on one thread and destroys
+  // on another still sees the store.
   std::atomic<bool> worker_abandoned_ = {false};
 
   // Touched by the worker thread only.

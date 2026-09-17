@@ -327,13 +327,13 @@ X_STATUS Emulator::Setup(
   // Add inputSystem to UI
   imgui_drawer_->LoadInputSystem(input_system_.get());
 
-  XELOGI("{}: Initializing NUI...", __func__);
+  XELOGI("NUI: initializing...");
   // Initialize the NUI (Kinect). Hosts that don't want one pass no factory and
   // run without a nui_system().
   if (nui_system_factory) {
     nui_system_ = nui_system_factory();
     if (!nui_system_) {
-      XELOGE("{}: Cannot initialize nui_system!", __func__);
+      XELOGE("NUI: cannot initialize nui_system!");
       return X_STATUS_NOT_IMPLEMENTED;
     }
   }
@@ -385,10 +385,10 @@ X_STATUS Emulator::Setup(
   }
 
   if (nui_system_) {
-    XELOGI("{}: Starting nui_system...", __func__);
+    XELOGI("NUI: starting nui_system...");
     result = nui_system_->Setup(kernel_state_.get());
     if (result) {
-      XELOGE("{}: Failed to setup nui_system!", __func__);
+      XELOGE("NUI: failed to setup nui_system!");
       return result;
     }
     XELOGI("NUI: system {} ready", nui_system_->name());

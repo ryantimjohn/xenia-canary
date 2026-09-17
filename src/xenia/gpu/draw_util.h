@@ -884,6 +884,20 @@ struct ResolveInfo {
 // is packed on the GPU like any other copy unless resolution scaling is on,
 // which is the one case the packing shader has no form for - see
 // ResolveCopyShaderIndex::kPack1bppPlanes.
+//
+// This is looser than what the render target caches actually do, and knowingly
+// so. They take the CPU fill only when ResolveInfo::IsOneBitPlanePack() also
+// holds, which additionally requires a non-empty block rectangle - and
+// GetResolveInfo establishes one only for a k_DXT3A_AS_1_1_1_1 destination
+// that is not an array and starts at its own origin. A scaled kConstantOne
+// resolve to any other destination therefore runs an ordinary GPU copy whose
+// read-back this predicate silently skips, leaving the guest reading whatever
+// was in its destination before. No known title issues one: 4D5308ED, the only
+// title observed to resolve kConstantOne at all, always targets
+// k_DXT3A_AS_1_1_1_1 at the origin. Closing the gap properly means having
+// Resolve() report the branch it took back to the caller, the way it already
+// reports written_scaled_out - a bigger change than the gap is worth while it
+// is unreachable.
 inline bool IsCpuFilledConstantOneResolve(const RegisterFile& regs,
                                           bool draw_resolution_scaled) {
   return draw_resolution_scaled &&
@@ -915,6 +929,12 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
 // copy_dest_extent_length is not zero.
 void WriteConstantOneResolve(const ResolveInfo& resolve_info,
                              const Memory& memory, SharedMemory& shared_memory);
+
+// Says once, for the whole run, that a resolution-scaled one-bit-plane resolve
+// is being approximated by WriteConstantOneResolve. Every backend that takes
+// that fallback reports the same thing, so the message lives here rather than
+// once per backend.
+void ReportScaledOneBitPlaneFill();
 
 // Returns log2 of the resolve copy destination texel size in bytes for the
 // destination info previously returned by a render target cache Resolve (with

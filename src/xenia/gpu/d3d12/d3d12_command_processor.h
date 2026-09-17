@@ -431,6 +431,12 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // as when there are unfinished graphics pipeline creation requests that would
   // need to be fulfilled before actually submitting the command list.
   bool CanEndSubmissionImmediately() const;
+  // Closes the open submission, if there is one, before awaiting - silently,
+  // and returning true either way. Anything already recorded into the deferred
+  // command list is executed by that close, so a caller that records more
+  // commands afterwards must re-open a submission first; awaiting twice within
+  // one guest command silently loses everything recorded after the first await
+  // (investigation 22).
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionCompletion(GetCurrentSubmission());
     return GetCompletedSubmission() + 1u >= GetCurrentSubmission();

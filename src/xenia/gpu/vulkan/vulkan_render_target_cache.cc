@@ -1151,15 +1151,9 @@ bool VulkanRenderTargetCache::Resolve(
     // implemented as before the per-channel compare beside it was known - the
     // occupancy mask a title packs this way then reads as fully occupied.
     // Nothing in the fill is specific to this backend, so it lives in
-    // draw_util and both backends run the same code.
-    static bool scaled_fill_reported = false;
-    if (!scaled_fill_reported) {
-      scaled_fill_reported = true;
-      XELOGW(
-          "Resolve to one-bit planes with resolution scaling: approximating "
-          "the per-channel compare by setting every plane, as there is no "
-          "resolution-scaled packing shader");
-    }
+    // draw_util and both backends run the same code - including the warning,
+    // which would otherwise be duplicated verbatim in each of them.
+    draw_util::ReportScaledOneBitPlaneFill();
     draw_util::WriteConstantOneResolve(resolve_info, memory, shared_memory);
     written_address_out = resolve_info.copy_dest_extent_start;
     written_length_out = resolve_info.copy_dest_extent_length;

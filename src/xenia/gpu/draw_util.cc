@@ -1691,6 +1691,18 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
 }
 XE_MSVC_OPTIMIZE_REVERT()
 
+void ReportScaledOneBitPlaneFill() {
+  static bool scaled_fill_reported = false;
+  if (scaled_fill_reported) {
+    return;
+  }
+  scaled_fill_reported = true;
+  XELOGW(
+      "Resolve to one-bit planes with resolution scaling: approximating the "
+      "per-channel compare by setting every plane, as there is no "
+      "resolution-scaled packing shader");
+}
+
 void WriteConstantOneResolve(const ResolveInfo& resolve_info,
                              const Memory& memory,
                              SharedMemory& shared_memory) {

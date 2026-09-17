@@ -106,15 +106,38 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
 
 ### Where the title stands today
 
-`NuiInitialize` succeeds and frames flow (run `t7kinect` in the Kinect plan
-workspace): the ST database inflates through the `LDI*` exports (691 blocks,
-22,614,016 bytes), 0x2B003 is sent, the identity init registers its features
-and its callback, the runtime reaches `XamXStudioRequest(769)` and its camera
-state probe is answered with state 4. It then runs the configuration
-(27, 24, 33, 13, 14, 25 and the asynchronous 35; it did not send 15 in that
-run), queues its four depth and four colour buffers, and the kernel completes
-each of them with a converted host frame -- 3277 depth frames in 110 seconds,
-one per sensor frame and none dropped.
+**The title tracks a player and plays its whole play-space setup sequence.**
+
+`NuiInitialize` succeeds and frames flow: the ST database inflates through the
+`LDI*` exports (691 blocks, 22,614,016 bytes), 0x2B003 is sent, the identity
+init registers its features and its callback, the runtime reaches
+`XamXStudioRequest(769)` and its camera state probe is answered with state 4.
+It then runs the configuration (27, 24, 33, 13, 14, 25 and the asynchronous 35,
+and 15 in most runs), queues its four depth and four colour buffers, and the
+kernel completes each of them with a converted host frame -- one per sensor
+frame and none dropped, 3277 in 110 seconds on the sensor and about 29 a second
+on a replay.
+
+The title's own skeletal tracker then runs on those frames. It segments the
+recorded person out of its background model, fits a skeleton, reaches
+`eTrackingState == 2`, publishes the frame to xam with message 0x2B002, and its
+`USpringfieldPlayerManager` binds the tracked skeleton to one of its two player
+feeds. With the feed bound the title leaves "IS ANYBODY THERE?" and walks the
+setup sequence on its own, with no input of any kind: `FACE THE SENSOR!` ->
+`IF SPACE ALLOWS, TWO PLAYERS CAN PLAY SIDE-BY-SIDE!` ->
+`LET'S FIGURE OUT HOW MUCH ROOM YOU HAVE!` -> a live top-down play-space
+diagram carrying a player token that follows the recorded person and a green
+dwell ring that fills over about ten seconds ->
+`MOVE BACK AS FAR AS YOU CAN.` -> `YOU HAVE SELECTED: GOOD SPACE! ONE PLAYER AT
+A TIME.` and then the same page with the two patch buttons `TRY FOR "BEST"` and
+`PLAY IN "GOOD"`, which is where it waits. **No player silhouette and no hand
+cursor is ever drawn** on any of those pages, and after the first bind the
+title asks xam for nothing new -- not one message id and not one export appears
+that was not already being called before it.
+
+What is not yet covered is a live session with a person in front of a real
+sensor; everything above was observed on a recording (see "Recording and
+replaying a session" and "Known limitations").
 
 One more request appears in a sensor run: **code 36** (0x24), the read-back
 counterpart of code 35. Both senders are inside the colour auto-exposure
@@ -149,7 +172,7 @@ unaffected.
 | export | signature (from the call sites) | behaviour |
 |---|---|---|
 | `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The title only looks at bits 0x2 and 0x4 of `status` (see below), which xenia never sets, so the call can land before or after the sensor becomes ready with the same outcome. |
-| `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); `X_ERROR_FILE_NOT_FOUND` if the path does not resolve, `X_ERROR_ALREADY_EXISTS` if the root is in use. |
+| `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); every failure is `X_ERROR_FILE_NOT_FOUND` -- a path that does not resolve, a root that is already in use, a missing root name or path, a directory, or a copy that could not be staged (`xam_content.cc:544-575`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, keeps it in `NuiState` (`tilt_callback()`) and logs it under `nui_log_messages`, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
 | `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with an accelerometer that reads back as the host sensor's tilt angle, keeping the caller's size and signature (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
@@ -176,11 +199,13 @@ title's wrapper (0x831aefe0) discards the return value and returns only
 path through 0x82a5fd30 and returns without setting up NUI) and `status & 0x4`
 (0x82b04324: `XamShowNuiHardwareRequiredUI(1)` unless the `NOCAMERA` setting is
 present). No other field is read by this title. From xenia's notes on the xam
-decompile (`xam_nui.cc`, `nui_state.h`): `unk1` and `unk2` receive the NTSTATUS
-of xam's camera (`PsCamDeviceRequest`) and microphone-array
-(`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active and
-takes the values 0x1, 0x4 and 0x40 elsewhere. The meaning of `unk0`, `unk4`,
-`unk5` and of the status bits other than 0x2/0x4 is unknown.
+decompile (`xam_nui.cc:88-97`, `nui_state.h:40-51`): `unk1` and `unk2` receive
+the NTSTATUS of xam's camera (`PsCamDeviceRequest`) and microphone-array
+(`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active,
+and one branch ors it with 0x40 or 0x44. Those three are what the notes
+support; an earlier reading of them that listed "0x1, 0x4 and 0x40 elsewhere"
+as observed values was a guess and has been dropped. The meaning of `unk0`,
+`unk4`, `unk5` and of the status bits other than 0x2/0x4 is unknown.
 
 ### The tilt status word
 
@@ -233,17 +258,62 @@ xenia therefore synthesizes an accelerometer rather than blanking the block
 `accel_x = 0`, `accel_y = round(981 * cos(angle))`,
 `accel_z = round(981 * sin(angle))` for the angle the host sensor reports, with
 the caller's size and signature kept and `status_flags = 0`. Only the ratio of
-the two legs reaches the driver's `atan2`, so the 981 is arbitrary - it is one
-gravity in milli-g, large enough that rounding costs under a tenth of a degree
-- and the one thing that could be wrong is a sign, which the unit tests pin by
+the two legs reaches the driver's `atan2`, so the 981 is arbitrary: it is one
+gravity in milli-g, large enough that rounding costs under a tenth of a degree.
+The one thing that could be wrong is a sign, which the unit tests pin by
 running the driver's own `atan2` over every angle in [-27, 27].
+
+**[inference]** Which leg is which, and what a non-zero `status_flags` means,
+are read out of the driver's arithmetic rather than measured on a console:
+`accel_y` is the cosine leg at +0x24 and `accel_z` the sine leg at +0x28
+because that is what the driver's `atan2(block[+0x28], block[+0x24])` needs to
+yield the elevation it then compares with its own command, and the flag values
+above come from the constants the driver returns, not from a sensor that was
+ever seen to set them. xenia reports 0 for all of them. A real-sensor run
+logged with `--nui_log_messages=true` -- the `SetAngle` census and whether the
+title's hint box appears -- is the check that would confirm both.
 
 Blanking the block was worth a round of its own: it made the measured angle
 `atan2(0, 0) = 0` whatever the sensor did, so the driver could never settle at
 a non-zero target. Kinect Adventures commanded the motor nine times in a 150 s
 replay - five of them the clamped 27 - and put up the "PRESS (X) ... TO LAUNCH
 THE KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint; on a console the motor
-would have been driven into its end stop again and again.
+would have been driven into its end stop again and again. That hint box is a
+periodic hint and not an indicator of the driver looping, so it reappears in
+runs made after the fix: do not read it either way.
+
+#### The block's second consumer: the skeleton frame's gravity vector
+
+The auto-tilt driver is not the only thing that reads this block, and the other
+reader matters much more to whether a title accepts a player.
+
+`0x82d2d460` turns the same three accelerometer longs into
+`normalize(-accel_x, accel_y, accel_z)` and the frame-processing path writes it
+into every published skeleton frame as `vNormalToGravity` (`frame+32`,
+`0x82d23234`) -- the message 0x2B002 field this document lists as
+"normal-to-gravity". Kinect Adventures' own join classifier (`0x82b716b0`)
+measures its body- and head-offset cues *perpendicular to that vector* (see
+"Playing", under Running). So the angle xenia reports does not merely tell the
+runtime where to stop the motor: it defines which way is down for the title's
+skeleton geometry.
+
+For a real sensor that is exactly right -- the motor moves, the depth image
+moves with it, and the angle xenia reports is the angle it was driven to. For a
+**replay** it is a trap: the recorded depth frames carry the pitch the sensor
+physically had when they were recorded and cannot follow a motor, while the
+replay backend answers "where are you?" with the angle the title last commanded
+(`replay_nui_system.cc:312-325`). A recording is therefore faithful only while
+the replayed tilt matches the pitch it was made at, and
+`--nui_tilt_override=<deg>` is how to hold it there. See "Recording and
+replaying a session".
+
+One consequence of setting the override, worth knowing before it surprises
+anybody: with the reported angle pinned, the runtime's auto-tilt driver never
+sees its command obeyed, so it keeps re-issuing
+`XamNuiCameraElevationSetAngle` (8 commands in 180 s at -12, 5 at +27, 6 with
+no override). That is harmless on a replay, where the backend only records the
+requests. The override is a replay and diagnostic tool and should never be set
+for a live sensor, where it would pin the axis while the motor moves.
 
 ## Block decompression: the `LDI*` exports
 
@@ -328,7 +398,7 @@ sequence number already in guest memory when the call is made.
 | 27 | configuration step 1 | `{27, ...}` with `+28` = 1 plus 2 when the flags have 0x40 | enable streams: bit 0 depth, bit 1 640x480 colour |
 | 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
-| 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want |
+| 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want. xenia calls this request `kNuiCameraRequestGetRawToDepthTable` and logs it as `get raw-to-depth table` (`nui_camera_request.h`, `NuiCamera::HandleGetRawToDepthTable`); it is the table the title's shaders call `g_SamplerShiftToDepth`, and it is not the depth calibration of codes 11/14 |
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
 | 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth calibration as a table; see "Calibration" |
 | 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
@@ -407,15 +477,22 @@ dwords; the completion routine at +20, the 0x80000000 stream flag at +28, the
 ### Pixel format
 
 The ring holds 16-bit values that the ST shaders turn into depth through the
-8192-entry lookup texture at `g+8648` (`g_SamplerShiftToDepth`), so a raw
-value is a **table index below 8192**: the sensor's raw disparity ("shift"),
-which is 11 bits (0..2047) on a Kinect. The packed 11-bit frame size
-(0x67200 = 640 x 480 x 11 / 8) confirms 11 significant bits per pixel. How the
-11 bits sit inside the 16-bit slot (low-aligned, or shifted) has not been
-observed; the table lookup makes low-aligned the natural reading, and the
-remap loop indexes the table with the raw value itself, so xenia writes the
-index low-aligned (`xe::nui::kLutIndexSlotShift`). Orientation is row-major
-640x480 (the texture width is 307,200 texels of 4 pixels).
+8192-entry lookup table whose data pointer sits at `g+8760` and whose texture
+header at `g+8764` is bound to sampler 3 -- the **code-24 raw-to-depth table**,
+and the table the title's own shaders call `g_SamplerShiftToDepth`
+(`ShadePixelUpfilter` and `ShadePixelDepthOnly` are the only two that declare
+it; the sampler assignment is read out of the image's CTABs). It is **not**
+`g+8648`, which the title declares as `g_SensorDepthToRegistrationXShift` on
+the colour-registration path; an earlier reading of this document had the two
+slots' names the other way round. So a raw value is a **table index below
+8192**: the sensor's raw disparity ("shift"), which is 11 bits (0..2047) on a
+Kinect. The packed 11-bit frame size (0x67200 = 640 x 480 x 11 / 8) confirms 11
+significant bits per pixel. How the 11 bits sit inside the 16-bit slot
+(low-aligned, or shifted) has not been observed; the table lookup makes
+low-aligned the natural reading, and the runtime's own remap loop indexes the
+table with the raw value itself, so xenia writes the index low-aligned
+(`xe::nui::kLutIndexSlotShift`). Orientation is row-major 640x480 (the texture
+width is 307,200 texels of 4 pixels).
 
 The ring is also bound as a `k_16_16_16_16` texture whose format word
 (0x1A22005A) has endianness 1 = 8-in-16, i.e. the GPU byte-swaps every
@@ -426,19 +503,89 @@ constant also has `sign = kUnsigned` and `num_format = 1`, so a raw value
 reaches the shader as a plain integer 0..65535 with no player-index field in
 it; ST adds the player index downstream.
 
-**The three 8192-entry lookup textures are fetched as *signed* integers.**
-The two depth tables (`g+8652`, `g+8708`) are created with format word
-0x1A22AA58, whose four sign fields are all `kSigned`, and the remap table
-(`g+8764`) with 0x1A220058. So a table entry arrives at the shader as a value
-in -32768..32767: **32767 is the ceiling, not 65535**, and the runtime's own
+**Two of the three 8192-entry lookup textures are fetched as *signed*
+integers, and the third is not.** The two registration tables (`g+8652`,
+`g+8708`) are created with format word 0x1A22AA58, whose four sign fields are
+all `kSigned`; the raw-to-depth table the code-24 answer fills (`g+8764`) is
+created with 0x1A220058, whose sign fields are zero, i.e. **unsigned** -- which
+is what the tracker's own unsigned `lhzx` load of the same table expects. So an
+entry of the *registration* pair arrives at the shader as a value in
+-32768..32767: **32767 is the ceiling there, not 65535**, and the runtime's own
 "no reading" marker 0x8000 (0x82d239a4, stored at 0x82d239f0) is simply the
 most negative integer rather than a separate flag bit. The code-11 builder
-confirms it by sign-extending each entry with `extsh` (0x82d237ec).
+confirms it by sign-extending each entry with `extsh` (0x82d237ec). That
+ceiling is the constraint on the calibration unit below; it says nothing about
+the code-24 table, whose constraint is the tracker's: unsigned, 1..3999
+millimetres, 0 = no reading.
 
-The lookup table's contents are built by the runtime from the calibration
-answer, so xenia controls both sides: it delivers the table index for a
-millimetre reading (`xe::nui::LutIndexFromDepthMm`) and hands back parameters
-whose table maps that index to the same millimetres.
+Both sides of the raw encoding are therefore decoded rather than open: the byte
+order comes from the ring's own fetch constant and the index placement from the
+table lookup the tracker performs, and xenia controls both ends of it -- it
+delivers the table index for a millimetre reading
+(`xe::nui::LutIndexFromDepthMm`) and answers code 24 with the table that maps
+that index back to the same millimetres (`xe::nui::LutDepthTableEntry`).
+
+### `k_DXT3A_AS_1_1_1_1`: the plane order, and the compare-and-pack resolve
+
+The tracker's classification passes do not write an ordinary colour surface.
+They resolve into `k_DXT3A_AS_1_1_1_1`, a DXT3 alpha block reused as **four
+one-bit planes**: each 4x4 block is 64 bits, one nibble per pixel, one bit of
+the nibble per plane. Getting the bit order wrong costs nothing visible and
+everything functional, so it is worth stating exactly.
+
+**Plane `c` is bit `c` of the pixel's nibble** -- plane 0 in the LSB, planes 1,
+2 and 3 at bits 1, 2 and 3. Plane 0's position is **measured**: the body-part
+vertex shader `E6997924C033DF9E` reads the destination back as
+`k_16_16_16_16` and runs sixteen `trunc(2 * frac(lane * c5.k))` bit tests over
+four 16-bit lanes with
+`c5 = (2^-1, 2^-5, 2^-9, 2^-13)` (dumped live as
+`3F000000 3D000000 3B000000 39000000`), i.e. bits 0, 4, 8 and 12 of each lane =
+**bit 0 of every one of the block's sixteen nibbles**. Planes 1-3 are a strong
+**[inference]** from the consumer: the classify pass forms
+`label = x + 2y + 4z + 8w` out of the four planes, so the nibble read as a
+4-bit integer *is* the label, which is what "a 4-bit class id split into four
+one-bit planes" means. Only the plane-to-bit column is pinned; the
+lane-to-row and nibble-to-column arrangement is xenia's existing one, which no
+shader in this title can see. xenia had plane `c` at bit `3 - c` until commit
+`4e7b0aa39`; under the old order the vertex shader's population count was zero
+on every block and its `cndeq` substituted a QNaN into every vertex, killing
+all 600 primitives before the clipper.
+
+**How the planes get written: copy command 2 into a one-bit destination.** The
+guest programs `RB_COPY_CONTROL.copy_command = kConstantOne` (2) with a
+`k_DXT3A_AS_1_1_1_1` destination, which on hardware is not a constant fill at
+all but a **compare-and-pack**: each source channel is compared against a
+reference byte under a per-channel function and the boolean result becomes that
+channel's plane bit. Three registers carry it, and only this copy programs
+them:
+
+| register | this title's value | meaning |
+|---|---|---|
+| `RB_COPY_FUNC` | `0x00001111` | four `kLess`, one nibble per channel |
+| `RB_COPY_REF` | `0x80808080` | reference byte 128 per channel |
+| `RB_COPY_MASK` | `0xFFFFFFFF` | all eight source bits per channel |
+
+The operand order is `reference function source`, inferred from this title
+alone: its producer writes only 0.0 and 1.0 and its classifier needs a 1.0
+channel to come out 1, which is `128 less-than 255` and not `128 less-than 0`.
+xenia implements the compare in `resolve_pack_1bpp.xesli`
+(`XeResolvePack1bppPlaneBit` / `XeResolvePack1bppNibble`), reading the three
+registers through their `reg::RB_COPY_FUNC` / `_REF` / `_MASK` unions in
+`draw_util.cc` so the layout the shader decodes has one C++ declaration to
+drift from.
+
+**Which blocks are written** comes from the scissor, not from the copy
+registers: the destination addresses 4x4 blocks while `RB_COPY_DEST_PITCH`
+carries the *padded storage* extent and the vertex-derived rectangle counts
+pixels, so neither describes the covered blocks. xenia takes the rasterized
+area and rounds it **up** to whole blocks -- `(n + 3) >> 2` on each axis, since
+a block is the smallest addressable unit and a partly covered block is only
+reachable by packing all of it -- then bounds `blocks_x` by
+`RB_COPY_DEST_PITCH`'s pitch and by the EDRAM surface pitch, and `blocks_y` by
+`RB_COPY_DEST_PITCH`'s height alone, the EDRAM surface having no height to
+bound it with. The write therefore stays inside the destination's own
+allocation but can reach into its padding (see "Known limitations" for the
+FGDataHi case, and the open question below).
 
 ### Calibration source
 
@@ -488,15 +635,18 @@ Two paths, chosen by the code-13 version answer:
   the shader constants at `g+8568..g+8644` from the remaining parameters
   (0x82d23a98..0x82d23e60 via 0x82d20b98).
 
-Both paths therefore produce depth in units of 1/16 of whatever unit the
+Both paths therefore produce their table in units of 1/16 of whatever unit the
 parameters use, and an entry is read back signed, so the unit cannot be
 millimetres: `mm * 16` caps the sensor at 2047.9 mm and makes 4000 mm arrive
-as -1536. xenia uses **centimetres** (`kLutUnitsPerMm = 0.1`), which puts
-4000 mm at 6400, a quarter of the ceiling, while still resolving 1/16 cm =
-0.625 mm. Any unit of at least 1.96 mm would fit; centimetres are deduced from
-the ceiling and from the millimetres the NUI skeleton API works in
-(the runtime converts the floor plane's W from mm to m at 0x82d23230), not
-observed. `XamNuiGetDepthCalibration` is not imported by this title.
+as -1536. xenia uses **centimetres**, and the one line in the tree that
+expresses that choice is `constexpr double kLutUnitsPerMm = 0.1;`
+(`src/xenia/nui/nui_depth_convert.h:82`), which every one of `kLutCalibration`'s
+parameters is derived from. It puts 4000 mm at 6400, a quarter of the ceiling,
+while still resolving 1/16 cm = 0.625 mm. Any unit of at least 1.96 mm would
+fit; centimetres are deduced from the ceiling and from the millimetres the NUI
+skeleton API works in (the runtime converts the floor plane's W from mm to m at
+0x82d23230), not observed. `XamNuiGetDepthCalibration` is not imported by this
+title.
 
 xenia answers code 13 with version 5.1 and therefore takes the code-14 path.
 Folding `k`, `w` and `h` into the expression leaves `LUT[i] = A - B/i`, a
@@ -506,10 +656,10 @@ raw values 2000..3999: the far end halfway up the range is what makes the
 widest table step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm at
 400 mm. Raw 0 and anything from 4000 up are "no reading" through the runtime's
 own remap rule; raw values at or below 326 would overflow the 16-bit entry,
-and the encoder never produces one - its window starts at 2000. The values are `a = 1`, `b = -30007.50375187594`,
-`c = -320.2800900450226`, `d = 0.1`, `w = 640`, `h = 480` (`c` and `d` carry
-the centimetre unit; `b` does not, because it multiplies `d`), and the
-registration integers the
+and the encoder never produces one - its window starts at 2000. The values are
+`a = 1`, `b = -30007.50375187594`, `c = -320.2800900450226`, `d = 0.1`,
+`w = 640`, `h = 480` (`c` and `d` carry the centimetre unit; `b` does not,
+because it multiplies `d`), and the registration integers the
 runtime turns into shader constants are zeroed, because nothing is known about
 them. Zeroing them is safe: the helper that turns them into the twenty
 constants at `g+8568`/`g+8608` (0x82d20b98) is multiply-and-add only, with no
@@ -533,21 +683,176 @@ broadcasts the hardware notification with 1 (ready) / 0 when the backend's
 status changes; nothing in the title waits for it before initialising NUI
 (that is gated on `NuiInitialize`, above).
 
+### The engagement chain: from a tracked skeleton to an engaged player
+
+Delivering frames is not enough for a title to accept a player. Kinect
+Adventures runs a chain of its own on top of them, and three of its links pass
+through xam. They are worth knowing because each of them can silently stop the
+title on its attract page with nothing wrong in the log.
+
+**1. 0x2B002 must be answered `X_E_SUCCESS`, never `0x8301000B`.** The runtime
+reads the return of the HUD skeleton-frame message as "has the system HUD taken
+this skeleton?": `0x8301000B` sets `[g+96] = 1` (0x82d35ad8) and the title's own
+skeleton processing stops for as long as it is set, because a console in that
+state has the guide open over the game. xenia answers `X_E_SUCCESS`, which is
+what a console with the guide closed behaves like, and the title keeps its
+skeletons. This is not an open question; it is a decision, and the wrong answer
+costs the entire tracker.
+
+**2. `XamNuiCameraElevationGetAngle`'s two outputs must not be swapped.** The
+first is the angle, the second a tilt status bitfield (see "The tilt status
+word"). The title's engagement state machine (0x82a5f578) polls it every frame
+and tests **bit 0x2** of the second output: if it is set, the machine is forced
+into state 4 ("check the sensor") and the decay timer that would let it fall
+back to 0 is reset every frame -- and the "a tracked skeleton was found"
+transition is gated on the state being 0 (0x82a5f6dc-0x82a5f6f0), so a tracked
+skeleton is discarded for as long as the bit is set. A second consumer tests
+bit 0x1 and gives up for the frame (0x82a596b8). Writing the angle into the
+second parameter was worth a whole round of confusion: once the title's own
+tilt driver commanded -25, every poll read `0xFFFFFFE7`, whose bits 0 and 1 are
+both set, and the machine could never leave state 4. xenia writes the angle to
+the first and `kNuiTiltStatusOk` (0) to the second.
+
+**3. The auto-tilt driver has to be able to settle.** It is the NUI runtime's,
+not the title's, and it closes its loop on the tilt status **block**, not on
+the reported angle -- see "The tilt status block". A block xenia leaves blank
+makes the measured angle `atan2(0, 0) = 0` forever, so the driver re-commands
+the motor without end. Nothing on the bind path reads the driver's state
+directly, but the same block feeds the skeleton frame's gravity vector, which
+the join classifier does read.
+
+**What actually binds a player feed is title-internal.** The gate the
+engagement object watches (`[obj+60]`, `[obj+61]` at 0x83ABA010) has exactly
+two writers in the image: `USpringfieldPlayerManager::BindPlayerToFeed(idx)`
+and `UnbindFeed(idx)`. Neither they nor their call sites read a `XamNui*`
+result, a message answer, a notification or the tilt. A feed binds when
+
+* the title's **own** per-feed skeleton copy (`0x83AD2790 + 480*i`, gated on the
+  frame-valid byte at `0x83AD2750`) holds `eTrackingState == 2`
+  (`FeedHasTrackedSkeleton`), **and**
+* there is a join request on that feed, **and**
+* the play-space test at `0x82b732d8` passes -- a distance window applied to the
+  feed's smoothed distance curve, followed by the disengagement classifier
+  `0x82b716b0` whose cues are described under "Playing".
+
+So xam's contribution is exactly these three: answer 0x2B002 with success, keep
+the tilt status word's bits clear, and report a tilt the runtime can settle on.
+Everything after that is the title's own arithmetic over the skeletons its
+tracker fits out of the depth frames.
+
 ## Running
+
+**Install the Kinect for Windows Runtime v1.8 first.** The backend binds to
+`Kinect10.dll` at run time with `LoadLibraryW`, so the *runtime* is what a user
+needs -- the Kinect for Windows **SDK** is not required to build xenia and
+nothing in the tree includes an SDK header (`kinect_api.h` declares the entry
+points the backend resolves by name). With the runtime missing, the log says
+so plainly: `NUI: Kinect10.dll could not be loaded. Install the Kinect for
+Windows runtime, or pick another backend with --nui.` A Kinect for Xbox 360
+sensor also needs its PC power/USB adapter; the runtime's own driver is what
+enumerates it.
 
 ```
 xenia_canary.exe <iso> --nui=kinect --nui_log_messages=true --log_level=3 --log_mask=10
 ```
 
-`--nui=any` (default) uses a Kinect for Windows sensor when the SDK runtime
+`--nui=any` (default) uses a Kinect for Windows sensor when the runtime
 (`Kinect10.dll`) and a sensor are present and the nop backend otherwise;
-`--nui=nop` never touches hardware; `--nui=kinect` aborts startup if the sensor
-cannot be opened. `--nui_log_messages=true` logs every NUI export call, every
+`--nui=nop` never touches hardware; `--nui=kinect` **aborts startup** if the
+runtime or the sensor cannot be opened, rather than degrading to nop, so that a
+run meant to exercise hardware cannot quietly become one that does not.
+`--nui_log_messages=true` logs every NUI export call, every
 0x2Bxxx/0x2Cxxx message with a hex dump of its buffer, every `XamContentOpenFile`
 and every camera request (code 0 only when its answer changes, because the
 runtime polls it every 30 ms). `--nui_show_depth_preview=true` shows the host
-depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt and
-`--nui_allow_tilt=false` ignores tilt requests.
+depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt (a replay and
+diagnostic tool -- see "The tilt status block") and `--nui_allow_tilt=false`
+ignores tilt requests.
+
+The depth preview overlay also carries two status lines read out of the kernel
+state: a camera line with the frame and request counters, and a `Tracker:` line
+built from the last 0x2B002 message -- the six skeleton slots' tracking states
+and ids, the two engaged ids and the floor clip plane to two decimals. Before
+any skeleton frame has arrived it reads `Tracker: no skeleton frame yet` rather
+than six zeroes, which would be indistinguishable from "nobody is there".
+
+**The dashboard's Kinect switch is honoured, and no longer faked.** Two retail
+flags in xconfig are involved and they are not symmetrical:
+
+* `KinectInitialized` is **set by xenia** the first time a backend reports a
+  sensor ready (`NuiState::MarkKinectInitialized`), which is what the console
+  does after a successful sensor setup. It is a record, not a control.
+* `KinectDisabled` is **read by xenia** on every presence test
+  (`NuiState::IsDevicePresent`): with it set, a genuinely attached sensor is
+  hidden from the guest, exactly as the dashboard's switch does on a console.
+
+The earlier behaviour -- the xconfig checkbox synthesising a sensor that is not
+there -- is gone. Presence means a backend with a sensor; the flags can only
+hide one.
+
+### Playing
+
+Reaching the play-space page is not the same as being accepted on it. Kinect
+Adventures runs a **disengagement classifier** (`0x82b716b0`) that scores ten
+skeleton-geometry curves against its own settings thresholds, and because
+`[settings+556] = 1`, **one cue past its threshold refuses the join** -- there
+is no vote.
+
+The two that decide it in practice are both the same measurement with a
+different lever arm: the horizontal displacement -- perpendicular to the
+skeleton frame's gravity axis -- of the **spine** joint, and of the **head**
+joint, from the midpoint of the two foot joints, each divided by the torso
+length. The thresholds are **0.8** and **1.1** torso-lengths, which for a 0.47 m
+torso is about **38 cm** and **52 cm** of horizontal displacement between the
+feet and the navel or the head. A person standing upright reads near zero on
+both; a person leaning, lunging, or standing with the feet well in front of or
+behind the torso reads high.
+
+**So does a person standing perfectly straight while the gravity axis is
+wrong**, and that is the whole reason this belongs in the run instructions. The
+axis is the skeleton frame's normal-to-gravity vector, which the NUI runtime
+derives at `0x82d2d460` from the tilt status block's accelerometer -- that is,
+from the angle xenia reports. On a live sensor that angle is where the motor
+actually went, so the axis and the depth image agree. On a **replay** it is the
+angle the title commanded, while the recording carries whatever pitch its
+sensor physically had; for `person_walk.xdepth` that is about -12 degrees, and
+every degree of disagreement tips the whole body sideways in the cue's eyes.
+That, and nothing else, is why the replay used to refuse: with
+`--nui_tilt_override=-12` the two cues collapse to about **0.2-0.5**, which is
+what a level, freely tilting sensor gives a live player.
+
+What to tell a user setting one up, then:
+
+* **Put the sensor where it can move.** Level side to side, on a flat
+  unobstructed surface, nothing in front of or under the tilting head, and
+  **0.6-1.2 m** high. The title commands the motor to ±20-27 degrees while it
+  looks for the play space; it must be free to get there.
+* **Stand back far enough that the feet are in frame.** Both cues are measured
+  *from the midpoint of the two feet*: **2.0-2.5 m** from the sensor, facing it
+  squarely, the whole body and both feet inside the depth image.
+* **Stand up straight, weight even, feet under the hips.** Not leaning, not
+  lunging, not with one foot far forward.
+* **Stand still while the tilt motor settles** after each of the title's
+  commands.
+* **No gesture is needed and no prompt is waited for.** The play-space page
+  advances on its own dwell timer once the feed is bound.
+* **If the play-space page keeps refusing, re-aim the sensor a few degrees**
+  rather than moving further away. Distance matters only because it is what
+  puts the feet in frame; the distance cue itself never fired in 261 refused
+  samples.
+
+Two things the cues are *not*: the refusals are not caused by the clipped lower
+body and not by the depth calibration. Both were tested and refuted -- the cues
+are a ratio of two lengths from the same skeleton, so any uniform scale error
+cancels exactly, and the head/body ratio stayed at the body's own proportion
+throughout rather than moving toward the 1.0 a mis-placed foot reference would
+give.
+
+The attract page's "PRESS (X) ... KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT"
+hint is a **periodic hint box**, not an indicator that the auto-tilt driver is
+looping. It appears and disappears on its own schedule in runs made both before
+and after the tilt-status work, so do not read its presence or its absence as
+evidence of anything.
 
 ### GPU read-back
 
@@ -563,10 +868,13 @@ Xenia therefore turns both on by itself, once, when a title registers its
 skeletal-tracking runtime with message 0x2B003. Nothing else triggers it, so a
 title that never sends that message is emulated exactly as before.
 
-**The change lasts for the session only.** It is never written to the config
-file, so the next title is back to whatever the config says, and running a
-Kinect title once does not leave every other title paying the GPU-CPU
-synchronisation these two settings cost.
+**The change lasts for the process, and it is never written to the config
+file.** So the next *launch* of xenia is back to whatever the config says, and
+running a Kinect title once does not leave every other title paying the GPU-CPU
+synchronisation these two settings cost. A title opened into the **same running
+process** after a Kinect title, though, inherits the raised values: nothing
+resets them on title teardown, and `Emulator::TerminateTitle` would be the place
+to do it if that ever matters.
 
 **How to keep your own choice.** Xenia cannot tell a setting the user chose
 from one nobody touched - no cvar records where its value came from - so what
@@ -618,8 +926,8 @@ away, so somebody who is already standing there when the tracker starts is
 built into the background and is never released as a foreground object. Half a
 second of the empty room in front of the person is enough. A recording that
 was made without one can be turned into one after the fact: take its first
-frame, replace the person's silhouette with the wall and floor depth around it
-- the depth of the pixels either side of the person, row by row - and put a
+frame, replace the person's silhouette with the wall and floor depth around
+it (the depth of the pixels either side of the person, row by row), and put a
 run of copies of that frame in front of the recording.
 
 A recording (`.xdepth`) is a 24-byte file header - `XNUIDEP1`, then the frame
@@ -632,32 +940,187 @@ ignores a trailing frame that was cut short when the emulator was killed.
 `src/xenia/nui/depth_recording.h` is the format; the recorder itself lives in
 `NuiSystem::PublishFrame`.
 
+#### A recording carries no tilt: pass `--nui_tilt_override`
+
+`XNUIDEP1` stores depth samples and timestamps and nothing else, and in
+particular not the angle the sensor was pitched at. The replay backend answers
+`XamNuiCameraTiltGetStatus` and `XamNuiCameraElevationGetAngle` with the angle
+the title last commanded (`replay_nui_system.cc:312-325`) -- reasonable, since
+there is no motor to read -- but the depth frames cannot follow that command.
+The title's join classifier measures its cues against the gravity axis built
+from the reported angle (see "The block's second consumer" and "Playing"), so
+**a recording is faithful only while the replayed tilt matches the pitch it was
+made at**.
+
+Hold it there with `--nui_tilt_override=<deg>`, where the degrees are the
+recording's own pitch: `atan2(-c, b)` in degrees of the floor clip plane
+`(a, b, c, d)` the tracker fits, which the 0x2B002 message carries at `+16`.
+For `person_walk.xdepth` that is about **-12** -- the tracker's fitted plane
+sits 11.4-13.7 degrees down at `d = 1.45 m` for the whole run, so the
+recording's sensor was 1.45 m high and never reached the -25 the title
+commanded it to.
+
+The effect is not subtle. With no override, the same recording binds the
+player, loses it, and re-binds depending on which tilt the title happens to be
+commanding at the time; with `--nui_tilt_override=-12`, the feed binds at about
+58 s and stays bound until the recorded person walks out at about 147 s, while
+a control run at `--nui_tilt_override=27` refuses in **every** sample and never
+binds at all. The tracker itself is equally healthy in all three: the person is
+tracked in about 70% of samples and the joint counts agree, so the tilt is the
+only variable.
+
+#### Repeatable verification
+
+The reference clip is `person_walk.xdepth`: 4,290 frames -- an empty room for
+about 14 s, the person enters, stands still, moves, stands still, exits and
+re-enters -- about 2.6 GB. It is kept in the Kinect plan workspace and **is not
+committed**. To make an equivalent one, record a session with the room empty at
+the start (`--nui=kinect --nui_record=<file>`, the empty stretch first because
+the tracker seeds its background model from the first fifteen frames, as above),
+then read the pitch out of the resulting run's floor plane and replay with it:
+
+```
+xenia_canary.exe <iso> --nui=replay --nui_replay=person_walk.xdepth \
+    --nui_log_messages=true --nui_tilt_override=-12
+```
+
+The pass criteria need no instrumented build and no scratch probe -- every one
+of them is a committed log line or the screen:
+
+1. **The seven GPU markers are absent from the title's log**: `Resolve without
+   a vertex buffer`, `Unsupported resolve`, `not a ColorFormat`, `Draw refused
+   by`, `Failed in backend`, `GPU packet failed`, `Wide 1D texture`. (`Resolve
+   without a vertex buffer` appears once as a one-shot Warning on this title
+   and is counted as such; the markers are for *title* logs --
+   `xenia-gpu-tests` logs two `Unsupported resolve` lines on purpose, from its
+   negative cases.)
+2. **`NUI: HUD skeleton frame N: tracking states [...]`** shows a slot at **2**
+   while the person is in frame and all zeros after they leave.
+3. **`NUI: XamNuiCameraTiltGetStatus: angle -12`** in every one of those lines
+   (the poll is logged on a change of angle and otherwise at most once a
+   second), i.e. the override is in force and the angle never follows the
+   title's commands.
+4. **The title leaves `IS ANYBODY THERE?`** for the play-space page and is still
+   there at the end of the run: `YOU HAVE SELECTED:` with `GOOD SPACE!` and the
+   `TRY FOR "BEST"` / `PLAY IN "GOOD"` buttons.
+
+Errors and warnings are compared against a baseline run of the same recipe, not
+against zero. xenia prefixes error lines with `!>` (not `e>`), and the criterion
+everywhere in this document is **no new kind and no changed count** against the
+baseline. This replay carries 5 pre-existing error lines of 4 kinds -- two
+`ResolvePath(UPDATE:\) failed` from the guest's own update-directory probe and
+three `undefined extern call` lines -- and 8 warning lines of 6 kinds.
+
 Reverse-engineering helpers live in the Kinect plan workspace
 (`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not
 part of the tree.
 
+## Known limitations
+
+Things that work, with a bound on how well they are known. None of these stops
+the title; each is a place where the evidence runs out.
+
+* **The LZX decompressor has been exercised on exactly one real stream.** The
+  ST database inflates to **691 blocks and 22,614,016 bytes**, identically in
+  every run ever made, and that figure is the whole of the `LDI*` exports'
+  real-data coverage. The unit tests cover the shim's edges, not another
+  title's stream.
+* **The runtime's camera stop path has never run.** Kinect Adventures issues
+  camera request **code 2 in no run, ever** -- the runtime sends it only after
+  device states 6 or 7, which xenia never reports -- and xenia's window close is
+  `std::quick_exit` with the orderly shutdown `#if 0`-ed out upstream
+  (`xenia_main.cc`), so `~Emulator()` and `NuiState::Shutdown()` never run
+  either. A `WM_CLOSE` at 60 s exits in 0.473 s with code 0, but it does not
+  reach the guest's drain loop at 0x82d2648c. What can be said is an argument
+  from the code and is offered as one: a stop takes both rings back with
+  `TakeAll`, which leaves the queues open, and every taken-back request is
+  completed with `X_STATUS_CANCELLED` in `CompletePendingRequests`, so the
+  runtime's in-flight counters do reach zero.
+* **Linear filtering of a wide 1-D texture is half a texel off hardware.** The
+  texel-centre correction that makes point sampling of the 307,200-texel ring
+  exact shifts linear filtering by half a texel; it is inherent to the approach
+  and evidenced on one title. A pre-divide remap would make both exact.
+* **The CPU-written mask ones are argued to be GPU-visible, not traced.** The
+  `kConstantOne` fill's visibility to the next draw follows from the call chain;
+  no GPU capture has confirmed it directly.
+* **Reading the packed one-bit destinations back costs about 25% of NUI-loop
+  throughput** (the 0x2B002 rate falls from 7,662 to 5,761 a second), and it is
+  not yet known to be unnecessary: no guest CPU code was found reading
+  `ExemplarFGData`, but three `LockRect`'d textures remain unidentified, so the
+  read-back stays.
+* **The Vulkan one-bit packing path has never been run.** It compiles and
+  mirrors the D3D12 path line for line; every Kinect run to date is D3D12.
+* **The plane order is verified for this title only.** Plane 0's nibble bit is
+  measured from 4D5308ED's own vertex shader and planes 1-3 are inferred from
+  its classifier (above). The other title xenia names for
+  `k_DXT3A_AS_1_1_1_1`, **4D53085B**, authors blocks with planes 1-3 set and
+  would confirm or refute the inference; it has not been run.
+* **The tilt status block's axes and non-zero flag values are inferred.** Which
+  accelerometer leg sits at +0x24 and +0x28, and what a non-zero `status_flags`
+  means, come from the driver's arithmetic rather than from a console. xenia
+  reports `status_flags = 0` and an angle that is always "arrived".
+* **xenia never reads the sensor's real accelerometer.** `ApplyPendingTilt`
+  stores the **requested** angle and deliberately does not read it back
+  (`kinect_nui_system.cc:438-441`: a second `NuiCameraElevationGetAngle` in a
+  session was seen to block inside the motor driver and never return), and the
+  tilt status block is synthesised from that same requested angle. So the
+  runtime's auto-tilt driver sees "arrived" one poll after every command and
+  never re-issues it, and **a motor that stalls, is blocked or is rate-limited
+  is invisible** to both xenia and the title. The follow-up is to bind the
+  sensor's real accelerometer and report that instead. The symptom to watch for
+  in a live log is the floor plane's pitch disagreeing with the reported angle
+  by more than a few degrees.
+* **On a replay, whether and when the player binds depends on the tilt.**
+  Without `--nui_tilt_override`, the reported angle follows the title's own
+  commands while the recording's pitch is fixed, so the bind comes and goes:
+  observed runs promoted the engagement machine at about 60 s, at about 80-85 s,
+  or not at all, on builds before and after unrelated GPU changes alike. That
+  timing is therefore **not** a verification criterion. With the override set to
+  the recording's pitch the bind is held from about 58 s until the recorded
+  person leaves. A recording that carried its own tilt would remove the need for
+  the override altogether, and that is the open follow-up.
+* **The HUD skeleton-frame parse has no unit test.** `HandleHudSkeletonFrame`
+  needs a `KernelState` and the kernel suite links only fmt, mspack and
+  xenia-base; the message's layout is pinned by `static_assert` and by
+  `nui_messages_test.cc`, and the parse itself is covered by the replay run's
+  `NUI: HUD skeleton frame` lines.
+
 ## Open questions
 
-1. The exact unit of the calibration parameters. The 32767 ceiling rules out
-   millimetres and the shader's own scale is inside the compiled Xenos
-   microcode (0x8203e033, 0x8203e7e3), so centimetres remain a deduction:
-   `kLutUnitsPerMm` in `src/xenia/nui/nui_depth_convert.h` is the one line
-   that expresses it. The ring's byte order and the raw value's placement are
-   no longer open - both are decoded from the fetch constants above.
-2. Why the title's skeletal tracker never processes a frame. With frames
-   flowing and `NuiSkeletonTrackingEnable` called, the runtime still writes no
-   `NUI_SKELETON_FRAME` (its ring at `g+2672` stays untouched) and the guest
-   binds no 1-D texture at all, i.e. neither the depth ring nor the three
-   lookup tables ever reach the GPU as a sampler.
+1. The exact unit of the calibration parameters. The 32767 ceiling of the
+   *registration* pair rules out millimetres and the shader's own scale is
+   inside the compiled Xenos microcode (0x8203e033, 0x8203e7e3), so centimetres
+   remain a deduction: `kLutUnitsPerMm = 0.1` in
+   `src/xenia/nui/nui_depth_convert.h` is the one line that expresses it. The
+   ring's byte order and the raw value's placement are no longer open - both
+   are decoded from the fetch constants above.
+2. **Answered, and kept here as the summary it turned into.** The tracker does
+   process frames: it segments, fits skeletons, reaches `eTrackingState == 2`
+   and publishes them with 0x2B002, and the title binds them to a player feed
+   and leaves its attract page (see "Where the title stands today"). Three
+   things had to be right for that, and any one of them alone stops it dead:
+   `XamNuiCameraElevationGetAngle`'s two outputs in the right order, 0x2B002
+   answered `X_E_SUCCESS`, and the read-back the tracker's GPU results come
+   home through (see "The engagement chain" and "GPU read-back"). What remains
+   open is what the title does *after* the play-space page, which needs a live
+   session.
 3. What the code-25 timing values other than `+36` mean, and the thirteen
    code-11 doubles; the frame feed answers one frame period and zeros for the
    rest of the timing, and uses the parameter path (code 14) for depth.
-4. What a system HUD would do with the two textures 0x2B002 hands over, and
-   what it would write into the message's two engaged-tracking-id fields.
-   Answering 0x2B002 with 0x8301000B is not an open question: it would make
-   the title stop processing skeletons of its own, so xenia answers
-   `X_E_SUCCESS`, which is what a console with the guide closed behaves like.
-5. Message 0x2B00A's three floats and the meaning of tilt status values 3/5/6/7.
+4. What a system HUD would do with the two textures 0x2B002 hands over. Half
+   answered: the message's fields are decoded and its return value is settled
+   (0x8301000B means "the system HUD has taken this skeleton" and would stop
+   the title's own processing, so xenia answers `X_E_SUCCESS`, which is what a
+   console with the guide closed behaves like). What a real xam would *draw*
+   with the locked depth and player-index textures, and what it would write
+   back into the two engaged-tracking-id fields, is still unknown; xenia
+   records the ids the guest sends and writes nothing back.
+5. Message 0x2B00A's three floats, and the tilt status block's unmeasured
+   parts: the values 3/5/6/7 the title reports through
+   `XamNuiCameraTiltReportStatus`, the meaning of a non-zero `status_flags`,
+   and the accelerometer axis assignment at +0x24/+0x28, all of which are read
+   off the driver's arithmetic rather than a console (see "Known
+   limitations").
 6. Whether the colour ring must be fed for the title to progress (the runtime
    queues it but the ST path only consumes depth); xenia feeds it a constant
    black YUV 4:2:2 image.
@@ -665,3 +1128,16 @@ part of the tree.
    and whether the identity thread needs anything else before the title
    tolerates a running NUI (the identity callback registered with 0x2C009 is
    0x82d31f18; it has not been exercised).
+8. Whether the hardware packs a partly covered block row of a one-bit
+   destination. The FGDataHi L1 and L2 destinations are packed as **20x7**
+   blocks because the guest's own `RB_COPY_DEST_PITCH` says pitch 32 by height
+   7 while its scissor is 80x60, for a level whose texture is really 10x8 -- and
+   the true 10x8 lives only in the texture's fetch constant, which the resolve
+   path never sees. So the height register bounds the count before the
+   round-up to whole blocks can matter, and whether a console packs that eighth
+   block row from the register's semantics for block formats, or sees the same
+   seven, is unknown. The tracker works either way.
+9. Which three textures the tracker `LockRect`s. Until they are identified, the
+   packed one-bit destinations have to be read back, at the throughput cost
+   recorded under "Known limitations"; if none of them is one of the 22 one-bit
+   masks, the read-back for GPU-packed one-bit destinations can go.

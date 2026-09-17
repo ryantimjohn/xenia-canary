@@ -553,8 +553,10 @@ X_RESULT xeXamContentOpenFile(const std::string_view root_name,
 
   // A path that does not resolve is the ordinary not-found case (titles try
   // an update:\ path before the game:\ one), so it is not worth a warning; the
-  // NUI trace line shows it.
-  auto* entry = kernel_state()->file_system()->ResolvePath(path);
+  // NUI trace line shows it. The resolve itself is asked to stay quiet for the
+  // same reason: no update device is mounted on a launch without a title
+  // update, and its own Error line would report an expected miss as a fault.
+  auto* entry = kernel_state()->file_system()->ResolvePath(path, false);
   if (!entry || (entry->attributes() & vfs::kFileAttributeDirectory)) {
     return X_ERROR_FILE_NOT_FOUND;
   }

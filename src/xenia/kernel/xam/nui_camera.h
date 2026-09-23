@@ -127,6 +127,12 @@ class NuiCamera {
   // reach zero.
   void CancelQueuedFrames(NuiPendingRequestQueue* queue);
 
+  // Re-checks that a queued request's ring slot can still be written, right
+  // before the copy rather than when it was queued. False means the frame is
+  // dropped and the request failed; the first such request logs a Warning and
+  // the rest are silent.
+  bool IsRingStillWritable(const NuiPendingRequest& request);
+
   void FeedThreadMain();
   // Hands the newest host frame to the oldest queued depth request, and a
   // constant black image to the oldest queued colour request. Frames with
@@ -190,6 +196,10 @@ class NuiCamera {
   // polls that request every 30 ms while no camera is present, so it is only
   // logged when the answer changes.
   std::atomic<uint32_t> last_logged_state_ = {0};
+
+  // Whether a ring slot that could no longer be written has been reported.
+  // The re-check runs per frame, so the report is a one-shot.
+  std::atomic<bool> unwritable_ring_logged_ = {false};
 };
 
 }  // namespace xam

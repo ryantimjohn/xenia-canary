@@ -631,8 +631,11 @@ dword_result_t XamContentOpenFile_entry(
       root_name_str, path_str, disposition_ptr, license_mask_ptr);
 
   // Kinect titles load their tracking and identity databases through here, so
-  // the call belongs in a NUI trace.
-  LogNuiCall("NUI: XamContentOpenFile({}, {}, {}, {:08X}) = {:08X}",
+  // the call belongs in a NUI trace and is gated on the same cvar. It is not
+  // a NUI message, though, and every title's content opens would otherwise
+  // read as NUI traffic, so it carries its own name rather than the "NUI: "
+  // prefix Global Constraint 8 reserves for NUI messages.
+  LogNuiCall("XamContentOpenFile: ({}, {}, {}, {:08X}) = {:08X}",
              user_index.value(), root_name_str, path_str, flags.value(),
              result);
 

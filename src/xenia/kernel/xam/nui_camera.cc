@@ -197,8 +197,12 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
         result = X_STATUS_SUCCESS;
       } break;
       default: {
-        // Anything else is a request no run has produced; fail it the way a
-        // camera that does not understand it would.
+        // Anything else is a request no run has produced. It is answered
+        // "this camera does not do that" rather than with the initial
+        // X_STATUS_DEVICE_NOT_CONNECTED, which the runtime reads as "the
+        // camera went away" (docs/nui.md, "Frame transport") and would act
+        // on by tearing down a device that is sitting right there.
+        result = X_STATUS_NOT_SUPPORTED;
       } break;
     }
   }
@@ -584,6 +588,7 @@ NuiCameraDroppedRequests NuiCamera::OnTitleTerminated() {
   configured_.store(false, std::memory_order_release);
   stream_start_announced_.store(false, std::memory_order_release);
   last_logged_state_.store(0, std::memory_order_relaxed);
+  unwritable_ring_logged_.store(false, std::memory_order_relaxed);
   depth_sequence_.store(0, std::memory_order_relaxed);
   colour_sequence_.store(0, std::memory_order_relaxed);
   depth_frames_dropped_.store(0, std::memory_order_relaxed);
@@ -701,6 +706,11 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
     return;
   }
 
+  if (!IsRingStillWritable(request)) {
+    CompleteRequest(request, X_STATUS_UNSUCCESSFUL, 0);
+    return;
+  }
+
   staging_.resize(pixel_count);
   xe::nui::ConvertDepthFrame(frame, xe::nui::GuestDepthFormat::kLutIndex,
                              nullptr, staging_.data());
@@ -740,6 +750,11 @@ void NuiCamera::FeedColourFrame() {
   if (!colour_requests_.TakeOldest(&request)) {
     return;
   }
+  if (!IsRingStillWritable(request)) {
+    CompleteRequest(request, X_STATUS_UNSUCCESSFUL, 0);
+    return;
+  }
+
   // There is no colour camera behind the host NUI system, and the tracker
   // only consumes depth; a constant black image keeps the runtime's colour
   // ring turning over instead of starving.
@@ -756,6 +771,27 @@ void NuiCamera::FeedColourFrame() {
       memory->TranslateVirtual(request.request + kNuiCameraFrameSequenceOffset),
       sequence);
   CompleteRequest(request, X_STATUS_SUCCESS, request.length);
+}
+
+bool NuiCamera::IsRingStillWritable(const NuiPendingRequest& request) {
+  // The range was checked when the request was queued, which is not when it
+  // is used: the runtime takes its buffers back before it releases a ring,
+  // but nothing in the kernel makes it, and a write into decommitted guest
+  // pages faults the host rather than the guest. One more QueryRangeAccess
+  // per frame costs nothing at 30 Hz.
+  if (nui_state_->IsGuestRangeWritable(request.buffer, request.length)) {
+    return true;
+  }
+  // Rate-limited to one line: a ring that has gone would otherwise report
+  // itself thirty times a second for as long as the title runs.
+  if (!unwritable_ring_logged_.exchange(true, std::memory_order_relaxed)) {
+    XELOGW(
+        "NUI: frame buffer {:08X} of {} bytes is no longer writable; the "
+        "frame is dropped and the request failed. Further occurrences are "
+        "not logged.",
+        request.buffer, request.length);
+  }
+  return false;
 }
 
 void NuiCamera::CompletePendingRequests() {

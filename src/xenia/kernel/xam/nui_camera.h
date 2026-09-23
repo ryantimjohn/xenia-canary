@@ -53,6 +53,13 @@ struct NuiCameraStats {
   uint64_t colour_frames_fed = 0;
 };
 
+// What a terminating title left queued, so that the event can be logged with
+// a number on it rather than as "some requests".
+struct NuiCameraDroppedRequests {
+  size_t depth = 0;
+  size_t colour = 0;
+};
+
 // The depth and colour camera transport: everything a Kinect title's NUI
 // runtime asks for through the xboxkrnl export PsCamDeviceRequest. The
 // runtime hands the kernel a request block per operation, queues four buffers
@@ -72,6 +79,13 @@ class NuiCamera {
   // guest or the host NUI system afterwards, so this has to run before either
   // of them goes away.
   void Shutdown();
+
+  // The title is ending. Stops the frame feed, drops what it left queued
+  // without completing any of it, and puts the camera back the way a fresh
+  // one starts, so the next title in this process configures it from scratch.
+  // Unlike Shutdown() the camera stays usable: the queues reopen and a new
+  // feed may be started. Returns what was dropped.
+  NuiCameraDroppedRequests OnTitleTerminated();
 
   NuiCameraStats GetStats() const;
 
@@ -101,6 +115,11 @@ class NuiCamera {
   // Starts the frame feed if it is not running yet. False when the thread
   // could not be created, in which case nothing may be left pending.
   bool EnsureFeedThread();
+
+  // Tells the feed to stop, waits for it to come back out of whatever it is
+  // in, and forgets it. No lock of this class is held during the wait,
+  // because what the feed is in may be a guest completion routine.
+  void StopAndJoinFeedThread();
 
   // Takes every frame request one ring has queued and hands them to the feed
   // thread to be completed as cancelled, so that nothing is written into a

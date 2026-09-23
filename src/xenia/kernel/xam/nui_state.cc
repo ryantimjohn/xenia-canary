@@ -87,6 +87,44 @@ NuiState::~NuiState() {
 
 void NuiState::Shutdown() { camera_->Shutdown(); }
 
+void NuiState::OnTitleTerminated() {
+  // The camera goes first: it is the part with a thread of its own and with
+  // the guest's addresses in it, and it does its own waiting. Nothing below
+  // holds a lock while it runs, and nothing below calls into the guest.
+  const NuiCameraDroppedRequests dropped = camera_->OnTitleTerminated();
+
+  // Everything here belonged to the title that is ending, and a title that
+  // inherited it would be wrong in ways that are hard to see: a HUD it never
+  // initialized reported as ready, a keep-alive it never asked for, a
+  // callback address in a module that is gone. The host NuiSystem and the
+  // device-status callback are the emulator's, not the title's, and are
+  // deliberately left alone - a sensor does not come and go with a title.
+  hud_init_flags_.store(0, std::memory_order_relaxed);
+  st_version_major_.store(0, std::memory_order_relaxed);
+  st_version_build_.store(0, std::memory_order_relaxed);
+  engaged_tracking_id_.store(0, std::memory_order_relaxed);
+  identity_callback_.store(0, std::memory_order_relaxed);
+  tilt_callback_.store(0, std::memory_order_relaxed);
+  hud_initialized_.store(false, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(keep_alive_mutex_);
+    keep_alive_ = NuiKeepAlive();
+  }
+  {
+    std::lock_guard<std::mutex> lock(hud_skeleton_frame_mutex_);
+    hud_skeleton_frame_ = NuiHudSkeletonFrame();
+  }
+  RestoreSkeletalTrackerReadback();
+
+  // One line, always, so that the event is visible in any log: a feed that
+  // stopped and requests that were deliberately never answered are exactly
+  // what a later "the title froze waiting for a completion" question needs.
+  XELOGI(
+      "NUI: title terminated: frame feed stopped, {} depth and {} colour "
+      "requests dropped.",
+      dropped.depth, dropped.colour);
+}
+
 xe::nui::NuiSystem* NuiState::nui_system() const {
   auto* emulator = kernel_state_->emulator();
   return emulator ? emulator->nui_system() : nullptr;
@@ -201,9 +239,11 @@ void NuiState::EnableSkeletalTrackerReadback() {
   // other title paying it.
   if (plan.enable_resolve) {
     gpu::SetReadbackResolveModeForSession("full");
+    readback_raised_resolve_.store(true, std::memory_order_relaxed);
   }
   if (plan.enable_memexport) {
     gpu::SetGPUSettingForSession(gpu::GPUSetting::ReadbackMemexport, 1);
+    readback_raised_memexport_.store(true, std::memory_order_relaxed);
   }
   if (plan.enables_resolve_and_memexport()) {
     XELOGI(
@@ -222,6 +262,22 @@ void NuiState::EnableSkeletalTrackerReadback() {
   if (plan.memexport_configured) {
     XELOGI("NUI: memexport read-back is already on, leaving it");
   }
+}
+
+void NuiState::RestoreSkeletalTrackerReadback() {
+  if (!readback_enabled_for_tracker_.exchange(false,
+                                              std::memory_order_relaxed)) {
+    return;
+  }
+  // Back to the compiled defaults, which is where they were: a value that was
+  // anything else counted as chosen and was never raised in the first place.
+  if (readback_raised_resolve_.exchange(false, std::memory_order_relaxed)) {
+    gpu::SetReadbackResolveModeForSession("none");
+  }
+  if (readback_raised_memexport_.exchange(false, std::memory_order_relaxed)) {
+    gpu::SetGPUSettingForSession(gpu::GPUSetting::ReadbackMemexport, 0);
+  }
+  XELOGI("NUI: skeletal tracker read-back settings put back");
 }
 
 X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,

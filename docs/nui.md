@@ -868,13 +868,14 @@ Xenia therefore turns both on by itself, once, when a title registers its
 skeletal-tracking runtime with message 0x2B003. Nothing else triggers it, so a
 title that never sends that message is emulated exactly as before.
 
-**The change lasts for the process, and it is never written to the config
+**The change lasts as long as the title, and it is never written to the config
 file.** So the next *launch* of xenia is back to whatever the config says, and
 running a Kinect title once does not leave every other title paying the GPU-CPU
 synchronisation these two settings cost. A title opened into the **same running
-process** after a Kinect title, though, inherits the raised values: nothing
-resets them on title teardown, and `Emulator::TerminateTitle` would be the place
-to do it if that ever matters.
+process** after a Kinect title does not inherit the raised values either:
+`NuiState::OnTitleTerminated` puts back exactly the settings the registration
+raised, and a setting somebody had chosen was never raised, so it is not
+touched on the way out any more than it was on the way in.
 
 **How to keep your own choice.** Xenia cannot tell a setting the user chose
 from one nobody touched - no cvar records where its value came from - so what
@@ -1003,6 +1004,13 @@ of them is a committed log line or the screen:
 4. **The title leaves `IS ANYBODY THERE?`** for the play-space page and is still
    there at the end of the run: `YOU HAVE SELECTED:` with `GOOD SPACE!` and the
    `TRY FOR "BEST"` / `PLAY IN "GOOD"` buttons.
+5. **Close the title and launch it again** in the same process (File > Close,
+   or a save-state restore -- both need a build with `DEBUG` defined, see the
+   known limitations). The log shows `NUI: title terminated: frame feed
+   stopped, N depth and M colour requests dropped.`, no completion runs after
+   it, and the second launch reaches the same screen as the first: the camera
+   is probed at state 4 again rather than at 2, so the runtime runs its
+   configuration and builds its depth table a second time.
 
 Errors and warnings are compared against a baseline run of the same recipe, not
 against zero. xenia prefixes error lines with `!>` (not `e>`), and the criterion
@@ -1035,7 +1043,16 @@ the title; each is a place where the evidence runs out.
   from the code and is offered as one: a stop takes both rings back with
   `TakeAll`, which leaves the queues open, and every taken-back request is
   completed with `X_STATUS_CANCELLED` in `CompletePendingRequests`, so the
-  runtime's in-flight counters do reach zero.
+  runtime's in-flight counters do reach zero. **Ending the title is a second
+  way in, and it is covered**: `KernelState::TerminateTitle` calls
+  `NuiState::OnTitleTerminated`, which stops and joins the frame feed, drops
+  what the title left queued *without* completing it, and puts the camera and
+  the per-title state back so the next title configures from scratch. That one
+  is reached by File > Close and by a save-state restore -- both of which are
+  `#ifdef DEBUG` in `emulator_window.cc`, so a release build has no menu item
+  and no hotkey for either, and the app's own window close still bypasses the
+  lot. The dropped requests are never completed on purpose: the completion
+  routine lives in the module being unloaded.
 * **Linear filtering of a wide 1-D texture is half a texel off hardware.** The
   texel-centre correction that makes point sampling of the 307,200-texel ring
   exact shifts linear filtering by half a texel; it is inherent to the approach

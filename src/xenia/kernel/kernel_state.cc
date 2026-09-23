@@ -17,6 +17,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
@@ -918,6 +919,21 @@ void KernelState::TerminateTitle() {
     } else {
       ++it;
     }
+  }
+
+  // The NUI frame feed is a host thread, so the loop above leaves it running.
+  // It has to be stopped here: after the guest threads are gone, so nothing
+  // can queue another frame request behind us, and before the modules are
+  // unloaded below, because what it still holds are buffers and completion
+  // routines inside the executable that is about to be released. With a
+  // sensor attached the next frame arrives within 33 ms. Waiting for the feed
+  // can mean waiting for a completion routine that is running right now, so
+  // the global lock is dropped around it exactly as the thread loop above
+  // drops it to step a thread to a safe point.
+  if (xam_state_ && xam_state_->nui_state()) {
+    global_lock.unlock();
+    xam_state_->nui_state()->OnTitleTerminated();
+    global_lock.lock();
   }
 
   // Third: Unload all user modules (including the executable).

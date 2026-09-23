@@ -197,6 +197,38 @@ TEST_CASE("NuiPendingRequestQueue drains and closes when it stops",
   CHECK(queue.size() == 0);
 }
 
+TEST_CASE("NuiPendingRequestQueue counts what it dropped and reopens",
+          "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+
+  // A queue nothing was ever put in drops nothing.
+  CHECK(queue.Stop() == 0);
+  CHECK(queue.stopped());
+
+  queue.Reopen();
+  CHECK_FALSE(queue.stopped());
+  REQUIRE(queue.Enqueue({0x1000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  REQUIRE(queue.Enqueue({0x1080, 4, 0xA0096000, 0x96000, 0x82D24360}));
+  REQUIRE(queue.Enqueue({0x1100, 4, 0xA012C000, 0x96000, 0x82D24360}));
+
+  // A title that is terminating leaves its queued frames behind. They are
+  // counted and forgotten, never handed to anybody to complete: the
+  // completion routine belongs to the module being unloaded, so calling it
+  // would run code that is no longer there.
+  CHECK(queue.Stop() == 3);
+  CHECK(queue.size() == 0);
+  NuiPendingRequest taken = {};
+  CHECK_FALSE(queue.TakeOldest(&taken));
+  CHECK_FALSE(queue.Enqueue({0x1180, 4, 0xA01C2000, 0x96000, 0x82D24360}));
+
+  // Reopening is what lets the next title queue frames of its own, which a
+  // queue that stayed stopped for the life of the process could not.
+  queue.Reopen();
+  CHECK_FALSE(queue.stopped());
+  CHECK(queue.Enqueue({0x1180, 4, 0xA01C2000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == 1);
+}
+
 TEST_CASE("NuiPendingRequestQueue refuses more than a ring's worth",
           "[nui][camera]") {
   NuiPendingRequestQueue queue;

@@ -307,10 +307,25 @@ class NuiPendingRequestQueue {
     return stopped_;
   }
 
-  // Discards everything queued and refuses anything new from here on.
-  void Stop() {
+  // Discards everything queued and refuses anything new from here on, and
+  // says how many requests went undelivered. Nothing dropped here is ever
+  // completed: a completion routine is guest code, and this runs when the
+  // guest that owns it is going away.
+  size_t Stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     stopped_ = true;
+    const size_t dropped = requests_.size();
+    requests_.clear();
+    return dropped;
+  }
+
+  // Takes requests again. A stop that came from a title ending has to be
+  // undone before the next title can queue anything, because the queue is as
+  // long-lived as the process and a title of its own is all a stopped queue
+  // would ever refuse.
+  void Reopen() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopped_ = false;
     requests_.clear();
   }
 

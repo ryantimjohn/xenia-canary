@@ -94,6 +94,13 @@ class NuiState {
   // or the guest goes away, because the feed touches both.
   void Shutdown();
 
+  // The title is ending: stop the frame feed, drop what it left queued
+  // without calling into it, and put back everything that belonged to it, so
+  // that the next title in this process starts from a clean NUI. The host
+  // NuiSystem and the device-status callback are the emulator's and are left
+  // alone. Called from KernelState::TerminateTitle.
+  void OnTitleTerminated();
+
   // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range, or one
   // of the two identity I/O requests in the 0x0002Axxx range.
   X_HRESULT DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
@@ -194,6 +201,12 @@ class NuiState {
   // somebody and is left as it is.
   void EnableSkeletalTrackerReadback();
 
+  // Puts back exactly the settings the call above raised, so that a title
+  // opened into this process after a Kinect one is emulated the way it would
+  // have been on its own. A setting somebody chose was never raised and is
+  // not touched here either.
+  void RestoreSkeletalTrackerReadback();
+
   X_HRESULT HandleCameraKeepAlive(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleHudInitialize(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleHudSkeletonFrame(uint32_t buffer_ptr, uint32_t buffer_length);
@@ -235,6 +248,10 @@ class NuiState {
   std::atomic<uint32_t> tilt_callback_ = {0};
   std::atomic<bool> hud_initialized_ = {false};
   std::atomic<bool> readback_enabled_for_tracker_ = {false};
+  // Which of the two read-back settings this title's registration raised, so
+  // that the title's end puts back those and only those.
+  std::atomic<bool> readback_raised_resolve_ = {false};
+  std::atomic<bool> readback_raised_memexport_ = {false};
 
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;

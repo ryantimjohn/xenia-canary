@@ -537,7 +537,60 @@ void NuiCamera::Shutdown() {
     std::lock_guard<std::mutex> lock(cancelled_mutex_);
     cancelled_requests_.clear();
   }
+  StopAndJoinFeedThread();
+}
 
+NuiCameraDroppedRequests NuiCamera::OnTitleTerminated() {
+  NuiCameraDroppedRequests dropped;
+  if (shut_down_.load(std::memory_order_acquire)) {
+    // The camera is closed for good and the feed is already joined. A title
+    // ending after that has nothing left to give back and nothing to reopen
+    // for.
+    return dropped;
+  }
+
+  // The queues are closed first, so that a frame arriving while the feed
+  // comes down finds an empty ring and is dropped rather than written into a
+  // buffer the terminating title is about to give back.
+  dropped.depth = depth_requests_.Stop();
+  dropped.colour = colour_requests_.Stop();
+  async_requests_.Stop();
+  // Then the feed is stopped and waited for, so that nothing is inside a
+  // completion routine by the time the title's modules are unloaded. It is
+  // this wait that makes the call site's ordering safe, and it is why the
+  // call has to come before the unload rather than after it.
+  StopAndJoinFeedThread();
+  {
+    std::lock_guard<std::mutex> lock(cancelled_mutex_);
+    for (const NuiPendingRequest& request : cancelled_requests_) {
+      if (request.image_type == kNuiCameraImageColour) {
+        ++dropped.colour;
+      } else {
+        ++dropped.depth;
+      }
+    }
+    cancelled_requests_.clear();
+  }
+
+  // What follows is everything a fresh NuiCamera holds. The next title in
+  // this process has to find a camera that has never been configured: a
+  // device state of 2 on its first probe makes a NUI runtime skip its
+  // configuration sequence and never build its depth table, which is a title
+  // that runs and tracks nobody (docs/nui.md, "Request codes").
+  depth_requests_.Reopen();
+  colour_requests_.Reopen();
+  async_requests_.Reopen();
+  stream_flags_.store(0, std::memory_order_relaxed);
+  configured_.store(false, std::memory_order_release);
+  stream_start_announced_.store(false, std::memory_order_release);
+  last_logged_state_.store(0, std::memory_order_relaxed);
+  depth_sequence_.store(0, std::memory_order_relaxed);
+  colour_sequence_.store(0, std::memory_order_relaxed);
+  depth_frames_dropped_.store(0, std::memory_order_relaxed);
+  return dropped;
+}
+
+void NuiCamera::StopAndJoinFeedThread() {
   object_ref<XHostThread> thread;
   {
     // Under the same lock a starting feed takes, so that a thread created
@@ -551,8 +604,20 @@ void NuiCamera::Shutdown() {
   }
   // The feed may be waiting for a frame or inside a completion routine; both
   // come back out on their own, and it must not be running when the host NUI
-  // system or the kernel goes away.
+  // system, the kernel or the title's modules go away. Waiting for a thread
+  // to leave guest code is why no lock of this class is held here.
+  if (XThread::IsInThread(thread.get())) {
+    // Being asked to join the feed from the feed itself can only mean a
+    // completion routine ended the title. Waiting would deadlock, and
+    // forgetting the handle would let a second feed start beside this one;
+    // the store above is enough to make this thread leave its loop as soon
+    // as it returns.
+    return;
+  }
   thread->Wait(0, 0, 0, nullptr);
+  // Clearing the handle is what lets EnsureFeedThread start a feed again: it
+  // refuses to while one it has already created is still remembered, so a
+  // second title would otherwise never get a frame.
   std::lock_guard<std::mutex> lock(feed_thread_mutex_);
   feed_thread_.reset();
 }

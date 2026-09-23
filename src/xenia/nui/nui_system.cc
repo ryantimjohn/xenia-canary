@@ -33,8 +33,8 @@ NuiSystem::~NuiSystem() {
 X_STATUS NuiSystem::Setup(kernel::KernelState* kernel_state) {
   kernel_state_ = kernel_state;
   // Reading a flag here is also what keeps the linker from dropping
-  // nui_flags.cc, and with it the registration of every Kinect cvar, while no
-  // backend reads the flags yet.
+  // nui_flags.cc, and with it the registration of every Kinect cvar, in a
+  // build whose backends are all compiled out.
   if (!cvars::nui_allow_tilt) {
     XELOGI("NUI: tilt motor control is disabled by the nui_allow_tilt cvar.");
   }

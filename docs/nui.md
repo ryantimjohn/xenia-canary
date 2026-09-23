@@ -756,8 +756,13 @@ enumerates it.
 xenia_canary.exe <iso> --nui=kinect --nui_log_messages=true --log_level=3 --log_mask=10
 ```
 
-`--nui=any` (default) uses a Kinect for Windows sensor when the runtime
-(`Kinect10.dll`) and a sensor are present and the nop backend otherwise;
+`--nui=any` (default) takes the first backend that reports itself available,
+and they are registered **replay, kinect, nop**. So naming a recording with
+`--nui_replay=<file>` is enough to get the replay; otherwise `any` is the
+Kinect backend when `Kinect10.dll` loads -- that probe is the **DLL only**,
+not the sensor, so `any` can pick kinect on a machine with the runtime
+installed and nothing plugged in, and the backend then reports no device --
+and the nop backend when it does not.
 `--nui=nop` never touches hardware; `--nui=kinect` **aborts startup** if the
 runtime or the sensor cannot be opened, rather than degrading to nop, so that a
 run meant to exercise hardware cannot quietly become one that does not.

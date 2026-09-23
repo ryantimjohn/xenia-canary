@@ -493,12 +493,19 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorApp::CreateInputDrivers(
 
 std::unique_ptr<nui::NuiSystem> EmulatorApp::CreateNuiSystem() {
   Factory<nui::NuiSystem> factory;
+  // Registration order is what "any" means: Create takes the first backend
+  // that reports itself available. The replay comes first because it is only
+  // available when nui_replay names a file that exists, so naming a recording
+  // is an unambiguous request for it - whereas KinectNuiSystem::IsAvailable
+  // is true whenever Kinect10.dll loads, sensor or no sensor, and would
+  // otherwise turn a replay run into a live one, and a --nui_record replay
+  // run into a real recording session.
+  factory.Add<nui::replay::ReplayNuiSystem>("replay");
 #if XE_PLATFORM_WIN32
   factory.Add<nui::kinect::KinectNuiSystem>("kinect");
 #endif  // XE_PLATFORM_WIN32
-  // Only ever available when the nui_replay cvar names a recording, so "any"
-  // falls past it to the nop backend on a host that has no sensor either.
-  factory.Add<nui::replay::ReplayNuiSystem>("replay");
+  // With no recording named and no runtime installed, "any" falls past both
+  // to the nop backend.
   factory.Add<nui::nop::NopNuiSystem>("nop");
   return factory.Create(cvars::nui);
 }

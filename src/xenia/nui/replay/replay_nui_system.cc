@@ -309,6 +309,13 @@ bool ReplayNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
   if (!out_degrees) {
     return false;
   }
+  // "False when there is no device" is the contract in nui_system.h, and it
+  // is what the Kinect backend and this backend's own SetTiltDegrees answer.
+  // The worker reaches kReady at its first instruction, so this changes no
+  // run; the two backends disagreeing about the contract is the defect.
+  if (!IsDevicePresent()) {
+    return false;
+  }
   const int32_t override_degrees = cvars::nui_tilt_override;
   if (override_degrees >= kTiltMinimumDegrees &&
       override_degrees <= kTiltMaximumDegrees) {

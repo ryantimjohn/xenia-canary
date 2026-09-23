@@ -22,6 +22,7 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/content_root_name.h"
 #include "xenia/kernel/xam/nui_log.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
@@ -496,6 +497,19 @@ DECLARE_XAM_EXPORT1(XamContentCreateInternal, kContent, kImplemented);
 
 namespace {
 
+// A guest string as two hex digits per byte. Used to report a root name that
+// was refused: the name is the guest's and may hold separators, control
+// characters or anything else, and a log line is not the place to reproduce
+// it as it stands.
+std::string HexEscapeRootName(const std::string_view name) {
+  std::string escaped;
+  escaped.reserve(name.size() * 2);
+  for (const char c : name) {
+    escaped += fmt::format("{:02X}", static_cast<uint8_t>(c));
+  }
+  return escaped;
+}
+
 // Copies a file that lives in the guest file system, such as a package on the
 // game disc, to a host file. The content manager mounts packages from host
 // files only, so a guest package has to be staged this way before it can be
@@ -559,6 +573,17 @@ X_RESULT xeXamContentOpenFile(const std::string_view root_name,
   auto* entry = kernel_state()->file_system()->ResolvePath(
       path, /*log_missing_device=*/false);
   if (!entry || (entry->attributes() & vfs::kFileAttributeDirectory)) {
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+
+  // The root name becomes a directory name under the cache root, so a guest
+  // that passes "..", a separator or a drive letter would have the copy below
+  // truncate a host file of its choosing. Refuse it before the path is built,
+  // and answer as if the content were simply not there. The name is logged
+  // hex-escaped so that the log line cannot carry a path of its own.
+  if (!IsSafeContentRootName(root_name)) {
+    XELOGW("XamContentOpenFile: refusing unsafe root name {}",
+           HexEscapeRootName(root_name));
     return X_ERROR_FILE_NOT_FOUND;
   }
 

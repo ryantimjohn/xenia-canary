@@ -135,9 +135,12 @@ cursor is ever drawn** on any of those pages, and after the first bind the
 title asks xam for nothing new -- not one message id and not one export appears
 that was not already being called before it.
 
-What is not yet covered is a live session with a person in front of a real
-sensor; everything above was observed on a recording (see "Recording and
-replaying a session" and "Known limitations").
+A live session with a person in front of the sensor (2026-09-18) went the same
+way and further: the title recognised the player, passed the play-space page
+("Best Space") and reached its main menu. There it stopped answering: raising
+a hand makes the title play its feedback sound, but **no hand cursor is drawn
+and nothing can be selected**, and the title's own prompt for the Kinect Guide
+gesture is never satisfied. Where that stands is in "Open questions", item 10.
 
 One more request appears in a sensor run: **code 36** (0x24), the read-back
 counterpart of code 35. Both senders are inside the colour auto-exposure
@@ -1084,11 +1087,29 @@ the title; each is a place where the evidence runs out.
   read-back stays.
 * **The Vulkan one-bit packing path has never been run.** It compiles and
   mirrors the D3D12 path line for line; every Kinect run to date is D3D12.
+* **The shared-GPU changes are exercised by one title.** The branch changes two
+  paths every title can reach: the wide 1-D texture remap and clamp, whose row
+  cap was raised to 128 (`texture_cache.cc`), and the rule that keeps a
+  memory-exporting pixel shader's draw under multipass (`draw_util.cc`). A
+  census of every other title on the development machine -- Halo: Reach,
+  Perfect Dark Zero, Fuzion Frenzy 2, Rio, GoldenEye 007, Hydro Thunder
+  Hurricane, Raskulls and Doritos Crash Course, 60 s each to their first
+  screen, plus Halo 3 for 90 s -- found **no** 1-D texture wider than 8,192
+  texels and **no** kept memexport pixel draw, measured with a temporary log
+  line on every entry into the wide 1-D path (it fired on Kinect Adventures
+  alone, at 14,400, 307,200 and 786,432 texels). None of those titles enters
+  the changed code, so none can show a regression in it, and none did. The
+  paths are therefore verified only by Kinect Adventures' ST shaders, the one
+  workload known to reach them; a title elsewhere that binds a 1-D texture
+  wider than 8,192 texels, or exports from a pixel shader under multipass,
+  would be the first to exercise the change outside this title.
 * **The plane order is verified for this title only.** Plane 0's nibble bit is
   measured from 4D5308ED's own vertex shader and planes 1-3 are inferred from
   its classifier (above). The other title xenia names for
-  `k_DXT3A_AS_1_1_1_1`, **4D53085B**, authors blocks with planes 1-3 set and
-  would confirm or refute the inference; it has not been run.
+  `k_DXT3A_AS_1_1_1_1`, **4D53085B** (Halo: Reach), authors blocks with planes
+  1-3 set and would confirm or refute the inference; the census booted it to
+  its title screen for 60 s without a single one-bit-plane resolve, so the
+  inference stands unconfirmed.
 * **The tilt status block's axes and non-zero flag values are inferred.** Which
   accelerometer leg sits at +0x24 and +0x28, and what a non-zero `status_flags`
   means, come from the driver's arithmetic rather than from a console. xenia
@@ -1135,9 +1156,9 @@ the title; each is a place where the evidence runs out.
    things had to be right for that, and any one of them alone stops it dead:
    `XamNuiCameraElevationGetAngle`'s two outputs in the right order, 0x2B002
    answered `X_E_SUCCESS`, and the read-back the tracker's GPU results come
-   home through (see "The engagement chain" and "GPU read-back"). What remains
-   open is what the title does *after* the play-space page, which needs a live
-   session.
+   home through (see "The engagement chain" and "GPU read-back"). The live
+   session answered what the title does after the play-space page: it reaches
+   its menu and waits for a hand cursor that never comes (item 10).
 3. What the code-25 timing values other than `+36` mean, and the thirteen
    code-11 doubles; the frame feed answers one frame period and zeros for the
    rest of the timing, and uses the parameter path (code 14) for depth.
@@ -1175,3 +1196,40 @@ the title; each is a place where the evidence runs out.
    packed one-bit destinations have to be read back, at the throughput cost
    recorded under "Known limitations"; if none of them is one of the 22 one-bit
    masks, the read-back for GPU-packed one-bit destinations can go.
+10. **Why the hand cursor is never drawn.** What is known, in order: the
+    title's five-term cursor gate is open while a hand is up (the player
+    bound, handles requested, the feed's skeleton tracked), yet the function
+    that stores the cursor's position from the hand and hip-centre joints
+    (`0x82a67a38`) never runs -- its outputs stay zero for the whole session,
+    with or without an avatar. The avatar is not the reason (item 11), and
+    neither is camera request code 36, whose failure has no side effect the
+    cursor path reads. The cursor code first fetches a frame from each of the
+    two NUI image streams the title's UI opens at start-up -- a 320x240
+    depth-plus-player-index stream and an 80x60 stream -- and reads their
+    pixels on the CPU (`0x82a946f0`); the one instruction that can deny it
+    every tick is the `SUCCEEDED` test on `NuiImageStreamGetNextFrame`
+    (`0x82a54068`), which fails with `E_NUI_FRAME_NO_DATA` when a stream's
+    ring is empty. Whether those streams ever deliver a frame on xenia is the
+    measurement in progress; if they do not, the question becomes how the
+    runtime fills them from the depth frames the kernel feeds. The Kinect
+    Guide gesture is a separate question: the recordings so far hold an arm
+    out horizontally, not the tutorial's arm out and down at 45 degrees, so
+    they say nothing about whether it works.
+11. **Future work, a project of its own: the Xbox avatar.** Kinect Adventures'
+    menus are built around the player's avatar (`USpringfieldUIReflection`,
+    the mirrored figure), and xenia has none to give: `XamAvatarInitialize`
+    fails unless `--allow_avatar_initialization=true`, and every `XamAvatar*`
+    export is a stub (`xam_avatar.cc`). With the flag the title keeps its
+    avatar, asks for assets (`XamAvatarGetAssetsResultSize` answers 0/0,
+    `XamAvatarGetAssets` fails) and carries on without faulting, so the avatar
+    is cosmetic for this title's menus: the hand cursor's blocker lies
+    elsewhere (item 10). A real avatar needs the console's asset packages --
+    meshes, textures and animations that are system content xenia does not
+    ship -- delivered in the binary format the title's own statically linked
+    avatar library parses, through the twelve exports this title imports
+    (Initialize, Shutdown, GetManifestLocalUser, GetAssetsResultSize,
+    GetAssets, LoadAnimation, GenerateMipMaps, ManifestGetBodyType,
+    SetCustomAsset, GetMetadataRandom, GetMetadataSignedOutProfile and its
+    Count). Either the user's own console's packages or clean-room assets in
+    that format would do; both are a project of their own and are not
+    attempted here.

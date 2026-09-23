@@ -87,11 +87,22 @@ NuiState::~NuiState() {
 
 void NuiState::Shutdown() { camera_->Shutdown(); }
 
+void NuiState::OnTitleTerminating() {
+  // Only the camera has anything to quiesce: it is the part with a thread of
+  // its own, and that thread is the only one here that runs guest code. The
+  // rest of this object is data the title left behind, which cannot be put
+  // back until the title's threads have stopped reading it - that is the
+  // second half, OnTitleTerminated() below. Nothing here calls into the guest,
+  // and no lock of this class is held while the camera waits for its feed.
+  camera_->OnTitleTerminating();
+}
+
 void NuiState::OnTitleTerminated() {
-  // The camera goes first: it is the part with a thread of its own and with
-  // the guest's addresses in it, and it does its own waiting. Nothing below
-  // holds a lock while it runs, and nothing below calls into the guest.
-  const NuiCameraDroppedRequests dropped = camera_->OnTitleTerminated();
+  // The camera goes first: it is the part with the guest's addresses in it.
+  // Its feed was already stopped and joined by OnTitleTerminating(), while the
+  // title's threads were still alive, so nothing below can be racing a frame
+  // delivery or a completion routine.
+  const NuiCameraTermination termination = camera_->OnTitleTerminated();
 
   // Everything here belonged to the title that is ending, and a title that
   // inherited it would be wrong in ways that are hard to see: a HUD it never
@@ -116,13 +127,19 @@ void NuiState::OnTitleTerminated() {
   }
   RestoreSkeletalTrackerReadback();
 
-  // One line, always, so that the event is visible in any log: a feed that
-  // stopped and requests that were deliberately never answered are exactly
-  // what a later "the title froze waiting for a completion" question needs.
-  XELOGI(
-      "NUI: title terminated: frame feed stopped, {} depth and {} colour "
-      "requests dropped.",
-      dropped.depth, dropped.colour);
+  // A feed that stopped and requests that were deliberately never answered are
+  // exactly what a later "the title froze waiting for a completion" question
+  // needs, so a title that used the camera gets a line in any log. This hook
+  // runs for every title, Kinect or not, and a title that never touched the
+  // camera has nothing to say at Info.
+  if (termination.feed_stopped || termination.depth || termination.colour) {
+    XELOGI(
+        "NUI: title terminated: frame feed stopped, {} depth and {} colour "
+        "requests dropped.",
+        termination.depth, termination.colour);
+  } else {
+    XELOGD("NUI: title terminated: the camera was never used.");
+  }
 }
 
 xe::nui::NuiSystem* NuiState::nui_system() const {

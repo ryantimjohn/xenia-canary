@@ -267,10 +267,11 @@ class NuiPendingRequestQueue {
   // ring; more than this means nothing is completing them.
   static constexpr size_t kMaximumRequests = 8;
 
-  // Takes a request, unless the queue is stopped or already full.
+  // Takes a request, unless the queue is stopped, its title is terminating or
+  // it is already full.
   bool Enqueue(const NuiPendingRequest& request) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (stopped_ || requests_.size() >= kMaximumRequests) {
+    if (stopped_ || terminating_ || requests_.size() >= kMaximumRequests) {
       return false;
     }
     requests_.push_back(request);
@@ -307,6 +308,22 @@ class NuiPendingRequestQueue {
     return stopped_;
   }
 
+  // Refuses anything new from here on but keeps what is already queued. This
+  // is the first half of a title ending, which runs while the title's threads
+  // are still alive: a frame the feed is about to deliver still has a live
+  // guest to deliver it to, so only new work is turned away. Refusing inside
+  // the same lock the enqueue takes is what leaves no window between a caller
+  // seeing that the camera is quiescing and its request landing here anyway.
+  void BeginTerminating() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    terminating_ = true;
+  }
+
+  bool terminating() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return terminating_;
+  }
+
   // Discards everything queued and refuses anything new from here on, and
   // says how many requests went undelivered. Nothing dropped here is ever
   // completed: a completion routine is guest code, and this runs when the
@@ -326,6 +343,7 @@ class NuiPendingRequestQueue {
   void Reopen() {
     std::lock_guard<std::mutex> lock(mutex_);
     stopped_ = false;
+    terminating_ = false;
     requests_.clear();
   }
 
@@ -333,6 +351,9 @@ class NuiPendingRequestQueue {
   mutable std::mutex mutex_;
   std::deque<NuiPendingRequest> requests_;
   bool stopped_ = false;
+  // Set for the window between the two halves of a title's termination, in
+  // which the queue hands out what it holds but takes nothing new.
+  bool terminating_ = false;
 };
 
 }  // namespace xam

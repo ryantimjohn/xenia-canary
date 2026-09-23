@@ -94,11 +94,18 @@ class NuiState {
   // or the guest goes away, because the feed touches both.
   void Shutdown();
 
-  // The title is ending: stop the frame feed, drop what it left queued
-  // without calling into it, and put back everything that belonged to it, so
-  // that the next title in this process starts from a clean NUI. The host
-  // NuiSystem and the device-status callback are the emulator's and are left
-  // alone. Called from KernelState::TerminateTitle.
+  // The title is ending and its threads are still running: refuse every new
+  // camera request and stop and join the frame feed, so that a completion
+  // routine which is in flight finishes against a title that is still whole.
+  // Called from KernelState::TerminateTitle, before it kills those threads.
+  void OnTitleTerminating();
+
+  // The title's threads are gone and its modules are not unloaded yet: drop
+  // what it left queued without calling into it, and put back everything that
+  // belonged to it, so that the next title in this process starts from a clean
+  // NUI. The host NuiSystem and the device-status callback are the emulator's
+  // and are left alone. Called from KernelState::TerminateTitle, after the
+  // kill loop and before the unload, and always after OnTitleTerminating().
   void OnTitleTerminated();
 
   // Handles an app 0xFE message in the 0x0002Bxxx or 0x0002Cxxx range, or one

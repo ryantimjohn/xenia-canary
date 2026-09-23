@@ -895,6 +895,25 @@ void KernelState::TerminateTitle() {
   terminate_notifications_.clear();
   */
 
+  // The NUI frame feed is a host thread, so the loop below leaves it running,
+  // and what it runs are this title's own completion routines. It is quiesced
+  // here, before the loop, rather than after it: the loop steps each guest
+  // thread to a guest safe point and terminates it, which can leave a guest
+  // lock owned by a thread that no longer exists, and the wait for the feed
+  // has no timeout - a feed inside a completion routine that then blocks on
+  // such a lock would never come back. Stopping it while the title's threads
+  // are still alive lets a completion routine that is executing right now
+  // finish normally. From this point the camera refuses every new request and
+  // starts no feed, so a guest thread the loop has not reached yet cannot
+  // queue another frame or start a second feed behind us. The global lock is
+  // dropped around the call exactly as the loop below drops it to step a
+  // thread to a safe point, because the wait can be a wait on guest code.
+  if (xam_state_ && xam_state_->nui_state()) {
+    global_lock.unlock();
+    xam_state_->nui_state()->OnTitleTerminating();
+    global_lock.lock();
+  }
+
   // Kill all guest threads.
   for (auto it = threads_by_id_.begin(); it != threads_by_id_.end();) {
     if (!XThread::IsInThread(it->second) && it->second->is_guest_thread()) {
@@ -921,15 +940,15 @@ void KernelState::TerminateTitle() {
     }
   }
 
-  // The NUI frame feed is a host thread, so the loop above leaves it running.
-  // It has to be stopped here: after the guest threads are gone, so nothing
-  // can queue another frame request behind us, and before the modules are
-  // unloaded below, because what it still holds are buffers and completion
-  // routines inside the executable that is about to be released. With a
-  // sensor attached the next frame arrives within 33 ms. Waiting for the feed
-  // can mean waiting for a completion routine that is running right now, so
-  // the global lock is dropped around it exactly as the thread loop above
-  // drops it to step a thread to a safe point.
+  // The second half of the same quiesce. The feed is already stopped and
+  // joined; what is left is the state the title put into xam's NUI. The frame
+  // requests it never got back are dropped rather than completed, because a
+  // completion routine belongs to a thread the loop above has just killed and
+  // to a module that is about to be unloaded - which is also why this runs
+  // here and not after that unload. Everything else is put back the way a
+  // fresh process holds it, so the next title in this process configures the
+  // camera from scratch instead of inheriting this one's. The global lock is
+  // dropped around the call as it is above.
   if (xam_state_ && xam_state_->nui_state()) {
     global_lock.unlock();
     xam_state_->nui_state()->OnTitleTerminated();

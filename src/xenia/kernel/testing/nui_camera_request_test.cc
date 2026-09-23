@@ -229,6 +229,43 @@ TEST_CASE("NuiPendingRequestQueue counts what it dropped and reopens",
   CHECK(queue.size() == 1);
 }
 
+TEST_CASE(
+    "NuiPendingRequestQueue turns new requests away while a title is "
+    "terminating",
+    "[nui][camera]") {
+  NuiPendingRequestQueue queue;
+  REQUIRE(queue.Enqueue({0x1000, 4, 0xA0000000, 0x96000, 0x82D24360}));
+  REQUIRE(queue.Enqueue({0x1080, 4, 0xA0096000, 0x96000, 0x82D24360}));
+
+  // The first half of a title's termination runs while its threads are still
+  // alive, so the queue must stop taking new work without throwing away the
+  // work it already has: a frame the feed is about to deliver still has a live
+  // guest to deliver it to.
+  queue.BeginTerminating();
+  CHECK(queue.terminating());
+  CHECK_FALSE(queue.stopped());
+  CHECK_FALSE(queue.Enqueue({0x1100, 4, 0xA012C000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == 2);
+
+  // What was queued before is still handed out, oldest first.
+  NuiPendingRequest taken = {};
+  REQUIRE(queue.TakeOldest(&taken));
+  CHECK(taken.request == 0x1000);
+
+  // The second half runs once the guest's threads are gone; what is left can
+  // never be completed and is counted and forgotten.
+  CHECK(queue.Stop() == 1);
+  CHECK(queue.size() == 0);
+
+  // Reopening clears both states, so the next title in this process queues
+  // frames of its own.
+  queue.Reopen();
+  CHECK_FALSE(queue.terminating());
+  CHECK_FALSE(queue.stopped());
+  CHECK(queue.Enqueue({0x1180, 4, 0xA01C2000, 0x96000, 0x82D24360}));
+  CHECK(queue.size() == 1);
+}
+
 TEST_CASE("NuiPendingRequestQueue refuses more than a ring's worth",
           "[nui][camera]") {
   NuiPendingRequestQueue queue;

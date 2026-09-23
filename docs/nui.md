@@ -1050,15 +1050,26 @@ the title; each is a place where the evidence runs out.
   `TakeAll`, which leaves the queues open, and every taken-back request is
   completed with `X_STATUS_CANCELLED` in `CompletePendingRequests`, so the
   runtime's in-flight counters do reach zero. **Ending the title is a second
-  way in, and it is covered**: `KernelState::TerminateTitle` calls
-  `NuiState::OnTitleTerminated`, which stops and joins the frame feed, drops
-  what the title left queued *without* completing it, and puts the camera and
-  the per-title state back so the next title configures from scratch. That one
-  is reached by File > Close and by a save-state restore -- both of which are
-  `#ifdef DEBUG` in `emulator_window.cc`, so a release build has no menu item
-  and no hotkey for either, and the app's own window close still bypasses the
-  lot. The dropped requests are never completed on purpose: the completion
-  routine lives in the module being unloaded.
+  way in, and it is covered**, in two halves either side of
+  `KernelState::TerminateTitle`'s guest-thread kill loop. **Before** the loop,
+  `NuiState::OnTitleTerminating` puts the camera into its terminating state --
+  every new request is answered `X_STATUS_DEVICE_NOT_READY` rather than
+  `X_STATUS_PENDING`, and no feed may be started -- and then stops and joins
+  the frame feed. The join has no timeout, so it has to happen while the
+  title's threads are still alive: a thread the loop has terminated at a guest
+  safe point can still own a guest lock, and a feed inside a completion routine
+  that blocked on such a lock would never come back. **After** the loop and
+  before the modules are unloaded, `NuiState::OnTitleTerminated` drops what the
+  title left queued *without* completing it, puts the camera and the per-title
+  state back so the next title configures from scratch, and leaves the
+  terminating state. The dropped requests are never completed on purpose: the
+  completion routine lives in the module being unloaded, and its thread is
+  already gone. Because the feed is joined before the kill loop, nothing calls
+  into the guest after the kernel has started shutting the title down. The
+  whole path is reached by File > Close and by a save-state restore -- both of
+  which are `#ifdef DEBUG` in `emulator_window.cc`, so a release build has no
+  menu item and no hotkey for either, and the app's own window close still
+  bypasses the lot.
 * **Linear filtering of a wide 1-D texture is half a texel off hardware.** The
   texel-centre correction that makes point sampling of the 307,200-texel ring
   exact shifts linear filtering by half a texel; it is inherent to the approach

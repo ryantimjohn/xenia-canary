@@ -414,7 +414,12 @@ X_STATUS NuiCamera::HandleQueueBuffer(uint32_t request_ptr) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  if (shut_down_.load(std::memory_order_acquire) || !EnsureFeedThread()) {
+  if (shut_down_.load(std::memory_order_acquire) ||
+      terminating_.load(std::memory_order_acquire) || !EnsureFeedThread()) {
+    // A plain failure rather than X_STATUS_PENDING: the runtime waits without
+    // a timeout for every request that went pending to be completed before it
+    // closes the camera (0x82d264b8), and nothing will complete this one, so a
+    // pending answer here is the one answer that hangs that loop.
     return X_STATUS_DEVICE_NOT_READY;
   }
   auto& queue = is_depth ? depth_requests_ : colour_requests_;
@@ -457,7 +462,8 @@ X_STATUS NuiCamera::HandleAsyncRequest(uint32_t request_ptr) {
     // a synchronous success.
     return X_STATUS_SUCCESS;
   }
-  if (shut_down_.load(std::memory_order_acquire) || !EnsureFeedThread() ||
+  if (shut_down_.load(std::memory_order_acquire) ||
+      terminating_.load(std::memory_order_acquire) || !EnsureFeedThread() ||
       !async_requests_.Enqueue(pending)) {
     // Nothing will call the completion routine later, and saying "done" when
     // it was not would leave the runtime waiting for a call that never comes.
@@ -499,12 +505,25 @@ void NuiCamera::CancelQueuedFrames(NuiPendingRequestQueue* queue) {
 bool NuiCamera::EnsureFeedThread() {
   std::lock_guard<std::mutex> lock(feed_thread_mutex_);
   if (feed_thread_) {
-    // A thread that has left its loop is not a feed any more, and nothing may
-    // be queued for it. It is not started again either: every way out of that
-    // loop means no frame will ever arrive.
-    return feed_running_.load(std::memory_order_acquire);
+    if (!feed_thread_abandoned_ || !HasFeedThreadEnded()) {
+      // A thread that has left its loop is not a feed any more, and nothing
+      // may be queued for it. It is not started again either: every way out of
+      // that loop, other than a stop this class ordered, means no frame will
+      // ever arrive.
+      return feed_running_.load(std::memory_order_acquire);
+    }
+    // This handle belongs to a feed that was stopped from inside itself, so it
+    // could not be joined, and the thread has since really ended. Forgetting it
+    // is what lets the next title get a feed at all: without this the camera
+    // would answer X_STATUS_DEVICE_NOT_READY for the rest of the process.
+    feed_thread_.reset();
+    feed_thread_abandoned_ = false;
   }
-  if (shut_down_.load(std::memory_order_acquire)) {
+  if (shut_down_.load(std::memory_order_acquire) ||
+      terminating_.load(std::memory_order_acquire)) {
+    // A camera that is closing, or a title that is on its way out, gets no new
+    // feed: the thread runs the guest's completion routines and would outlive
+    // the guest that owns them.
     return false;
   }
   feed_running_.store(true, std::memory_order_release);
@@ -544,33 +563,58 @@ void NuiCamera::Shutdown() {
   StopAndJoinFeedThread();
 }
 
-NuiCameraDroppedRequests NuiCamera::OnTitleTerminated() {
-  NuiCameraDroppedRequests dropped;
+bool NuiCamera::OnTitleTerminating() {
   if (shut_down_.load(std::memory_order_acquire)) {
     // The camera is closed for good and the feed is already joined. A title
-    // ending after that has nothing left to give back and nothing to reopen
-    // for.
-    return dropped;
+    // ending after that has nothing left to quiesce.
+    return false;
   }
 
-  // The queues are closed first, so that a frame arriving while the feed
-  // comes down finds an empty ring and is dropped rather than written into a
-  // buffer the terminating title is about to give back.
-  dropped.depth = depth_requests_.Stop();
-  dropped.colour = colour_requests_.Stop();
+  // Everything that could start work is closed first, so that no guest thread
+  // can put a request behind the stop below or start a second feed beside the
+  // one being stopped. The queues keep what they already hold: the guest's
+  // threads are still running at this point, so a frame the feed is part way
+  // through delivering still has a live title to deliver it to, and the
+  // request that carries it still has a completion routine worth calling.
+  terminating_.store(true, std::memory_order_release);
+  depth_requests_.BeginTerminating();
+  colour_requests_.BeginTerminating();
+  async_requests_.BeginTerminating();
+
+  // Then the feed is stopped and waited for. This is the whole reason the
+  // first half of the termination runs before the title's threads are killed:
+  // the wait has no timeout, and a completion routine the feed is inside can
+  // need a guest lock that a thread killed at a safe point would still own.
+  // Waiting for it here means waiting for guest code that can still finish.
+  const bool feed_stopped = StopAndJoinFeedThread();
+  terminating_stopped_feed_.store(feed_stopped, std::memory_order_relaxed);
+  return feed_stopped;
+}
+
+NuiCameraTermination NuiCamera::OnTitleTerminated() {
+  NuiCameraTermination result;
+  if (shut_down_.load(std::memory_order_acquire)) {
+    // The camera is closed for good. A title ending after that has nothing
+    // left to give back and nothing to reopen for.
+    return result;
+  }
+  result.feed_stopped =
+      terminating_stopped_feed_.exchange(false, std::memory_order_relaxed);
+
+  // The feed is already stopped and joined, and the title's threads are gone,
+  // so nothing here can be completed: a completion routine is guest code owned
+  // by a thread that no longer exists, in a module that is about to be
+  // unloaded. What is left is counted and forgotten.
+  result.depth = depth_requests_.Stop();
+  result.colour = colour_requests_.Stop();
   async_requests_.Stop();
-  // Then the feed is stopped and waited for, so that nothing is inside a
-  // completion routine by the time the title's modules are unloaded. It is
-  // this wait that makes the call site's ordering safe, and it is why the
-  // call has to come before the unload rather than after it.
-  StopAndJoinFeedThread();
   {
     std::lock_guard<std::mutex> lock(cancelled_mutex_);
     for (const NuiPendingRequest& request : cancelled_requests_) {
       if (request.image_type == kNuiCameraImageColour) {
-        ++dropped.colour;
+        ++result.colour;
       } else {
-        ++dropped.depth;
+        ++result.depth;
       }
     }
     cancelled_requests_.clear();
@@ -592,10 +636,24 @@ NuiCameraDroppedRequests NuiCamera::OnTitleTerminated() {
   depth_sequence_.store(0, std::memory_order_relaxed);
   colour_sequence_.store(0, std::memory_order_relaxed);
   depth_frames_dropped_.store(0, std::memory_order_relaxed);
-  return dropped;
+  // Last of all, so that nothing above can be raced by a request from the next
+  // title arriving between a queue reopening and the camera being reset.
+  terminating_.store(false, std::memory_order_release);
+  return result;
 }
 
-void NuiCamera::StopAndJoinFeedThread() {
+bool NuiCamera::HasFeedThreadEnded() {
+  // XThread::is_running() is cleared as the thread leaves its entry point,
+  // while it is still unwinding and still holds the reference to itself, so it
+  // says "gone" of a thread that is not gone yet. Waiting on the object with a
+  // zero timeout asks the host thread handle instead, which is signalled only
+  // once the thread has really ended, and a thread still winding down answers
+  // X_STATUS_TIMEOUT rather than success.
+  uint64_t timeout = 0;
+  return feed_thread_->Wait(0, 0, 0, &timeout) == X_STATUS_SUCCESS;
+}
+
+bool NuiCamera::StopAndJoinFeedThread() {
   object_ref<XHostThread> thread;
   {
     // Under the same lock a starting feed takes, so that a thread created
@@ -605,7 +663,7 @@ void NuiCamera::StopAndJoinFeedThread() {
     thread = feed_thread_;
   }
   if (!thread) {
-    return;
+    return false;
   }
   // The feed may be waiting for a frame or inside a completion routine; both
   // come back out on their own, and it must not be running when the host NUI
@@ -614,10 +672,14 @@ void NuiCamera::StopAndJoinFeedThread() {
   if (XThread::IsInThread(thread.get())) {
     // Being asked to join the feed from the feed itself can only mean a
     // completion routine ended the title. Waiting would deadlock, and
-    // forgetting the handle would let a second feed start beside this one;
-    // the store above is enough to make this thread leave its loop as soon
-    // as it returns.
-    return;
+    // forgetting the handle here would let a second feed start beside this
+    // one; the store above is enough to make this thread leave its loop as
+    // soon as it returns. The handle is marked instead, so that
+    // EnsureFeedThread can forget it once the thread has really ended and the
+    // next title is not left with a camera that answers nothing.
+    std::lock_guard<std::mutex> lock(feed_thread_mutex_);
+    feed_thread_abandoned_ = true;
+    return true;
   }
   thread->Wait(0, 0, 0, nullptr);
   // Clearing the handle is what lets EnsureFeedThread start a feed again: it
@@ -625,6 +687,8 @@ void NuiCamera::StopAndJoinFeedThread() {
   // second title would otherwise never get a frame.
   std::lock_guard<std::mutex> lock(feed_thread_mutex_);
   feed_thread_.reset();
+  feed_thread_abandoned_ = false;
+  return true;
 }
 
 NuiCameraStats NuiCamera::GetStats() const {
@@ -706,7 +770,7 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
     return;
   }
 
-  if (!IsRingStillWritable(request)) {
+  if (!IsRequestStillWritable(request)) {
     CompleteRequest(request, X_STATUS_UNSUCCESSFUL, 0);
     return;
   }
@@ -750,7 +814,7 @@ void NuiCamera::FeedColourFrame() {
   if (!colour_requests_.TakeOldest(&request)) {
     return;
   }
-  if (!IsRingStillWritable(request)) {
+  if (!IsRequestStillWritable(request)) {
     CompleteRequest(request, X_STATUS_UNSUCCESSFUL, 0);
     return;
   }
@@ -773,23 +837,31 @@ void NuiCamera::FeedColourFrame() {
   CompleteRequest(request, X_STATUS_SUCCESS, request.length);
 }
 
-bool NuiCamera::IsRingStillWritable(const NuiPendingRequest& request) {
-  // The range was checked when the request was queued, which is not when it
-  // is used: the runtime takes its buffers back before it releases a ring,
-  // but nothing in the kernel makes it, and a write into decommitted guest
-  // pages faults the host rather than the guest. One more QueryRangeAccess
-  // per frame costs nothing at 30 Hz.
-  if (nui_state_->IsGuestRangeWritable(request.buffer, request.length)) {
+bool NuiCamera::IsRequestStillWritable(const NuiPendingRequest& request) {
+  // Both ranges were checked when the request was queued, which is not when
+  // they are used: the runtime takes its buffers back before it releases a
+  // ring, but nothing in the kernel makes it, and a write into decommitted
+  // guest pages faults the host rather than the guest. Two more
+  // QueryRangeAccess calls per frame cost nothing at 30 Hz.
+  const bool ring_writable =
+      nui_state_->IsGuestRangeWritable(request.buffer, request.length);
+  // The request block is a separate allocation from the ring and carries the
+  // sequence number the completion routine reads back, so it can go away on
+  // its own and has to be checked on its own.
+  const bool sequence_writable = nui_state_->IsGuestRangeWritable(
+      request.request + kNuiCameraFrameSequenceOffset, sizeof(uint32_t));
+  if (ring_writable && sequence_writable) {
     return true;
   }
   // Rate-limited to one line: a ring that has gone would otherwise report
   // itself thirty times a second for as long as the title runs.
   if (!unwritable_ring_logged_.exchange(true, std::memory_order_relaxed)) {
     XELOGW(
-        "NUI: frame buffer {:08X} of {} bytes is no longer writable; the "
+        "NUI: {} of queued frame request {:08X} is no longer writable; the "
         "frame is dropped and the request failed. Further occurrences are "
         "not logged.",
-        request.buffer, request.length);
+        ring_writable ? "the sequence number" : "the frame buffer",
+        request.request);
   }
   return false;
 }

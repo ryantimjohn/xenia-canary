@@ -149,7 +149,8 @@ TEST_CASE("NuiSystem::SetDeviceStatusCallback drains an in-flight callback",
     // Hold the invocation open until the test lets it go, so that the
     // unregistering thread below has something to wait for.
     std::unique_lock<std::mutex> lock(latch_mutex);
-    latch_released.wait(lock, [&release_callback]() { return release_callback; });
+    latch_released.wait(lock,
+                        [&release_callback]() { return release_callback; });
   });
 
   std::thread notifier(

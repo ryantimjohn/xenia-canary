@@ -33,6 +33,30 @@ double DriverMeasuredAngle(const X_NUI_TILT_STATUS& block) {
          (180.0 / 3.14159265358979323846);
 }
 
+// What the host runtime's accelerometer reads for a head pitched up by the
+// given angle: a vector toward the floor, in g, with y up and z the way the
+// sensor looks, so a level sensor reads (0, -1, 0).
+void ReadingForElevation(double degrees, float* xyz) {
+  const double radians = degrees * (3.14159265358979323846 / 180.0);
+  xyz[0] = 0.0f;
+  xyz[1] = static_cast<float>(-std::cos(radians));
+  xyz[2] = static_cast<float>(-std::sin(radians));
+}
+
+// How many bytes of the block's two reserved regions are not zero.
+uint32_t ReservedBytesSet(const X_NUI_TILT_STATUS& block) {
+  uint8_t bytes[sizeof(X_NUI_TILT_STATUS)];
+  std::memcpy(bytes, &block, sizeof(bytes));
+  uint32_t set = 0;
+  for (size_t i = 0x08; i < 0x20; ++i) {
+    set += bytes[i] ? 1u : 0u;
+  }
+  for (size_t i = 0x30; i < 0x50; ++i) {
+    set += bytes[i] ? 1u : 0u;
+  }
+  return set;
+}
+
 }  // namespace
 
 TEST_CASE("A filled tilt status block reads back as the angle it was given",
@@ -122,6 +146,59 @@ TEST_CASE("The tilt status block reaches the guest big-endian", "[nui][tilt]") {
     non_zero_reserved += bytes[i] ? 1u : 0u;
   }
   CHECK(non_zero_reserved == 0u);
+}
+
+TEST_CASE("A block filled from a measured reading reads back as its elevation",
+          "[nui][tilt]") {
+  // The block and the angle XamNuiCameraElevationGetAngle reports have to
+  // tell the title the same thing, or its auto-tilt driver would keep
+  // commanding the motor toward a target it believes it never reaches.
+  for (int32_t degrees = -27; degrees <= 27; ++degrees) {
+    float reading[3];
+    ReadingForElevation(degrees, reading);
+    X_NUI_TILT_STATUS block;
+    std::memset(&block, 0xCD, sizeof(block));
+    FillNuiTiltStatusFromGravity(&block, reading);
+
+    REQUIRE(std::fabs(DriverMeasuredAngle(block) - degrees) < 0.5);
+    REQUIRE(std::fabs(DriverMeasuredAngle(block) -
+                      xe::nui::AccelerometerElevationDegrees(reading)) < 0.1);
+    REQUIRE(block.cb_size.get() == kNuiTiltStatusSize);
+    REQUIRE(block.signature.get() == kNuiTiltStatusSignature);
+    REQUIRE(block.status_flags.get() == 0u);
+    REQUIRE(block.accel_x.get() == 0);
+    REQUIRE(ReservedBytesSet(block) == 0u);
+  }
+}
+
+TEST_CASE("A level reading fills the block exactly as a level angle does",
+          "[nui][tilt]") {
+  const float level[3] = {0.0f, -1.0f, 0.0f};
+  X_NUI_TILT_STATUS measured;
+  X_NUI_TILT_STATUS synthesised;
+  std::memset(&measured, 0xCD, sizeof(measured));
+  std::memset(&synthesised, 0x5A, sizeof(synthesised));
+  FillNuiTiltStatusFromGravity(&measured, level);
+  FillNuiTiltStatus(&synthesised, 0);
+
+  CHECK(measured.accel_y.get() == kNuiTiltGravity);
+  CHECK(measured.accel_z.get() == 0);
+  CHECK(std::memcmp(&measured, &synthesised, sizeof(measured)) == 0);
+}
+
+TEST_CASE("The block follows where the sensor is, not where it was asked to go",
+          "[nui][tilt]") {
+  // The live sessions' case: the title asked for +27 degrees, the sensor sat
+  // at about 8.5 degrees down, and the block said +27. Made from the reading,
+  // the block says where the sensor really points, to a fraction of a degree.
+  float reading[3];
+  ReadingForElevation(-8.5, reading);
+  X_NUI_TILT_STATUS block;
+  FillNuiTiltStatusFromGravity(&block, reading);
+
+  CHECK(DriverMeasuredAngle(block) == Approx(-8.5).margin(0.1));
+  CHECK(block.accel_z.get() < 0);
+  CHECK(block.accel_y.get() > 0);
 }
 
 TEST_CASE("A settled sensor reports no tilt status bits", "[nui][tilt]") {

@@ -402,6 +402,10 @@ TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
   CHECK(system.SetTiltDegrees(100));
   CHECK(system.GetTiltDegrees(&tilt_degrees));
   CHECK(tilt_degrees == 27);
+  // Nor does a recording carry an accelerometer, so the tilt status block
+  // keeps being made from the angle the title asked for.
+  float gravity[3] = {};
+  CHECK_FALSE(system.GetGravityVector(gravity));
 
   const auto shutdown_start = std::chrono::steady_clock::now();
   system.Shutdown();

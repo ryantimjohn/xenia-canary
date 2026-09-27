@@ -97,6 +97,74 @@ struct ImageFrame {
   ImageViewArea view_area;
 };
 
+// Four floats as the runtime hands them over. The accelerometer fills x, y
+// and z in g and always leaves w at zero.
+struct Vector4 {
+  float x;
+  float y;
+  float z;
+  float w;
+};
+static_assert(sizeof(Vector4) == 16, "Vector4 is four packed floats");
+
+// The first sensor, the one the flat entry points above drive.
+inline constexpr int kDefaultSensorIndex = 0;
+
+// The per-sensor interface NuiCreateSensorByIndex hands out. It is the only
+// way the runtime offers to read the sensor's accelerometer; there is no flat
+// entry point for that. What matters here is where each method sits in the
+// object's table of functions, which is fixed by the order below: it is the
+// order the 1.8 runtime lays the interface out in, after IUnknown's three,
+// and must not change. The three methods this backend calls are declared
+// with their real signatures. Every other slot up to the last of them is
+// declared by its method's name alone, taking and returning nothing, so that
+// the three land where the runtime put them; none of those may ever be
+// called through this declaration. The slot numbers below count IUnknown's
+// three as 0 to 2.
+struct ISensor : public IUnknown {
+  virtual void STDMETHODCALLTYPE NuiInitialize() = 0;
+  virtual void STDMETHODCALLTYPE NuiShutdown() = 0;
+  virtual void STDMETHODCALLTYPE NuiSetFrameEndEvent() = 0;
+  virtual void STDMETHODCALLTYPE NuiImageStreamOpen() = 0;
+  virtual void STDMETHODCALLTYPE NuiImageStreamSetImageFrameFlags() = 0;
+  virtual void STDMETHODCALLTYPE NuiImageStreamGetImageFrameFlags() = 0;
+  virtual void STDMETHODCALLTYPE NuiImageStreamGetNextFrame() = 0;
+  virtual void STDMETHODCALLTYPE NuiImageStreamReleaseFrame() = 0;
+  virtual void STDMETHODCALLTYPE
+  NuiImageGetColorPixelCoordinatesFromDepthPixel() = 0;
+  virtual void STDMETHODCALLTYPE
+  NuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution() = 0;
+  virtual void STDMETHODCALLTYPE
+  NuiImageGetColorPixelCoordinateFrameFromDepthPixelFrameAtResolution() = 0;
+  virtual void STDMETHODCALLTYPE NuiCameraElevationSetAngle() = 0;
+  virtual void STDMETHODCALLTYPE NuiCameraElevationGetAngle() = 0;
+  virtual void STDMETHODCALLTYPE NuiSkeletonTrackingEnable() = 0;
+  virtual void STDMETHODCALLTYPE NuiSkeletonTrackingDisable() = 0;
+  virtual void STDMETHODCALLTYPE NuiSkeletonSetTrackedSkeletons() = 0;
+  virtual void STDMETHODCALLTYPE NuiSkeletonGetNextFrame() = 0;
+  virtual void STDMETHODCALLTYPE NuiTransformSmooth() = 0;
+  virtual void STDMETHODCALLTYPE NuiGetAudioSource() = 0;
+  // Slot 22: the zero-based index the sensor was created with.
+  virtual int STDMETHODCALLTYPE NuiInstanceIndex() = 0;
+  virtual void STDMETHODCALLTYPE NuiDeviceConnectionId() = 0;
+  virtual void STDMETHODCALLTYPE NuiUniqueId() = 0;
+  virtual void STDMETHODCALLTYPE NuiAudioArrayId() = 0;
+  virtual void STDMETHODCALLTYPE NuiStatus() = 0;
+  // Slot 27: the flags the sensor was initialized with.
+  virtual DWORD STDMETHODCALLTYPE NuiInitializationFlags() = 0;
+  virtual void STDMETHODCALLTYPE NuiGetCoordinateMapper() = 0;
+  virtual void STDMETHODCALLTYPE
+  NuiImageFrameGetDepthImagePixelFrameTexture() = 0;
+  virtual void STDMETHODCALLTYPE NuiGetColorCameraSettings() = 0;
+  virtual void STDMETHODCALLTYPE NuiGetForceInfraredEmitterOff() = 0;
+  virtual void STDMETHODCALLTYPE NuiSetForceInfraredEmitterOff() = 0;
+  // Slot 33: the gravity vector the accelerometer in the sensor's head
+  // measures now, in g, pointing at the floor, on the sensor's axes (x to its
+  // left, y up, z the way it looks), so a level sensor reads (0, -1, 0, 0).
+  virtual HRESULT STDMETHODCALLTYPE
+  NuiAccelerometerGetCurrentReading(Vector4* reading) = 0;
+};
+
 using PFNNuiInitialize = HRESULT(WINAPI*)(DWORD flags);
 using PFNNuiShutdown = void(WINAPI*)();
 using PFNNuiGetSensorCount = HRESULT(WINAPI*)(int* count);
@@ -111,8 +179,12 @@ using PFNNuiImageStreamReleaseFrame = HRESULT(WINAPI*)(HANDLE stream,
                                                        const ImageFrame* frame);
 using PFNNuiCameraElevationGetAngle = HRESULT(WINAPI*)(LONG* degrees);
 using PFNNuiCameraElevationSetAngle = HRESULT(WINAPI*)(LONG degrees);
+using PFNNuiCreateSensorByIndex = HRESULT(WINAPI*)(int index, ISensor** sensor);
 
 // Every entry point the backend needs, as resolved from a loaded Kinect10.dll.
+// The last one is optional: it is null on a runtime that is too old to have
+// the accelerometer, and the backend then reports the tilt angle it asked the
+// motor for instead of a measured one.
 struct Exports {
   PFNNuiInitialize NuiInitialize = nullptr;
   PFNNuiShutdown NuiShutdown = nullptr;
@@ -122,6 +194,7 @@ struct Exports {
   PFNNuiImageStreamReleaseFrame NuiImageStreamReleaseFrame = nullptr;
   PFNNuiCameraElevationGetAngle NuiCameraElevationGetAngle = nullptr;
   PFNNuiCameraElevationSetAngle NuiCameraElevationSetAngle = nullptr;
+  PFNNuiCreateSensorByIndex NuiCreateSensorByIndex = nullptr;
 };
 
 }  // namespace api

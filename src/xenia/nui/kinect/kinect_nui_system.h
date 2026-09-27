@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "xenia/base/threading.h"
@@ -26,6 +27,7 @@ namespace kinect {
 
 namespace api {
 struct Exports;
+struct ISensor;
 }  // namespace api
 
 // A NUI system backed by a real Kinect sensor through the Kinect for Windows
@@ -58,8 +60,11 @@ class KinectNuiSystem : public NuiSystem {
     return !worker_abandoned_.load(std::memory_order_acquire);
   }
 
+  // The angle the accelerometer measures once it has been read, and the angle
+  // last asked of the motor (or read back when the sensor opened) until then.
   bool GetTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
+  bool GetGravityVector(float* xyz) override;
 
  private:
   // How often the pump says that it is still alive, in frames.
@@ -89,6 +94,21 @@ class KinectNuiSystem : public NuiSystem {
 
   void ApplyPendingTilt();
   void ReadTiltAngle();
+
+  // Gets hold of the sensor's own interface, checks that it answers the way a
+  // correctly laid out one must, and takes the first accelerometer reading.
+  // Leaves the accelerometer unread, for the whole session, when any of that
+  // fails. Called once each time the sensor opens.
+  void OpenAccelerometer();
+  // Lets go of the sensor's interface and forgets the last reading.
+  void CloseAccelerometer();
+  // Reads the accelerometer when the last reading is old enough.
+  void PollAccelerometer();
+  // The last plausible reading, under gravity_mutex_. False when there is
+  // none.
+  bool LoadGravity(float* xyz) const;
+  void StoreGravity(const float* xyz);
+  void ClearGravity();
 
   // Kinect10.dll, as an HMODULE. Kept opaque so that this header does not drag
   // <windows.h> into everything that creates a backend.
@@ -120,7 +140,26 @@ class KinectNuiSystem : public NuiSystem {
   uint32_t repeated_open_failures_ = 0;
   DepthFramePool frame_pool_;
 
-  // The angle the worker last read back from the sensor.
+  // The sensor's own interface, through which the accelerometer is read, and
+  // everything about reading it. Touched by the worker thread only.
+  api::ISensor* sensor_ = nullptr;
+  // Set when the accelerometer cannot be trusted or reached; never cleared,
+  // so a failed check is not repeated every time the sensor reopens.
+  bool accelerometer_disabled_ = false;
+  std::chrono::steady_clock::time_point next_accelerometer_read_;
+  bool accelerometer_failure_reported_ = false;
+  bool implausible_reading_reported_ = false;
+  bool first_reading_reported_ = false;
+  int32_t logged_elevation_degrees_ = 0;
+
+  // The last plausible accelerometer reading, in g on the runtime's axes,
+  // written by the worker and read by the guest's threads.
+  mutable std::mutex gravity_mutex_;
+  float gravity_[3] = {};
+  bool has_gravity_ = false;
+
+  // The angle the worker last asked the motor for, or read back from the
+  // sensor when it opened.
   std::atomic<int32_t> tilt_degrees_ = {0};
   std::atomic<bool> has_tilt_degrees_ = {false};
   // The angle a title asked for, waiting to be handed to the motor by the

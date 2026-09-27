@@ -217,10 +217,17 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(
     // it put in the block itself.
     return X_E_DEVICE_NOT_CONNECTED;
   }
-  // The one null check on the block: FillNuiTiltStatus writes all 0x50 bytes
-  // and does not repeat it.
+  // The one null check on the block: the fills write all 0x50 bytes and do
+  // not repeat it. A sensor whose accelerometer has been read reports where
+  // it really points; otherwise, and whenever nui_tilt_override is set, the
+  // block is made from the angle, as the backend reported it just above.
   if (block_ptr) {
-    FillNuiTiltStatus(block_ptr, degrees);
+    float gravity[3];
+    if (nui_state()->GetGravityVector(gravity)) {
+      FillNuiTiltStatusFromGravity(block_ptr, gravity);
+    } else {
+      FillNuiTiltStatus(block_ptr, degrees);
+    }
     LogNuiTiltStatus(degrees, block_ptr->accel_y, block_ptr->accel_z);
   }
   return X_ERROR_SUCCESS;

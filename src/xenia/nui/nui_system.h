@@ -85,6 +85,13 @@ class NuiSystem {
   // the hardware can reach. Returns false when there is no device or when the
   // user has forbidden tilting with the nui_allow_tilt cvar.
   virtual bool SetTiltDegrees(int32_t degrees) = 0;
+  // Reads the gravity vector the sensor's accelerometer last measured into
+  // xyz[0..2], in g along the sensor's own axes (see nui_accelerometer.h: a
+  // level sensor reads (0, -1, 0)). Returns false, leaving xyz alone, when
+  // there is no measured reading - no device, no accelerometer, nothing read
+  // yet, or nui_tilt_override in force - and the tilt angle is then all there
+  // is to go on. A backend without an accelerometer need not override this.
+  virtual bool GetGravityVector(float* xyz) { return false; }
 
   // Sequence number of the most recently published frame, 0 before the first
   // one arrives.

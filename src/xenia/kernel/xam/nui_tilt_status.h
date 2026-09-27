@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "xenia/kernel/xam/nui_messages.h"
+#include "xenia/nui/nui_accelerometer.h"
 
 namespace xe {
 namespace kernel {
@@ -67,7 +68,9 @@ constexpr int32_t kNuiTiltGravity = 981;
 constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 
 // Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor sitting
-// still at the given angle.
+// still at the given angle. FillNuiTiltStatusLegs is the part shared with
+// FillNuiTiltStatusFromGravity below: it writes the block for a gravity whose
+// legs along the sensor's up axis and line of sight, in g, are given.
 //
 // The NUI runtime's auto-tilt driver does not believe the angle it is told:
 // it works out where the camera is pointing from the block's accelerometer,
@@ -88,7 +91,8 @@ constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 // nothing is left as the caller wrote it. The block must not be null - every
 // caller checks that before it calls, because a null there is a caller that
 // has nothing to fill.
-inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
+inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
+                                  double sine_leg) {
   std::memset(block, 0, sizeof(*block));
   // Re-stamped rather than left at the zero the memset just wrote: these are
   // the two constants every observed caller puts in the block before the call
@@ -97,19 +101,45 @@ inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
   block->cb_size = kNuiTiltStatusSize;
   block->signature = kNuiTiltStatusSignature;
 
-  const double radians =
-      static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
   block->accel_x = 0;
   block->accel_y = static_cast<int32_t>(
-      std::lround(static_cast<double>(kNuiTiltGravity) * std::cos(radians)));
+      std::lround(static_cast<double>(kNuiTiltGravity) * cosine_leg));
   block->accel_z = static_cast<int32_t>(
-      std::lround(static_cast<double>(kNuiTiltGravity) * std::sin(radians)));
+      std::lround(static_cast<double>(kNuiTiltGravity) * sine_leg));
   // Zero rather than kNuiTiltStatusOk: this is the block's own flags word,
   // whose bits are not the ones XamNuiCameraElevationGetAngle reports (the
   // driver tests & 3 at 0x82d2dd90 for "moving", & 4 at 0x82d2dee4 and & 8 at
   // 0x82d2ddc8 for two conditions it gives up on), and what the rest of them
   // mean is not known.
   block->status_flags = 0;
+}
+
+// The block for a sensor sitting still at the given angle, as above.
+inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
+  const double radians =
+      static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
+  FillNuiTiltStatusLegs(block, std::cos(radians), std::sin(radians));
+}
+
+// Fills the same block from a gravity vector the sensor's accelerometer
+// measured (xyz in g on the host runtime's axes; see nui_accelerometer.h),
+// for a sensor whose real position is known rather than assumed. The block's
+// legs are the up-pointing ones FillNuiTiltStatus writes, so the host's
+// down-pointing y leg is negated and its z leg takes the same sign the
+// elevation does: the driver's atan2(accel_z, accel_y) is then exactly
+// xe::nui::AccelerometerElevationDegrees of the reading, and the block and
+// the reported angle agree. The reading's own length is kept, as a real
+// sensor's would be; only the ratio of the legs means anything to the driver.
+// The x leg stays zero, as FillNuiTiltStatus leaves it. The tilt driver
+// ignores it, but the gravity axis the title builds from the block,
+// normalize(-x, y, z), does not, and which way the guest counts a sideways
+// roll is not known; a wrong guess would lean every skeleton the wrong way,
+// where zero leaves the axis upright across the sensor.
+inline void FillNuiTiltStatusFromGravity(X_NUI_TILT_STATUS* block,
+                                         const float* xyz) {
+  FillNuiTiltStatusLegs(
+      block, -static_cast<double>(xyz[1]),
+      static_cast<double>(xe::nui::kAccelerometerElevationSign * xyz[2]));
 }
 
 }  // namespace xam

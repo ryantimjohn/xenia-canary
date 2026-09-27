@@ -187,6 +187,21 @@ TEST_CASE("NuiSystem::SetDeviceStatusCallback drains an in-flight callback",
   CHECK(callback_invocations.load() == 1);
 }
 
+TEST_CASE("NuiSystem has no gravity vector unless a backend measures one",
+          "[nui][nui_system]") {
+  TestNuiSystem system;
+  system.SetDeviceStatus(NuiSystem::DeviceStatus::kReady);
+
+  // A backend without an accelerometer says so, and leaves the caller's
+  // vector alone, so the kernel falls back to the tilt angle for the block.
+  float xyz[3] = {7.0f, 7.0f, 7.0f};
+  CHECK_FALSE(system.GetGravityVector(xyz));
+  CHECK(xyz[0] == 7.0f);
+  CHECK(xyz[1] == 7.0f);
+  CHECK(xyz[2] == 7.0f);
+  system.Shutdown();
+}
+
 TEST_CASE("NuiSystem is safe to destroy by default", "[nui][nui_system]") {
   TestNuiSystem system;
 

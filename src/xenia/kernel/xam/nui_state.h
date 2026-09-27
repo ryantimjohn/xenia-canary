@@ -130,6 +130,12 @@ class NuiState {
 
   X_RESULT GetTiltDegrees(int32_t* out_degrees);
   X_RESULT SetTiltDegrees(int32_t degrees);
+  // The gravity vector the sensor's accelerometer last measured, in g on the
+  // host runtime's axes (xe::nui::NuiSystem::GetGravityVector). False when
+  // there is none to be had, and the tilt angle then stands in for it.
+  bool GetGravityVector(float* xyz) const {
+    return IsDevicePresent() && nui_system()->GetGravityVector(xyz);
+  }
 
   // Hides an attached sensor from the guest for as long as it is set.
   void SetForceDeviceOff(bool off);

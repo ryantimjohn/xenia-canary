@@ -10,10 +10,12 @@
 #include "xenia/nui/kinect/kinect_nui_system.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 
 #include "xenia/base/logging.h"
 #include "xenia/nui/kinect/kinect_api.h"
+#include "xenia/nui/nui_accelerometer.h"
 #include "xenia/nui/nui_flags.h"
 
 namespace xe {
@@ -33,6 +35,24 @@ static constexpr std::chrono::milliseconds kErrorInterval{2000};
 static constexpr std::chrono::milliseconds kWorkerJoinTimeout{5000};
 // How many identical failures to open the sensor to swallow between reports.
 static constexpr uint32_t kOpenFailureLogInterval = 30;
+// How often the accelerometer is read while the sensor is ready.
+static constexpr std::chrono::milliseconds kAccelerometerInterval{250};
+// An export that only a runtime new enough to have the sensor interface's
+// depth-filter methods carries. It is looked up, never called: see
+// ResolveExports.
+static const char* const kDepthFilterExportName = "NuiCreateDepthFilter";
+
+// Writes the angle the user fixed with nui_tilt_override, and returns true,
+// when there is one. It outranks everything the sensor says, measured or not.
+static bool TiltOverrideDegrees(int32_t* out_degrees) {
+  const int32_t override_degrees = cvars::nui_tilt_override;
+  if (override_degrees < api::kElevationMinimumDegrees ||
+      override_degrees > api::kElevationMaximumDegrees) {
+    return false;
+  }
+  *out_degrees = override_degrees;
+  return true;
+}
 
 std::unique_ptr<NuiSystem> KinectNuiSystem::Create() {
   return std::make_unique<KinectNuiSystem>();
@@ -165,6 +185,23 @@ bool KinectNuiSystem::ResolveExports() {
   exports_->NuiCameraElevationSetAngle =
       reinterpret_cast<api::PFNNuiCameraElevationSetAngle>(
           resolve("NuiCameraElevationSetAngle"));
+
+  // The ninth is optional. The accelerometer is only reachable through the
+  // sensor's own interface, and its slot is only there on a runtime whose
+  // interface goes on past it: one that exports the depth-filter entry point
+  // has the depth-filter methods, which the interface lays out after the
+  // accelerometer. On an older runtime the slot might not exist at all, so
+  // the backend goes on reporting the angle it asked the motor for.
+  auto* library = static_cast<HMODULE>(library_);
+  auto create_sensor = reinterpret_cast<api::PFNNuiCreateSensorByIndex>(
+      GetProcAddress(library, "NuiCreateSensorByIndex"));
+  if (create_sensor && GetProcAddress(library, kDepthFilterExportName)) {
+    exports_->NuiCreateSensorByIndex = create_sensor;
+  } else {
+    XELOGI(
+        "NUI: this Kinect runtime cannot read the sensor's accelerometer; the "
+        "tilt angle reported is the one asked of the motor.");
+  }
   return resolved;
 }
 
@@ -193,8 +230,10 @@ void KinectNuiSystem::WorkerThreadMain() {
     }
 
     // The motor is slow and rate limited, so it is driven here, between
-    // frames, rather than on whichever guest thread asked for the move.
+    // frames, rather than on whichever guest thread asked for the move. The
+    // accelerometer is read here too, like every other call into the runtime.
     ApplyPendingTilt();
+    PollAccelerometer();
 
     HANDLE wait_handles[] = {static_cast<HANDLE>(next_frame_event_),
                              static_cast<HANDLE>(shutdown_event_)};
@@ -301,8 +340,10 @@ bool KinectNuiSystem::OpenSensor() {
   // NuiCameraElevationGetAngle call the backend makes: the second and later
   // calls of a session have been seen to block inside the motor driver and
   // never return, so every angle after this one is the angle we asked the
-  // motor for rather than one read back from it.
+  // motor for rather than one read back from it - unless the accelerometer
+  // can be read, in which case what it measures is reported instead.
   ReadTiltAngle();
+  OpenAccelerometer();
 
   SetDeviceStatus(DeviceStatus::kReady);
   XELOGI("NUI: Kinect sensor ready");
@@ -310,6 +351,8 @@ bool KinectNuiSystem::OpenSensor() {
 }
 
 void KinectNuiSystem::CloseSensor() {
+  // The sensor's interface is let go of first, while the runtime is still up.
+  CloseAccelerometer();
   // The runtime owns the stream handle; shutting it down closes the stream.
   stream_handle_ = nullptr;
   if (runtime_initialized_) {
@@ -455,22 +498,175 @@ void KinectNuiSystem::ReadTiltAngle() {
   has_tilt_degrees_.store(true, std::memory_order_release);
 }
 
+void KinectNuiSystem::OpenAccelerometer() {
+  if (accelerometer_disabled_ || sensor_ || !exports_->NuiCreateSensorByIndex) {
+    return;
+  }
+  api::ISensor* sensor = nullptr;
+  const HRESULT result =
+      exports_->NuiCreateSensorByIndex(api::kDefaultSensorIndex, &sensor);
+  if (FAILED(result) || !sensor) {
+    XELOGW(
+        "NUI: NuiCreateSensorByIndex({}) failed with {:08X}; the tilt angle "
+        "reported is the one asked of the motor.",
+        api::kDefaultSensorIndex, static_cast<uint32_t>(result));
+    accelerometer_disabled_ = true;
+    return;
+  }
+
+  // The accelerometer's slot sits next to the one that switches the infrared
+  // emitter off, so it is only ever called through a table that has been
+  // seen to be laid out as declared. Two questions with known answers go
+  // through the same declaration first: which sensor this is, and the flags
+  // the flat NuiInitialize gave it. A table laid out otherwise, or an
+  // instance that is not the sensor the flat entry points drive, answers
+  // something else. Neither question goes near the motor, which a second
+  // NuiCameraElevationGetAngle call would.
+  const int index = sensor->NuiInstanceIndex();
+  const DWORD flags = sensor->NuiInitializationFlags();
+  if (index != api::kDefaultSensorIndex || flags != api::kInitializeUsesDepth) {
+    XELOGW(
+        "NUI: the Kinect sensor's interface says it is sensor {} initialized "
+        "with {:08X}, not sensor {} with {:08X}; leaving its accelerometer "
+        "unread, so the tilt angle reported is the one asked of the motor.",
+        index, static_cast<uint32_t>(flags), api::kDefaultSensorIndex,
+        static_cast<uint32_t>(api::kInitializeUsesDepth));
+    sensor->Release();
+    accelerometer_disabled_ = true;
+    return;
+  }
+
+  sensor_ = sensor;
+  first_reading_reported_ = false;
+  next_accelerometer_read_ = std::chrono::steady_clock::now();
+  PollAccelerometer();
+}
+
+void KinectNuiSystem::CloseAccelerometer() {
+  if (sensor_) {
+    sensor_->Release();
+    sensor_ = nullptr;
+  }
+  ClearGravity();
+}
+
+void KinectNuiSystem::PollAccelerometer() {
+  if (!sensor_) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next_accelerometer_read_) {
+    return;
+  }
+  next_accelerometer_read_ = now + kAccelerometerInterval;
+
+  api::Vector4 reading = {};
+  const HRESULT result = sensor_->NuiAccelerometerGetCurrentReading(&reading);
+  if (FAILED(result)) {
+    // Said once a session: a sensor that cannot be read fails four times a
+    // second for as long as it stays that way.
+    if (!accelerometer_failure_reported_) {
+      accelerometer_failure_reported_ = true;
+      XELOGW(
+          "NUI: reading the Kinect accelerometer failed with {:08X}; the tilt "
+          "angle reported is the one asked of the motor until a read works.",
+          static_cast<uint32_t>(result));
+    }
+    ClearGravity();
+    return;
+  }
+  const float xyz[3] = {reading.x, reading.y, reading.z};
+  if (!IsPlausibleGravityReading(xyz)) {
+    if (!implausible_reading_reported_) {
+      implausible_reading_reported_ = true;
+      XELOGW(
+          "NUI: the Kinect accelerometer read ({:.3f}, {:.3f}, {:.3f}) g, "
+          "which is not gravity on a sensor standing on its base; ignoring "
+          "it.",
+          xyz[0], xyz[1], xyz[2]);
+    }
+    ClearGravity();
+    return;
+  }
+  StoreGravity(xyz);
+
+  const double elevation = AccelerometerElevationDegrees(xyz);
+  const auto degrees = static_cast<int32_t>(std::lround(elevation));
+  if (!first_reading_reported_) {
+    first_reading_reported_ = true;
+    logged_elevation_degrees_ = degrees;
+    XELOGI(
+        "NUI: the Kinect accelerometer reads ({:.3f}, {:.3f}, {:.3f}) g, an "
+        "elevation of {:.1f} degrees; reporting the measured angle from now "
+        "on.",
+        xyz[0], xyz[1], xyz[2], elevation);
+  } else if (degrees != logged_elevation_degrees_) {
+    logged_elevation_degrees_ = degrees;
+    XELOGD("NUI: the Kinect accelerometer now reads {:.1f} degrees.",
+           elevation);
+  }
+}
+
+bool KinectNuiSystem::LoadGravity(float* xyz) const {
+  std::lock_guard<std::mutex> lock(gravity_mutex_);
+  if (!has_gravity_) {
+    return false;
+  }
+  std::copy(std::begin(gravity_), std::end(gravity_), xyz);
+  return true;
+}
+
+void KinectNuiSystem::StoreGravity(const float* xyz) {
+  std::lock_guard<std::mutex> lock(gravity_mutex_);
+  std::copy(xyz, xyz + std::size(gravity_), gravity_);
+  has_gravity_ = true;
+}
+
+void KinectNuiSystem::ClearGravity() {
+  std::lock_guard<std::mutex> lock(gravity_mutex_);
+  has_gravity_ = false;
+}
+
 bool KinectNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
   if (!out_degrees) {
     return false;
   }
-  const int32_t override_degrees = cvars::nui_tilt_override;
-  if (override_degrees >= api::kElevationMinimumDegrees &&
-      override_degrees <= api::kElevationMaximumDegrees) {
-    *out_degrees = override_degrees;
+  if (TiltOverrideDegrees(out_degrees)) {
     return true;
   }
-  if (!IsDevicePresent() ||
-      !has_tilt_degrees_.load(std::memory_order_acquire)) {
+  if (!IsDevicePresent()) {
+    return false;
+  }
+  // Where the sensor really points, once the accelerometer says so. It is
+  // not clamped to the motor's travel: a base that stands at a slant puts the
+  // head beyond it, and the title is better told the truth.
+  float gravity[3];
+  if (LoadGravity(gravity)) {
+    *out_degrees = static_cast<int32_t>(
+        std::lround(AccelerometerElevationDegrees(gravity)));
+    return true;
+  }
+  if (!has_tilt_degrees_.load(std::memory_order_acquire)) {
     return false;
   }
   *out_degrees = tilt_degrees_.load(std::memory_order_acquire);
   return true;
+}
+
+bool KinectNuiSystem::GetGravityVector(float* xyz) {
+  if (!xyz) {
+    return false;
+  }
+  // The override is an angle, so while it is set the block is made from
+  // that angle rather than from what the sensor measures.
+  int32_t override_degrees = 0;
+  if (TiltOverrideDegrees(&override_degrees)) {
+    return false;
+  }
+  if (!IsDevicePresent()) {
+    return false;
+  }
+  return LoadGravity(xyz);
 }
 
 bool KinectNuiSystem::SetTiltDegrees(int32_t degrees) {

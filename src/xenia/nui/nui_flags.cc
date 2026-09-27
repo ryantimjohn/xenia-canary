@@ -41,6 +41,32 @@ DEFINE_string(nui_replay, "",
               "when it ends.",
               "Kinect");
 
+DEFINE_bool(nui_guide_gesture, true,
+            "Watch the skeletons a Kinect title hands xam for the Kinect Guide "
+            "gesture: one arm held out to the side and down at about 45 "
+            "degrees.",
+            "Kinect");
+
+DEFINE_int32(nui_guide_angle_min, 30,
+             "Smallest angle from straight down, in degrees, of an arm making "
+             "the Kinect Guide gesture.",
+             "Kinect");
+
+DEFINE_int32(nui_guide_angle_max, 60,
+             "Largest angle from straight down, in degrees, of an arm making "
+             "the Kinect Guide gesture.",
+             "Kinect");
+
+DEFINE_int32(nui_guide_hold_ms, 1000,
+             "How long, in milliseconds, the Kinect Guide gesture must be "
+             "held.",
+             "Kinect");
+
+DEFINE_int32(nui_guide_gap_ms, 200,
+             "Longest stretch, in milliseconds, of missed or off-pose frames "
+             "that the Kinect Guide gesture's hold survives.",
+             "Kinect");
+
 namespace xe {
 namespace nui {
 

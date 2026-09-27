@@ -10,6 +10,7 @@
 #include "xenia/kernel/xboxkrnl/guest_object_type.h"
 
 #include <cstdint>
+#include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -27,24 +28,45 @@ constexpr uint32_t kNuiStreamAllocateProc = 0x82D29DB0;
 constexpr uint32_t kNuiStreamCloseProc = 0x82D2AB00;
 // Any other type a title could define.
 constexpr uint32_t kOtherTitleType = 0x83000100;
-// A type in xenia's own kernel guest globals, standing for ExEventObjectType,
-// and the trampoline its allocate procedure is.
-constexpr uint32_t kXeniaEventType = 0x80040010;
+// Where the kernel's guest globals hold xenia's ten object types, 0x1C bytes
+// each, and a type among them, standing for ExEventObjectType, with the
+// trampoline its allocate procedure is.
+constexpr uint32_t kXeniaTypesBegin = 0x80040000;
+constexpr uint32_t kXeniaTypesEnd = kXeniaTypesBegin + 10 * 0x1C;
+constexpr uint32_t kXeniaEventType = kXeniaTypesBegin + 0x1C;
 constexpr uint32_t kXeniaAllocateTrampoline = 0x80070000;
 // The private type xenia writes into a header it allocated itself.
 constexpr uint32_t kXeniaPrivateType = 0x80041000;
 
+bool IsTitleType(uint32_t type_ptr, bool type_readable,
+                 uint32_t allocate_proc) {
+  return IsTitleObjectType(type_ptr, type_readable, allocate_proc,
+                           kXeniaTypesBegin, kXeniaTypesEnd);
+}
+
 TEST_CASE("A type the title defined is told from xenia's own", "[kernel][ob]") {
-  CHECK(IsTitleObjectType(kNuiStreamType, kNuiStreamAllocateProc, false));
+  CHECK(IsTitleType(kNuiStreamType, true, kNuiStreamAllocateProc));
   // No readable header, so no type.
-  CHECK_FALSE(IsTitleObjectType(0, 0, false));
-  // One of xenia's own types keeps today's behaviour, though it has an
-  // allocate procedure of its own.
-  CHECK_FALSE(
-      IsTitleObjectType(kXeniaEventType, kXeniaAllocateTrampoline, true));
+  CHECK_FALSE(IsTitleType(0, false, 0));
+  // A header naming a type that cannot be read is not one ObCreateObject
+  // wrote.
+  CHECK_FALSE(IsTitleType(kNuiStreamType, false, kNuiStreamAllocateProc));
   // The zero-filled type of a header xenia allocated itself is none of the
-  // types xenia registers, and has no allocate procedure.
-  CHECK_FALSE(IsTitleObjectType(kXeniaPrivateType, 0, false));
+  // types in the kernel's guest globals, and has no allocate procedure.
+  CHECK_FALSE(IsTitleType(kXeniaPrivateType, true, 0));
+}
+
+TEST_CASE("Every one of xenia's own object types keeps today's behaviour",
+          "[kernel][ob]") {
+  // All ten, not only the six xenia maps its host types to: each has an
+  // allocate procedure of its own.
+  for (uint32_t type = kXeniaTypesBegin; type < kXeniaTypesEnd; type += 0x1C) {
+    CHECK_FALSE(IsTitleType(type, true, kXeniaAllocateTrampoline));
+  }
+  CHECK_FALSE(IsTitleType(kXeniaEventType, true, kXeniaAllocateTrampoline));
+  // The first address past the block is not xenia's.
+  CHECK(IsTitleType(kXeniaTypesEnd, true, kNuiStreamAllocateProc));
+  CHECK(IsTitleType(kXeniaTypesBegin - 0x1C, true, kNuiStreamAllocateProc));
 }
 
 TEST_CASE("A reference is checked against xenia's type, then the object's",
@@ -79,27 +101,85 @@ TEST_CASE("NtClose runs a close procedure on every close of a live handle",
           "[kernel][ob]") {
   // The last handle: the NUI runtime's close procedure tests for exactly 1
   // before it tears the stream down.
-  CHECK(ShouldRunCloseProcedure(kNuiStreamCloseProc, 1));
+  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 1) ==
+        CloseProcedureAction::kRun);
   // Not the last: the console calls it all the same, and the procedure
   // returns early by itself.
-  CHECK(ShouldRunCloseProcedure(kNuiStreamCloseProc, 2));
+  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 2) ==
+        CloseProcedureAction::kRun);
   // A type without a close procedure.
-  CHECK_FALSE(ShouldRunCloseProcedure(0, 1));
+  CHECK(PlanCloseProcedure(0, false, 1) == CloseProcedureAction::kNone);
   // A handle that no longer names the object.
-  CHECK_FALSE(ShouldRunCloseProcedure(kNuiStreamCloseProc, 0));
-  CHECK_FALSE(ShouldRunCloseProcedure(kNuiStreamCloseProc, -1));
+  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 0) ==
+        CloseProcedureAction::kNone);
+  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, -1) ==
+        CloseProcedureAction::kNone);
+}
+
+TEST_CASE("NtClose refuses a close procedure that is not guest code",
+          "[kernel][ob]") {
+  // A header read in front of an object ObCreateObject did not make can name
+  // anything; its "close procedure" is only called if it is code.
+  CHECK(PlanCloseProcedure(0x41576000, false, 1) ==
+        CloseProcedureAction::kRefuse);
+  CHECK(PlanCloseProcedure(0x41576000, false, 2) ==
+        CloseProcedureAction::kRefuse);
+  // With nothing to close there is nothing to refuse either.
+  CHECK(PlanCloseProcedure(0x41576000, false, 0) ==
+        CloseProcedureAction::kNone);
 }
 
 TEST_CASE("ObOpenObjectByPointer retains a handle only where it always has",
           "[kernel][ob]") {
-  // A new wrapper of a title-defined object: its constructor's handle is the
-  // one handed out, so the title's NtClose can bring the count to zero.
+  // The first open of a title-defined object hands the wrapper's own handle
+  // out, whether the open made the wrapper or a kernel call on the object
+  // did, so the title's NtClose can bring the count to zero.
   CHECK_FALSE(OpenByPointerRetainsHandle(false, true));
-  // A wrapper that already existed is handed out with one more reference.
+  // A later open of the same wrapper hands it out with one more reference.
   CHECK(OpenByPointerRetainsHandle(true, true));
   // Everything else is retained as it always was.
   CHECK(OpenByPointerRetainsHandle(false, false));
   CHECK(OpenByPointerRetainsHandle(true, false));
+}
+
+constexpr uint32_t kClosedHandle = 0xF8000288;
+constexpr uint32_t kOtherHandle = 0xF8000290;
+
+TEST_CASE("A closed handle's stash is left alone while it is not stale",
+          "[kernel][ob]") {
+  const std::vector<uint32_t> still_open = {kClosedHandle};
+  const std::vector<uint32_t> none;
+  // The handle still has references.
+  CHECK(
+      DecideStashedHandle(kClosedHandle, still_open, true, kClosedHandle, false)
+          .action == StashedHandleAction::kKeep);
+  // The title re-initialised the object in place, so the header carries no
+  // stash of xenia's any more.
+  CHECK(DecideStashedHandle(kClosedHandle, none, false, 0, false).action ==
+        StashedHandleAction::kKeep);
+  // The stash already names another handle.
+  CHECK(DecideStashedHandle(kClosedHandle, none, true, kOtherHandle, false)
+            .action == StashedHandleAction::kKeep);
+  // The slot went to a new wrapper of the same object, which stashed the same
+  // value: that stash is live.
+  CHECK(DecideStashedHandle(kClosedHandle, none, true, kClosedHandle, true)
+            .action == StashedHandleAction::kKeep);
+}
+
+TEST_CASE("A stale stash is pointed at a live handle or cleared",
+          "[kernel][ob]") {
+  const std::vector<uint32_t> duplicate = {kOtherHandle};
+  const std::vector<uint32_t> none;
+  // The object still has a handle, from NtDuplicateObject: the stash follows
+  // it.
+  const auto repoint =
+      DecideStashedHandle(kClosedHandle, duplicate, true, kClosedHandle, false);
+  CHECK(repoint.action == StashedHandleAction::kRepoint);
+  CHECK(repoint.handle == kOtherHandle);
+  // The last handle is gone, and the slot is free or belongs to another
+  // object: the next kernel call wraps the object afresh.
+  CHECK(DecideStashedHandle(kClosedHandle, none, true, kClosedHandle, false)
+            .action == StashedHandleAction::kReset);
 }
 
 }  // namespace test

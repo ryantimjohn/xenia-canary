@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -80,6 +81,9 @@ constexpr uint32_t kExposureFlagsAllValid = 0x8000000F;
 constexpr uint32_t kExposureResolution640x480 = 2;
 constexpr uint32_t kExposureLimits[] = {0x1999, 0x1999, 0xCCCC, 0xCCCC};
 constexpr uint32_t kExposureValueOne = 0x00010000;
+static_assert(xe::countof(kExposureLimits) ==
+                  std::extent_v<decltype(NuiCameraExposure::limits)>,
+              "one limit per exposure limit word");
 
 }  // namespace
 

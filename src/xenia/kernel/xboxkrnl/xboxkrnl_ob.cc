@@ -9,7 +9,6 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 
@@ -67,6 +66,18 @@ uint32_t ReadObjectHeaderType(const XObject& object) {
       ->object_type_ptr;
 }
 
+// The ten X_OBJECT_TYPEs xenia defines itself sit together at the start of
+// the kernel's guest globals, from ExThreadObjectType to
+// ObSymbolicLinkObjectType; four of them have no host type of their own.
+constexpr uint32_t kXeniaObjectTypesBegin =
+    static_cast<uint32_t>(offsetof(KernelGuestGlobals, ExThreadObjectType));
+constexpr uint32_t kXeniaObjectTypesEnd = static_cast<uint32_t>(
+    offsetof(KernelGuestGlobals, ObSymbolicLinkObjectType) +
+    sizeof(X_OBJECT_TYPE));
+static_assert(kXeniaObjectTypesEnd - kXeniaObjectTypesBegin ==
+                  10 * sizeof(X_OBJECT_TYPE),
+              "xenia's object types are no longer one block");
+
 // An object type a title defined itself, as read from its guest memory.
 struct TitleObjectType {
   uint32_t type_ptr;
@@ -80,15 +91,14 @@ struct TitleObjectType {
 // read.
 bool ReadTitleObjectType(const XObject& object, TitleObjectType* out_type) {
   const uint32_t type_ptr = ReadObjectHeaderType(object);
-  if (!IsGuestRangeReadable(type_ptr, sizeof(X_OBJECT_TYPE))) {
-    return false;
-  }
-  const bool is_xenia_type = std::ranges::any_of(
-      kernel_state()->host_object_type_enum_to_guest_object_type_ptr_,
-      [type_ptr](const auto& entry) { return entry.second == type_ptr; });
   const auto* type =
-      kernel_memory()->TranslateVirtual<const X_OBJECT_TYPE*>(type_ptr);
-  if (!IsTitleObjectType(type_ptr, type->allocate_proc, is_xenia_type)) {
+      IsGuestRangeReadable(type_ptr, sizeof(X_OBJECT_TYPE))
+          ? kernel_memory()->TranslateVirtual<const X_OBJECT_TYPE*>(type_ptr)
+          : nullptr;
+  const uint32_t globals = kernel_state()->GetKernelGuestGlobals();
+  if (!IsTitleObjectType(
+          type_ptr, type != nullptr, type ? uint32_t(type->allocate_proc) : 0,
+          globals + kXeniaObjectTypesBegin, globals + kXeniaObjectTypesEnd)) {
     return false;
   }
   *out_type = {type_ptr, type->close_proc, type->delete_proc};
@@ -98,6 +108,26 @@ bool ReadTitleObjectType(const XObject& object, TitleObjectType* out_type) {
 bool HasTitleObjectType(const XObject& object) {
   TitleObjectType type;
   return ReadTitleObjectType(object, &type);
+}
+
+// Whether a guest address can be the entry of a guest procedure: aligned,
+// readable, and inside the code of a module the processor has loaded. A
+// header read in front of an object ObCreateObject did not make can name a
+// "type" whose procedures are anything at all.
+bool IsGuestCodeAddress(uint32_t address) {
+  return address && !(address & 3) && IsGuestRangeReadable(address, 4) &&
+         kernel_state()->processor()->LookupModule(address);
+}
+
+// Said once per run, for the first close procedure that is not guest code.
+void NoteCloseProcedureRefused(const TitleObjectType& type) {
+  static std::atomic<bool> noted{false};
+  if (!noted.exchange(true)) {
+    XELOGW(
+        "Object type {:08X} names a close procedure {:08X} that is not guest "
+        "code, so it is not run",
+        type.type_ptr, type.close_proc);
+  }
 }
 
 // xenia keeps no pointer count for a guest object, so it never learns when the
@@ -115,36 +145,45 @@ void NoteDeleteProcedureNotRun(const TitleObjectType& type) {
 }
 
 // A guest object that xenia wraps carries its wrapper's handle in its dispatch
-// header (XObject::GetNativeObject), and a freed handle slot goes to the next
-// object added. Once the last reference on that handle has gone, the header is
-// pointed at a handle the object still has or, when it has none, given back
-// an empty wait list, so that the next kernel call on the object wraps it
-// afresh rather than finding whatever object holds the slot by then. Nothing
-// happens while the handle is still open.
+// header (XObject::GetNativeObject). Once the last reference on one of its
+// handles has gone, the header is kept, pointed at a handle the object still
+// has, or given back an empty wait list, as DecideStashedHandle says. Callers
+// hold the global lock across the release and this, so that no kernel call
+// on the object can resolve the closed handle in between.
 void ForgetClosedHandle(XObject* object, X_HANDLE handle) {
   auto global_lock = global_critical_region::AcquireDirect();
-  const auto& handles = object->handles();
-  if (std::ranges::find(handles, handle) != handles.end()) {
-    return;
-  }
   const uint32_t guest_object = object->guest_object();
   if (!IsGuestRangeWritable(guest_object, sizeof(X_DISPATCH_HEADER))) {
     return;
   }
   auto* header =
       kernel_memory()->TranslateVirtual<X_DISPATCH_HEADER*>(guest_object);
-  if (header->wait_list.flink_ptr != kXObjSignature ||
-      header->wait_list.blink_ptr != handle) {
-    return;
+  const bool header_has_stash = header->wait_list.flink_ptr == kXObjSignature;
+  const uint32_t stashed_handle = header->wait_list.blink_ptr;
+  bool stashed_handle_wraps_same_object = false;
+  if (header_has_stash && stashed_handle == handle) {
+    auto holder = kernel_state()->object_table()->LookupObject<XObject>(
+        stashed_handle, true);
+    stashed_handle_wraps_same_object =
+        holder && holder->guest_object() == guest_object;
   }
-  if (!handles.empty()) {
-    header->wait_list.blink_ptr = handles.front();
-    return;
+  const auto decision =
+      DecideStashedHandle(handle, object->handles(), header_has_stash,
+                          stashed_handle, stashed_handle_wraps_same_object);
+  switch (decision.action) {
+    case StashedHandleAction::kKeep:
+      break;
+    case StashedHandleAction::kRepoint:
+      header->wait_list.blink_ptr = decision.handle;
+      break;
+    case StashedHandleAction::kReset: {
+      const uint32_t wait_list =
+          guest_object +
+          static_cast<uint32_t>(offsetof(X_DISPATCH_HEADER, wait_list));
+      header->wait_list.flink_ptr = wait_list;
+      header->wait_list.blink_ptr = wait_list;
+    } break;
   }
-  const uint32_t wait_list = guest_object + static_cast<uint32_t>(offsetof(
-                                                X_DISPATCH_HEADER, wait_list));
-  header->wait_list.flink_ptr = wait_list;
-  header->wait_list.blink_ptr = wait_list;
 }
 
 }  // namespace
@@ -338,28 +377,22 @@ DECLARE_XBOXKRNL_EXPORT1(ObOpenObjectByName, kNone, kImplemented);
 dword_result_t ObOpenObjectByPointer_entry(lpvoid_t object_ptr,
                                            lpdword_t out_handle_ptr) {
   *out_handle_ptr = 0;
-  // Whether the object had a wrapper before this call decides whether the
-  // handle handed out needs a reference of its own, so the two are read under
-  // the same lock.
-  bool wrapper_existed = false;
-  object_ref<XObject> object;
-  {
-    auto global_lock = global_critical_region::AcquireDirect();
-    wrapper_existed =
-        object_ptr.as<X_DISPATCH_HEADER*>()->wait_list.flink_ptr ==
-        kXObjSignature;
-    object = XObject::GetNativeObject<XObject>(
-        kernel_state(), object_ptr, X_OBJECT_TYPES::UndefinedObject, true);
-  }
+  // Whether this open takes a reference of its own depends on whether an
+  // earlier open handed the handle out, so deciding and recording it are one
+  // step.
+  auto global_lock = global_critical_region::AcquireDirect();
+  auto object = XObject::GetNativeObject<XObject>(
+      kernel_state(), object_ptr, X_OBJECT_TYPES::UndefinedObject, true);
   if (!object) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
   // Retain the handle. Will be released in NtClose.
-  if (OpenByPointerRetainsHandle(wrapper_existed,
+  if (OpenByPointerRetainsHandle(object->handle_handed_out(),
                                  HasTitleObjectType(*object))) {
     object->RetainHandle();
   }
+  object->set_handle_handed_out();
   *out_handle_ptr = object->handle();
   return X_STATUS_SUCCESS;
 }
@@ -476,13 +509,18 @@ void xeObDereferenceObject(PPCContext* context, uint32_t native_ptr) {
   auto object = XObject::GetNativeObject<XObject>(
       kernel_state(), kernel_memory()->TranslateVirtual(native_ptr));
   if (object) {
-    const X_HANDLE handle = object->handle();
-    object->ReleaseHandle();
-    // A reference taken with ObReferenceObjectByHandle counts against the
-    // handle, so for an object of a title-defined type it can be what drops
-    // the last of it, after the title's NtClose.
     if (HasTitleObjectType(*object)) {
-      ForgetClosedHandle(object.get(), handle);
+      // A reference taken with ObReferenceObjectByHandle counts against the
+      // handle, so for an object of a title-defined type it can be what drops
+      // the last of it, after the title's NtClose.
+      auto global_lock = global_critical_region::AcquireDirect();
+      if (!object->handles().empty()) {
+        const X_HANDLE handle = object->handle();
+        object->ReleaseHandle();
+        ForgetClosedHandle(object.get(), handle);
+      }
+    } else {
+      object->ReleaseHandle();
     }
   } else {
     if (native_ptr) {
@@ -593,54 +631,58 @@ uint32_t CloseTitleObjectHandle(uint32_t handle, XObject* object,
   if (handle_count <= 0) {
     return X_STATUS_INVALID_HANDLE;
   }
-  if (ShouldRunCloseProcedure(title_type.close_proc, handle_count)) {
-    XELOGD("NtClose({:08X}): close procedure {:08X}({:08X}, {}) of type {:08X}",
-           handle, title_type.close_proc, object->guest_object(), handle_count,
-           title_type.type_ptr);
-    uint64_t args[] = {object->guest_object(),
-                       static_cast<uint32_t>(handle_count)};
-    context->processor->Execute(context->thread_state, title_type.close_proc,
-                                args, xe::countof(args));
+  switch (PlanCloseProcedure(title_type.close_proc,
+                             IsGuestCodeAddress(title_type.close_proc),
+                             handle_count)) {
+    case CloseProcedureAction::kNone:
+      break;
+    case CloseProcedureAction::kRun: {
+      XELOGD(
+          "NtClose({:08X}): close procedure {:08X}({:08X}, {}) of type {:08X}",
+          handle, title_type.close_proc, object->guest_object(), handle_count,
+          title_type.type_ptr);
+      uint64_t args[] = {object->guest_object(),
+                         static_cast<uint32_t>(handle_count)};
+      context->processor->Execute(context->thread_state, title_type.close_proc,
+                                  args, xe::countof(args));
+    } break;
+    case CloseProcedureAction::kRefuse:
+      NoteCloseProcedureRefused(title_type);
+      break;
   }
   NoteDeleteProcedureNotRun(title_type);
 
   // xenia counts a title's ObDereferenceObject against the handle the object
   // was found by, so the close procedure may have released it already.
+  auto global_lock = global_critical_region::AcquireDirect();
   object_table->ReleaseHandleOf(handle, object);
   ForgetClosedHandle(object, handle);
   return X_STATUS_SUCCESS;
 }
 
-// NtClose on the calling guest thread. Objects of a type the title defined
-// itself are closed through that type; every other object is closed exactly
-// as it always has been, and so is everything when there is no guest context
-// to run a close procedure on.
-uint32_t xeNtClose(uint32_t handle, PPCContext* context) {
+}  // namespace
+
+// Objects of a type the title defined itself are closed through that type,
+// on the calling guest thread: the export's, or the title's own thread that
+// XAM's CloseHandle and XamTaskCloseHandle close its handles on. Every other
+// object is closed exactly as it always has been, and so is everything when
+// there is no guest thread to run a close procedure on.
+uint32_t NtClose(uint32_t handle) {
   auto* object_table = kernel_state()->object_table();
-  if (context) {
+  XThread* thread =
+      XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
+  if (thread) {
     auto object = object_table->LookupObject<XObject>(handle);
     TitleObjectType title_type;
     if (object && ReadTitleObjectType(*object, &title_type)) {
-      return CloseTitleObjectHandle(handle, object.get(), title_type, context);
+      return CloseTitleObjectHandle(handle, object.get(), title_type,
+                                    thread->thread_state()->context());
     }
   }
   return object_table->ReleaseHandle(handle);
 }
 
-}  // namespace
-
-uint32_t NtClose(uint32_t handle) {
-  // XAM's CloseHandle and XamTaskCloseHandle close a title's handles on the
-  // title's own thread, which is where a close procedure runs.
-  XThread* thread =
-      XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
-  return xeNtClose(handle,
-                   thread ? thread->thread_state()->context() : nullptr);
-}
-
-dword_result_t NtClose_entry(dword_t handle, const ppc_context_t& ctx) {
-  return xeNtClose(handle, ctx);
-}
+dword_result_t NtClose_entry(dword_t handle) { return NtClose(handle); }
 DECLARE_XBOXKRNL_EXPORT1(NtClose, kNone, kImplemented);
 
 dword_result_t ObCreateObject_entry(

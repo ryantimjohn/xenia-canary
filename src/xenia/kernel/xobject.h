@@ -182,6 +182,12 @@ class XObject {
   const std::string& name() const { return name_; }
   uint32_t guest_object() const { return guest_object_ptr_; }
 
+  // Whether ObOpenObjectByPointer has handed this object's first handle to the
+  // title. Until then a wrapper GetNativeObject created keeps that handle only
+  // for the kernel's own lookups of the guest object.
+  bool handle_handed_out() const { return handle_handed_out_; }
+  void set_handle_handed_out() { handle_handed_out_ = true; }
+
   // Has this object been created for use by the host?
   // Host objects are persisted through reloads/etc.
   bool is_host_object() const { return host_object_; }
@@ -278,6 +284,7 @@ class XObject {
   // if we allocated it!
   uint32_t guest_object_ptr_ = 0;
   bool allocated_guest_object_ = false;
+  bool handle_handed_out_ = false;
 };
 
 template <typename T>

@@ -470,6 +470,11 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
     // FIXME: This assumes the object contains a dispatch header (some don't!)
     if (result) {
       StashHandle(header, result->handle());
+      // The wrapper lives in guest memory it did not allocate, and the Ob
+      // layer reads the object's own header in front of it and hands the
+      // address back to the title from ObReferenceObjectByHandle.
+      result->guest_object_ptr_ =
+          kernel_state->memory()->HostToGuestVirtual(native_ptr);
     }
   }
 

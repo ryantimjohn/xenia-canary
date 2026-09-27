@@ -72,6 +72,15 @@ constexpr uint32_t kDepthFramePeriodUs = 33333;
 // the kernel can account for.
 constexpr size_t kTimingFramePeriodIndex = 8;
 
+// The exposure settings code 36 reads back, as the title's own code-35 block
+// sends them (docs/nui.md, "Request codes"): its 0x80000000 stream flag with
+// the four "value valid" bits set, the 640x480 resolution, the four limits it
+// sends, and 1.0 in 16.16 fixed point for each of the four values.
+constexpr uint32_t kExposureFlagsAllValid = 0x8000000F;
+constexpr uint32_t kExposureResolution640x480 = 2;
+constexpr uint32_t kExposureLimits[] = {0x1999, 0x1999, 0xCCCC, 0xCCCC};
+constexpr uint32_t kExposureValueOne = 0x00010000;
+
 }  // namespace
 
 NuiCamera::NuiCamera(NuiState* nui_state, KernelState* kernel_state)
@@ -144,6 +153,9 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
       } break;
       case kNuiCameraRequestGetDepthParameters: {
         result = HandleGetDepthParameters(request_ptr);
+      } break;
+      case kNuiCameraRequestGetExposure: {
+        result = HandleGetExposure(request_ptr);
       } break;
       case kNuiCameraRequestUnpackFrame: {
         result = HandleUnpackFrame(request_ptr);
@@ -347,6 +359,36 @@ X_STATUS NuiCamera::HandleGetDepthParameters(uint32_t request_ptr) {
         xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexMax),
         xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexAtMaxDepth));
   }
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS NuiCamera::HandleGetExposure(uint32_t request_ptr) {
+  if (!nui_state_->IsGuestRangeWritable(request_ptr,
+                                        sizeof(NuiCameraGetExposureRequest))) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  // The read-back of what code 35 set: the runtime's exposure getters issue it
+  // until a stream's values are cached, and a getter whose read-back fails
+  // hands the title an error instead of a value. The answer is the payload
+  // the title's own code-35 block carries, with all four values marked valid
+  // so that the getters stop asking. The last value is 1.0 where the title
+  // sends 0, because a 0 there would read back as an exposure of nothing.
+  auto& exposure =
+      kernel_state_->memory()
+          ->TranslateVirtual<NuiCameraGetExposureRequest*>(request_ptr)
+          ->exposure;
+  exposure.flags = kExposureFlagsAllValid;
+  exposure.resolution = kExposureResolution640x480;
+  for (auto& word : exposure.unknown0) {
+    word = 0u;
+  }
+  for (size_t i = 0; i < xe::countof(exposure.limits); ++i) {
+    exposure.limits[i] = kExposureLimits[i];
+  }
+  for (auto& value : exposure.values) {
+    value = kExposureValueOne;
+  }
+  exposure.readback = 0u;
   return X_STATUS_SUCCESS;
 }
 

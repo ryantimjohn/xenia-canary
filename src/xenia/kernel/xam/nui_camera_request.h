@@ -155,6 +155,41 @@ struct NuiCameraDepthParametersRequest {
 };
 static_assert(sizeof(NuiCameraDepthParametersRequest) == 4272, "Size matters");
 
+// The colour exposure settings of one stream, as the runtime's exposure
+// manager sends them with code 35 and reads them back with code 36 (see
+// docs/nui.md, "Request codes"). A read-back keeps only the low four bits of
+// flags and the four values, and one caller reads the word after them.
+struct NuiCameraExposure {
+  // 0x80000000 as the runtime sends it. In a read-back the low four bits say
+  // which values are valid, and the runtime caches each valid one: bits 1 to
+  // 3 mark values[0] to values[2] and bit 0 marks values[3].
+  xe::be<uint32_t> flags;
+  // 2 for 640x480, else 1.
+  xe::be<uint32_t> resolution;
+  xe::be<uint32_t> unknown0[6];
+  // Sent as 0x1999, 0x1999, 0xCCCC and 0xCCCC, and not read back.
+  xe::be<uint32_t> limits[4];
+  // 16.16 fixed point.
+  xe::be<uint32_t> values[4];
+  // The one word the second sender of code 36 reads back.
+  xe::be<uint32_t> readback;
+  xe::be<uint32_t> unknown1[6];
+};
+static_assert(sizeof(NuiCameraExposure) == 92, "Size matters");
+
+// Code 36: read one stream's exposure settings back. Both senders build the
+// block on their stacks and set nothing but the code and the completion, so
+// everything the runtime reads back has to be written by the kernel.
+struct NuiCameraGetExposureRequest {
+  xe::be<uint32_t> code;
+  xe::be<uint32_t> unknown0[4];
+  xe::be<uint32_t> completion;
+  xe::be<uint32_t> unknown1;
+  NuiCameraExposure exposure;
+  xe::be<uint32_t> unknown2[6];
+};
+static_assert(sizeof(NuiCameraGetExposureRequest) == 144, "Size matters");
+
 // Request codes as issued by NUI runtime 2.0.11775; the names describe what
 // the title does with each one, not what the kernel calls them.
 enum NuiCameraRequestCode : uint32_t {
@@ -171,6 +206,7 @@ enum NuiCameraRequestCode : uint32_t {
   kNuiCameraRequestUnpackFrame = 30,
   kNuiCameraRequestSetMode = 33,
   kNuiCameraRequestSetExposure = 35,
+  kNuiCameraRequestGetExposure = 36,
 };
 
 // Device states returned by kNuiCameraRequestQueryState in arg0, as the
@@ -211,6 +247,8 @@ inline const char* NuiCameraRequestCodeName(uint32_t code) {
       return "set mode";
     case kNuiCameraRequestSetExposure:
       return "set exposure";
+    case kNuiCameraRequestGetExposure:
+      return "get exposure";
     default:
       return "unknown";
   }
@@ -236,6 +274,8 @@ inline uint32_t NuiCameraRequestSize(uint32_t code) {
       return static_cast<uint32_t>(sizeof(NuiCameraSetTimingRequest));
     case kNuiCameraRequestGetDepthParameters:
       return static_cast<uint32_t>(sizeof(NuiCameraDepthParametersRequest));
+    case kNuiCameraRequestGetExposure:
+      return static_cast<uint32_t>(sizeof(NuiCameraGetExposureRequest));
     default:
       return static_cast<uint32_t>(sizeof(NuiCameraRequest));
   }

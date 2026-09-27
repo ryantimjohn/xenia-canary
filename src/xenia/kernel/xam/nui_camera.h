@@ -118,6 +118,7 @@ class NuiCamera {
   // and arms the next stream-start announcement.
   void MarkConfigured();
   X_STATUS HandleGetDepthParameters(uint32_t request_ptr);
+  X_STATUS HandleGetExposure(uint32_t request_ptr);
   X_STATUS HandleUnpackFrame(uint32_t request_ptr);
   X_STATUS HandleQueueBuffer(uint32_t request_ptr);
   // Codes 15 and 35: answered later by the feed thread, because the runtime

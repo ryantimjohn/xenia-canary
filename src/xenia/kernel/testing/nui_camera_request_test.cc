@@ -97,6 +97,22 @@ TEST_CASE("The per-code request blocks match the runtime's builders",
   CHECK(offsetof(NuiCameraDepthParametersRequest, c) == 4256);
   CHECK(offsetof(NuiCameraDepthParametersRequest, d) == 4264);
   CHECK(sizeof(NuiCameraDepthParametersRequest) == 4272);
+
+  // Code 36: both senders (0x82d28508, 0x82d28844) set only the code and the
+  // completion of a 144-byte block on their stacks and read the answer back
+  // from the 92-byte payload code 35 sends, which starts at +28.
+  CHECK(offsetof(NuiCameraGetExposureRequest, completion) == 20);
+  CHECK(offsetof(NuiCameraGetExposureRequest, exposure) == 28);
+  CHECK(sizeof(NuiCameraGetExposureRequest) == 144);
+  CHECK(sizeof(NuiCameraExposure) == 92);
+  // The words the first sender copies back: the valid bits at +28 and the
+  // four values at +76..+88; and the one word the second reads, at +92.
+  constexpr size_t exposure = offsetof(NuiCameraGetExposureRequest, exposure);
+  CHECK(exposure + offsetof(NuiCameraExposure, flags) == 28);
+  CHECK(exposure + offsetof(NuiCameraExposure, resolution) == 32);
+  CHECK(exposure + offsetof(NuiCameraExposure, limits) == 60);
+  CHECK(exposure + offsetof(NuiCameraExposure, values) == 76);
+  CHECK(exposure + offsetof(NuiCameraExposure, readback) == 92);
 }
 
 TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
@@ -117,6 +133,8 @@ TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
         sizeof(NuiCameraSetTimingRequest));
   CHECK(NuiCameraRequestSize(kNuiCameraRequestGetDepthParameters) ==
         sizeof(NuiCameraDepthParametersRequest));
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestGetExposure) ==
+        sizeof(NuiCameraGetExposureRequest));
   // A queued frame has to reach the sequence number the kernel writes past
   // the end of the common header.
   CHECK(NuiCameraRequestSize(kNuiCameraRequestQueueBuffer) ==
@@ -281,10 +299,11 @@ TEST_CASE("NuiPendingRequestQueue refuses more than a ring's worth",
 
 TEST_CASE("Every known camera request code has a name", "[nui][camera]") {
   const uint32_t known_codes[] = {0,  2,  5,  11, 13, 14, 15,
-                                  24, 25, 27, 30, 33, 35};
+                                  24, 25, 27, 30, 33, 35, 36};
   for (uint32_t code : known_codes) {
     CHECK(std::string(NuiCameraRequestCodeName(code)) != "unknown");
   }
+  CHECK(std::string(NuiCameraRequestCodeName(36)) == "get exposure");
   CHECK(std::string(NuiCameraRequestCodeName(1)) == "unknown");
   CHECK(std::string(NuiCameraRequestCodeName(0xFFFFFFFFu)) == "unknown");
 }

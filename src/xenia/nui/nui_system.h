@@ -92,6 +92,10 @@ class NuiSystem {
   // yet, or nui_tilt_override in force - and the tilt angle is then all there
   // is to go on. A backend without an accelerometer need not override this.
   virtual bool GetGravityVector(float* xyz) { return false; }
+  // True while the tilt motor is on its way somewhere: a move a title asked
+  // for has not been handed to the motor yet, or the motor has not finished
+  // it. A backend without a motor need not override this.
+  virtual bool IsTiltMotorMoving() { return false; }
 
   // Sequence number of the most recently published frame, 0 before the first
   // one arrives.

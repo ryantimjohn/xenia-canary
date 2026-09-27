@@ -406,6 +406,8 @@ TEST_CASE("ReplayNuiSystem publishes a recording in order and loops",
   // keeps being made from the angle the title asked for.
   float gravity[3] = {};
   CHECK_FALSE(system.GetGravityVector(gravity));
+  // And with no motor, nothing is ever on its way anywhere.
+  CHECK_FALSE(system.IsTiltMotorMoving());
 
   const auto shutdown_start = std::chrono::steady_clock::now();
   system.Shutdown();

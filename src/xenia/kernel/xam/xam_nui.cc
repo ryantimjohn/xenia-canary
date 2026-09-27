@@ -221,12 +221,15 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(
   // not repeat it. A sensor whose accelerometer has been read reports where
   // it really points; otherwise, and whenever nui_tilt_override is set, the
   // block is made from the angle, as the backend reported it just above.
+  // Either way a motor still on its way says so, so that the driver waits
+  // for the move instead of judging an angle the head has not reached yet.
   if (block_ptr) {
+    const bool moving = nui_state()->IsTiltMotorMoving();
     float gravity[3];
     if (nui_state()->GetGravityVector(gravity)) {
-      FillNuiTiltStatusFromGravity(block_ptr, gravity);
+      FillNuiTiltStatusFromGravity(block_ptr, gravity, moving);
     } else {
-      FillNuiTiltStatus(block_ptr, degrees);
+      FillNuiTiltStatus(block_ptr, degrees, moving);
     }
     LogNuiTiltStatus(degrees, block_ptr->accel_y, block_ptr->accel_z);
   }

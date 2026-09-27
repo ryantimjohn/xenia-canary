@@ -136,6 +136,11 @@ class NuiState {
   bool GetGravityVector(float* xyz) const {
     return IsDevicePresent() && nui_system()->GetGravityVector(xyz);
   }
+  // True while the sensor's tilt motor is on its way somewhere
+  // (xe::nui::NuiSystem::IsTiltMotorMoving).
+  bool IsTiltMotorMoving() const {
+    return IsDevicePresent() && nui_system()->IsTiltMotorMoving();
+  }
 
   // Hides an attached sensor from the guest for as long as it is set.
   void SetForceDeviceOff(bool off);

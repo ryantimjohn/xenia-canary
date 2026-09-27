@@ -11,6 +11,7 @@
 #define XENIA_NUI_NUI_ACCELEROMETER_H_
 
 #include <cmath>
+#include <cstdint>
 
 namespace xe {
 namespace nui {
@@ -67,6 +68,34 @@ inline double AccelerometerElevationDegrees(const float* xyz) {
   return std::atan2(static_cast<double>(kAccelerometerElevationSign * xyz[2]),
                     static_cast<double>(-xyz[1])) *
          kAccelerometerDegreesPerRadian;
+}
+
+// How far a measurement has to move from the whole-degree angle reported
+// before it, before a different angle is reported.
+constexpr double kAccelerometerHoldDegrees = 0.75;
+
+// How far the elevation has to move from the one last logged before it is
+// logged again.
+constexpr double kAccelerometerLogStepDegrees = 1.0;
+
+// The whole-degree angle to report for a measured elevation, given the one
+// reported before. A head resting near a half degree reads either side of
+// it from one reading to the next, and the title compares the whole-degree
+// angle against a threshold, so the reported angle only moves once the
+// measurement is kAccelerometerHoldDegrees away from it; it then lands on
+// the nearest whole degree, however far the head went.
+inline int32_t HoldElevationDegrees(int32_t reported, double measured) {
+  if (std::fabs(measured - static_cast<double>(reported)) <
+      kAccelerometerHoldDegrees) {
+    return reported;
+  }
+  return static_cast<int32_t>(std::lround(measured));
+}
+
+// True when the elevation has travelled far enough from the one last logged
+// to be worth another line, so that noise around a boundary stays quiet.
+inline bool ElevationMovedEnoughToLog(double logged, double measured) {
+  return std::fabs(measured - logged) >= kAccelerometerLogStepDegrees;
 }
 
 }  // namespace nui

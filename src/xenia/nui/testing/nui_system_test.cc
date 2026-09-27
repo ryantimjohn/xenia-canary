@@ -202,6 +202,14 @@ TEST_CASE("NuiSystem has no gravity vector unless a backend measures one",
   system.Shutdown();
 }
 
+TEST_CASE("NuiSystem has no moving tilt motor unless a backend drives one",
+          "[nui][nui_system]") {
+  TestNuiSystem system;
+  system.SetDeviceStatus(NuiSystem::DeviceStatus::kReady);
+  CHECK_FALSE(system.IsTiltMotorMoving());
+  system.Shutdown();
+}
+
 TEST_CASE("NuiSystem is safe to destroy by default", "[nui][nui_system]") {
   TestNuiSystem system;
 

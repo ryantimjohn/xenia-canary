@@ -112,6 +112,54 @@ TEST_CASE("A reading that cannot be gravity on a standing sensor is refused",
   CHECK_FALSE(IsPlausibleGravityReading(infinite));
 }
 
+TEST_CASE("The reported angle holds until the measurement moves away from it",
+          "[nui][accelerometer]") {
+  // A head resting near a half degree reads either side of it from one
+  // reading to the next. The title compares the whole-degree angle against a
+  // threshold, so the angle it is told only moves once the measurement is
+  // three quarters of a degree away from it.
+  CHECK(kAccelerometerHoldDegrees == 0.75);
+  CHECK(HoldElevationDegrees(5, 5.0) == 5);
+  CHECK(HoldElevationDegrees(5, 5.6) == 5);
+  CHECK(HoldElevationDegrees(5, 4.3) == 5);
+  CHECK(HoldElevationDegrees(5, 5.74) == 5);
+  CHECK(HoldElevationDegrees(5, 5.75) == 6);
+  CHECK(HoldElevationDegrees(5, 4.25) == 4);
+  CHECK(HoldElevationDegrees(6, 5.4) == 6);
+  CHECK(HoldElevationDegrees(6, 5.2) == 5);
+  CHECK(HoldElevationDegrees(-8, -8.6) == -8);
+  CHECK(HoldElevationDegrees(-8, -8.8) == -9);
+  // A move of many degrees lands on the nearest whole degree, not one step.
+  CHECK(HoldElevationDegrees(27, -24.8) == -25);
+}
+
+TEST_CASE("A jittering head does not flip the reported angle",
+          "[nui][accelerometer]") {
+  int32_t held = HoldElevationDegrees(0, 7.49);
+  REQUIRE(held == 7);
+  uint32_t changes = 0;
+  for (int i = 0; i < 100; ++i) {
+    const double measured = (i % 2) ? 7.52 : 7.46;
+    const int32_t next = HoldElevationDegrees(held, measured);
+    changes += next != held ? 1u : 0u;
+    held = next;
+  }
+  CHECK(changes == 0u);
+  CHECK(held == 7);
+}
+
+TEST_CASE("The elevation is logged again only after a whole degree of travel",
+          "[nui][accelerometer]") {
+  CHECK(kAccelerometerLogStepDegrees == 1.0);
+  CHECK_FALSE(ElevationMovedEnoughToLog(7.49, 7.52));
+  CHECK_FALSE(ElevationMovedEnoughToLog(7.49, 8.4));
+  CHECK_FALSE(ElevationMovedEnoughToLog(7.49, 6.6));
+  CHECK(ElevationMovedEnoughToLog(7.5, 8.5));
+  CHECK(ElevationMovedEnoughToLog(7.49, 8.6));
+  CHECK(ElevationMovedEnoughToLog(7.49, 6.2));
+  CHECK(ElevationMovedEnoughToLog(27.0, -25.0));
+}
+
 }  // namespace test
 }  // namespace nui
 }  // namespace xe

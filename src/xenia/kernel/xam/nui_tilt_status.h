@@ -67,8 +67,16 @@ constexpr int32_t kNuiTiltGravity = 981;
 // Radians per degree, for the sine and cosine below.
 constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 
-// Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor sitting
-// still at the given angle. FillNuiTiltStatusLegs is the part shared with
+// The bits of the block's own flags word that the driver reads as "the motor
+// is still moving" (& 3 at 0x82d2dd90, and the public accessor 0x82d2c6d8).
+// While they are set it waits for the move instead of comparing the angle.
+// The block's other two known bits, & 4 and & 8, make the driver return 25
+// and 31 (0x82d2dee4, 0x82d2ddc8); what those mean is not known, so no bit
+// here says "cannot get there, stop asking", and xenia sets neither.
+constexpr uint32_t kNuiTiltBlockMoving = 0x3;
+
+// Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor at the
+// given angle. FillNuiTiltStatusLegs is the part shared with
 // FillNuiTiltStatusFromGravity below: it writes the block for a gravity whose
 // legs along the sensor's up axis and line of sight, in g, are given.
 //
@@ -81,9 +89,16 @@ constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 // two legs decides that answer, which is why the magnitude below is arbitrary
 // and why this cannot be got wrong by a scale factor - only by a sign.
 //
-// The flags word is left at zero: the motor is not moving, has not failed and
-// has not run out of travel, so the driver settles one poll after each
-// XamNuiCameraElevationSetAngle instead of commanding the motor again forever.
+// The flags word is kNuiTiltBlockMoving while the motor is on its way and
+// zero once it is not. The fill from an angle reports the angle the backend
+// reports, which without an accelerometer is the one last asked for, so the
+// driver settles one poll after each move. The fill from a measured
+// accelerometer settles only once the head really is within the two
+// degrees; a head that cannot get there - a base at a slant, a motor at the
+// end of its travel - leaves the driver asking again, and nothing in the
+// block can tell it to stop, because no known flag means that. The Kinect
+// backend is what keeps that bounded: it drops a repeat of the target it
+// last gave the motor until the motor has had a few seconds to get there.
 // Both reserved regions are cleared, because the caller's block is a stack
 // buffer it only fills the first two fields of.
 //
@@ -92,7 +107,7 @@ constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 // caller checks that before it calls, because a null there is a caller that
 // has nothing to fill.
 inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
-                                  double sine_leg) {
+                                  double sine_leg, bool moving) {
   std::memset(block, 0, sizeof(*block));
   // Re-stamped rather than left at the zero the memset just wrote: these are
   // the two constants every observed caller puts in the block before the call
@@ -106,19 +121,18 @@ inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
       std::lround(static_cast<double>(kNuiTiltGravity) * cosine_leg));
   block->accel_z = static_cast<int32_t>(
       std::lround(static_cast<double>(kNuiTiltGravity) * sine_leg));
-  // Zero rather than kNuiTiltStatusOk: this is the block's own flags word,
-  // whose bits are not the ones XamNuiCameraElevationGetAngle reports (the
-  // driver tests & 3 at 0x82d2dd90 for "moving", & 4 at 0x82d2dee4 and & 8 at
-  // 0x82d2ddc8 for two conditions it gives up on), and what the rest of them
-  // mean is not known.
-  block->status_flags = 0;
+  // Not kNuiTiltStatusBusy or kNuiTiltStatusOk: this is the block's own flags
+  // word, whose bits are not the ones XamNuiCameraElevationGetAngle reports.
+  block->status_flags = moving ? kNuiTiltBlockMoving : 0;
 }
 
-// The block for a sensor sitting still at the given angle, as above.
-inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
+// The block for a sensor at the given angle, as above; moving says whether
+// its motor is still on its way.
+inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees,
+                              bool moving = false) {
   const double radians =
       static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
-  FillNuiTiltStatusLegs(block, std::cos(radians), std::sin(radians));
+  FillNuiTiltStatusLegs(block, std::cos(radians), std::sin(radians), moving);
 }
 
 // Fills the same block from a gravity vector the sensor's accelerometer
@@ -136,10 +150,12 @@ inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees) {
 // roll is not known; a wrong guess would lean every skeleton the wrong way,
 // where zero leaves the axis upright across the sensor.
 inline void FillNuiTiltStatusFromGravity(X_NUI_TILT_STATUS* block,
-                                         const float* xyz) {
+                                         const float* xyz,
+                                         bool moving = false) {
   FillNuiTiltStatusLegs(
       block, -static_cast<double>(xyz[1]),
-      static_cast<double>(xe::nui::kAccelerometerElevationSign * xyz[2]));
+      static_cast<double>(xe::nui::kAccelerometerElevationSign * xyz[2]),
+      moving);
 }
 
 }  // namespace xam

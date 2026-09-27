@@ -316,10 +316,7 @@ bool ReplayNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
   if (!IsDevicePresent()) {
     return false;
   }
-  const int32_t override_degrees = cvars::nui_tilt_override;
-  if (override_degrees >= kTiltMinimumDegrees &&
-      override_degrees <= kTiltMaximumDegrees) {
-    *out_degrees = override_degrees;
+  if (GetTiltOverrideDegrees(out_degrees)) {
     return true;
   }
   // There is no motor to read an angle back from, so a title is told that the

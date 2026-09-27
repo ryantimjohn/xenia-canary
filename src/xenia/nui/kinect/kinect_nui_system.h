@@ -20,6 +20,7 @@
 #include "xenia/base/threading.h"
 #include "xenia/nui/depth_frame_pool.h"
 #include "xenia/nui/nui_system.h"
+#include "xenia/nui/nui_tilt_gate.h"
 
 namespace xe {
 namespace nui {
@@ -34,10 +35,14 @@ struct ISensor;
 // runtime. The runtime is loaded by name at startup, so a host without it - or
 // without a sensor plugged in - simply reports that no device is present.
 //
-// Everything that talks to the runtime happens on one worker thread: opening
-// the sensor takes seconds, reading a frame blocks, and moving the tilt motor
-// blocks for up to a second and is rate limited by the driver, none of which
-// the guest's threads can afford to wait for.
+// Everything that talks to the runtime happens on one worker thread, the
+// pump: opening the sensor takes seconds, reading a frame blocks, and moving
+// the tilt motor blocks for up to a second and is rate limited by the driver,
+// none of which the guest's threads can afford to wait for. The one exception
+// is the accelerometer, which is read on a thread of its own, the tilt
+// thread, so that a read stuck in the motor's driver cannot stop the depth
+// frames: the pump starts it once the sensor is ready, never waits on it,
+// and leaves it behind if a call into the sensor stops returning.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();
@@ -54,10 +59,12 @@ class KinectNuiSystem : public NuiSystem {
   X_STATUS Setup(kernel::KernelState* kernel_state) override;
   void Shutdown() override;
 
-  // False once the pump has been abandoned: that thread is still inside the
-  // driver and will come back to touch this object if the call ever returns.
+  // False once the pump or the tilt thread has been abandoned: that thread is
+  // still inside the driver and will come back to touch this object if the
+  // call ever returns.
   bool IsSafeToDestroy() const override {
-    return !worker_abandoned_.load(std::memory_order_acquire);
+    return !worker_abandoned_.load(std::memory_order_acquire) &&
+           !tilt_abandoned_.load(std::memory_order_acquire);
   }
 
   // The angle the accelerometer measures once it has been read, and the angle
@@ -65,6 +72,7 @@ class KinectNuiSystem : public NuiSystem {
   bool GetTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
   bool GetGravityVector(float* xyz) override;
+  bool IsTiltMotorMoving() override;
 
  private:
   // How often the pump says that it is still alive, in frames.
@@ -92,23 +100,44 @@ class KinectNuiSystem : public NuiSystem {
   // the sensor should be torn down and probed for again.
   bool PumpFrame();
 
+  // Hands the title's latest tilt request to the motor, unless it repeats the
+  // target the motor was just given (TiltRequestGate).
   void ApplyPendingTilt();
   void ReadTiltAngle();
 
-  // Gets hold of the sensor's own interface, checks that it answers the way a
-  // correctly laid out one must, and takes the first accelerometer reading.
-  // Leaves the accelerometer unread, for the whole session, when any of that
-  // fails. Called once each time the sensor opens.
-  void OpenAccelerometer();
-  // Lets go of the sensor's interface and forgets the last reading.
-  void CloseAccelerometer();
-  // Reads the accelerometer when the last reading is old enough.
-  void PollAccelerometer();
-  // The last plausible reading, under gravity_mutex_. False when there is
-  // none.
-  bool LoadGravity(float* xyz) const;
-  void StoreGravity(const float* xyz);
+  // Pump side of the accelerometer. StartAccelerometer starts the tilt thread
+  // once the sensor is ready, unless nui_accelerometer is off or the path is
+  // off for the session. StopAccelerometer stops it before the sensor
+  // closes, waiting no longer than one call may take. WatchAccelerometer
+  // gives up on a tilt thread whose call into the sensor has not returned in
+  // time; it never waits. AbandonTiltThread is how both give up on it.
+  void StartAccelerometer();
+  void StopAccelerometer();
+  void WatchAccelerometer();
+  void AbandonTiltThread();
+
+  // Tilt thread side. TiltThreadMain gets hold of the sensor's interface,
+  // checks it, and reads the accelerometer every interval until it is asked
+  // to stop. Every call it makes into the sensor sits between BeginTiltCall
+  // and EndTiltCall, which is what the pump watches; EndTiltCall returns
+  // false once the pump has given up on the thread, which then leaves
+  // without touching anything else. ReadAccelerometer returns false in that
+  // same case.
+  void TiltThreadMain();
+  bool ReadAccelerometer(api::ISensor* sensor);
+  void ReleaseSensorInterface(api::ISensor* sensor);
+  void BeginTiltCall();
+  bool EndTiltCall();
+
+  // The last plausible reading and the whole-degree angle held for it, under
+  // gravity_mutex_. LoadGravity returns false when there is none; either
+  // pointer may be null.
+  bool LoadGravity(float* xyz, int32_t* held_degrees) const;
+  void StoreGravity(const float* xyz, int32_t held_degrees);
   void ClearGravity();
+  // Forgets the reading and stops any later one from being stored, for the
+  // rest of the session.
+  void TurnAccelerometerOff();
 
   // Kinect10.dll, as an HMODULE. Kept opaque so that this header does not drag
   // <windows.h> into everything that creates a backend.
@@ -140,22 +169,43 @@ class KinectNuiSystem : public NuiSystem {
   uint32_t repeated_open_failures_ = 0;
   DepthFramePool frame_pool_;
 
-  // The sensor's own interface, through which the accelerometer is read, and
-  // everything about reading it. Touched by the worker thread only.
-  api::ISensor* sensor_ = nullptr;
-  // Set when the accelerometer cannot be trusted or reached; never cleared,
-  // so a failed check is not repeated every time the sensor reopens.
-  bool accelerometer_disabled_ = false;
-  std::chrono::steady_clock::time_point next_accelerometer_read_;
+  // Which of the title's tilt requests reach the motor, and whether a move
+  // is in the motor's hands right now. The gate is the pump's alone; the
+  // busy flag is read by the guest's threads through IsTiltMotorMoving.
+  TiltRequestGate tilt_gate_;
+  std::atomic<bool> tilt_motor_busy_ = {false};
+
+  // The tilt thread, and the event that gets it out of its wait between
+  // readings. The thread object is the pump's alone.
+  std::unique_ptr<threading::Thread> tilt_thread_;
+  void* tilt_stop_event_ = nullptr;
+  // When the tilt thread's current call into the sensor began, in
+  // milliseconds on the steady clock, or 0 when it is not inside one.
+  std::atomic<int64_t> tilt_call_started_ = {0};
+  // Set, for the rest of the session, once the accelerometer failed to open
+  // or its check, or a call into it hung; it is never read again after that.
+  std::atomic<bool> accelerometer_off_ = {false};
+  // Set when the tilt thread was left inside a call that never returned.
+  // Like worker_abandoned_, it keeps the library, the events and this object
+  // alive.
+  std::atomic<bool> tilt_abandoned_ = {false};
+  // Whether "nui_accelerometer is off" has been said. The pump's alone.
+  bool accelerometer_cvar_reported_ = false;
+  // Touched by the tilt thread only. Only one tilt thread runs at a time, and
+  // one that has been given up on never touches them again.
   bool accelerometer_failure_reported_ = false;
   bool implausible_reading_reported_ = false;
-  bool first_reading_reported_ = false;
-  int32_t logged_elevation_degrees_ = 0;
+  bool tilt_first_reading_logged_ = false;
+  double tilt_logged_elevation_ = 0.0;
+  bool tilt_has_held_degrees_ = false;
+  int32_t tilt_held_degrees_ = 0;
 
-  // The last plausible accelerometer reading, in g on the runtime's axes,
-  // written by the worker and read by the guest's threads.
+  // The last plausible accelerometer reading, in g on the runtime's axes, and
+  // the whole-degree angle reported for it, written by the tilt thread and
+  // read by the guest's threads.
   mutable std::mutex gravity_mutex_;
   float gravity_[3] = {};
+  int32_t held_degrees_ = 0;
   bool has_gravity_ = false;
 
   // The angle the worker last asked the motor for, or read back from the

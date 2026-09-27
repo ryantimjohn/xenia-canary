@@ -138,14 +138,7 @@ TEST_CASE("The tilt status block reaches the guest big-endian", "[nui][tilt]") {
   CHECK(bytes[0x26] == 0x03);
   CHECK(bytes[0x27] == 0xD5);
 
-  uint32_t non_zero_reserved = 0;
-  for (size_t i = 0x08; i < 0x20; ++i) {
-    non_zero_reserved += bytes[i] ? 1u : 0u;
-  }
-  for (size_t i = 0x30; i < 0x50; ++i) {
-    non_zero_reserved += bytes[i] ? 1u : 0u;
-  }
-  CHECK(non_zero_reserved == 0u);
+  CHECK(ReservedBytesSet(block) == 0u);
 }
 
 TEST_CASE("A block filled from a measured reading reads back as its elevation",
@@ -199,6 +192,40 @@ TEST_CASE("The block follows where the sensor is, not where it was asked to go",
   CHECK(DriverMeasuredAngle(block) == Approx(-8.5).margin(0.1));
   CHECK(block.accel_z.get() < 0);
   CHECK(block.accel_y.get() > 0);
+}
+
+TEST_CASE("A block for a motor on the move says so, and only that",
+          "[nui][tilt]") {
+  // The driver reads & 3 of the flags word as "the motor is still moving"
+  // (0x82d2dd90, and the accessor 0x82d2c6d8) and waits instead of judging
+  // an angle the head has not finished reaching. The & 4 and & 8 bits make it
+  // return codes whose meaning is unknown, so they are never set.
+  CHECK(kNuiTiltBlockMoving == 0x3u);
+  CHECK((kNuiTiltBlockMoving & 0xCu) == 0u);
+
+  X_NUI_TILT_STATUS still;
+  X_NUI_TILT_STATUS moving;
+  FillNuiTiltStatus(&still, 10);
+  std::memset(&moving, 0xCD, sizeof(moving));
+  FillNuiTiltStatus(&moving, 10, true);
+  CHECK(still.status_flags.get() == 0u);
+  CHECK(moving.status_flags.get() == kNuiTiltBlockMoving);
+  CHECK(moving.accel_y.get() == still.accel_y.get());
+  CHECK(moving.accel_z.get() == still.accel_z.get());
+  CHECK(moving.cb_size.get() == kNuiTiltStatusSize);
+  CHECK(moving.signature.get() == kNuiTiltStatusSignature);
+  CHECK(ReservedBytesSet(moving) == 0u);
+
+  float reading[3];
+  ReadingForElevation(-25.0, reading);
+  X_NUI_TILT_STATUS measured_still;
+  X_NUI_TILT_STATUS measured_moving;
+  FillNuiTiltStatusFromGravity(&measured_still, reading);
+  FillNuiTiltStatusFromGravity(&measured_moving, reading, true);
+  CHECK(measured_still.status_flags.get() == 0u);
+  CHECK(measured_moving.status_flags.get() == kNuiTiltBlockMoving);
+  CHECK(measured_moving.accel_y.get() == measured_still.accel_y.get());
+  CHECK(measured_moving.accel_z.get() == measured_still.accel_z.get());
 }
 
 TEST_CASE("A settled sensor reports no tilt status bits", "[nui][tilt]") {

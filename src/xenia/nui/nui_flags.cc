@@ -22,6 +22,11 @@ DEFINE_int32(nui_tilt_override, 1000,
              "of the sensor's.",
              "Kinect");
 
+DEFINE_bool(nui_accelerometer, true,
+            "Read the Kinect's accelerometer for the real tilt angle. Off "
+            "keeps the requested-angle model.",
+            "Kinect");
+
 DEFINE_bool(nui_show_depth_preview, false,
             "Show an overlay with the depth frames fed to the guest.",
             "Kinect");
@@ -35,3 +40,23 @@ DEFINE_string(nui_replay, "",
               "Depth recording (.xdepth) to publish with --nui=replay; loops "
               "when it ends.",
               "Kinect");
+
+namespace xe {
+namespace nui {
+
+// The travel of the tilt motor, which is also the range an override may name.
+static constexpr int32_t kTiltOverrideMinimumDegrees = -27;
+static constexpr int32_t kTiltOverrideMaximumDegrees = 27;
+
+bool GetTiltOverrideDegrees(int32_t* out_degrees) {
+  const int32_t override_degrees = cvars::nui_tilt_override;
+  if (override_degrees < kTiltOverrideMinimumDegrees ||
+      override_degrees > kTiltOverrideMaximumDegrees) {
+    return false;
+  }
+  *out_degrees = override_degrees;
+  return true;
+}
+
+}  // namespace nui
+}  // namespace xe

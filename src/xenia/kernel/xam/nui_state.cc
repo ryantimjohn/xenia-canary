@@ -20,6 +20,7 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/nui_camera.h"
+#include "xenia/kernel/xam/nui_guide_frame.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
@@ -34,6 +35,29 @@ namespace {
 // Smallest hex dump a message gets, so that a message whose payload size we do
 // not know still shows something useful.
 constexpr uint32_t kMinimumDumpBytes = 32;
+
+// This answer to a HUD skeleton frame tells the title's NUI runtime that the
+// system HUD has taken the skeleton (0x82d35ad8).
+constexpr X_HRESULT kNuiHudTookSkeleton = 0x8301000B;
+
+// A GuideChange records what the guide gesture did to the guide on one frame,
+// to be announced once the guide's lock is released.
+struct GuideChange {
+  bool open = false;
+  uint32_t tracking_id = 0;
+  NuiGuideArm arm = NuiGuideArm::kNone;
+};
+
+const char* GuideArmName(NuiGuideArm arm) {
+  switch (arm) {
+    case NuiGuideArm::kLeft:
+      return "left";
+    case NuiGuideArm::kRight:
+      return "right";
+    default:
+      return "no";
+  }
+}
 
 uint64_t NowUs() {
   return static_cast<uint64_t>(
@@ -124,6 +148,28 @@ void NuiState::OnTitleTerminated() {
   {
     std::lock_guard<std::mutex> lock(hud_skeleton_frame_mutex_);
     hud_skeleton_frame_ = NuiHudSkeletonFrame();
+  }
+  {
+    // A guide the title left open goes with it, without a pause notification:
+    // there is nobody left to resume. The overlay still has to hear of it.
+    std::lock_guard<std::mutex> transition(guide_transition_mutex_);
+    uint32_t tracking_id = 0;
+    bool closed = false;
+    {
+      std::lock_guard<std::mutex> lock(guide_mutex_);
+      tracking_id = guide_session_.tracking_id();
+      closed = guide_session_.Close();
+      guide_gesture_.reset();
+      guide_hand_valid_ = false;
+    }
+    guide_taking_ = false;
+    if (closed) {
+      XELOGI("NUI: Kinect Guide closed by the title's end (tracking id {})",
+             tracking_id);
+      if (guide_observer_) {
+        guide_observer_(false);
+      }
+    }
   }
   RestoreSkeletalTrackerReadback();
 
@@ -398,15 +444,15 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
   // The title hands this over once per frame it processes: the six skeleton
   // slots its own tracker has just filled in, the floor plane, and the two
   // locked textures a system silhouette would be drawn from. On a console it
-  // is how the Kinect Guide draws over a game. Nothing in it is xenia's to act
-  // on - the tracker runs inside the title - but the answer matters a great
-  // deal. The title reads 0x8301000B as "the system HUD has taken the
-  // skeleton": it sets [g+96], which makes the next published frame carry
-  // status 2 (0x82d23260), which makes NuiSkeletonGetNextFrame return
-  // 0x8301000B (0x82d2788c), which makes the game skip its own skeleton
-  // processing altogether (0x82a54e14). So this must never answer with that
-  // code, however engaged anybody is; plain success is what a console with the
-  // guide closed behaves like.
+  // is how the Kinect Guide watches for its gesture and draws over a game, and
+  // the answer matters a great deal. The title reads 0x8301000B as "the system
+  // HUD has taken the skeleton": it sets [g+96], which makes the next
+  // published frame carry status 2 (0x82d23260), which makes
+  // NuiSkeletonGetNextFrame return 0x8301000B (0x82d2788c), which makes the
+  // game skip its own skeleton processing altogether (0x82a54e14). So xam
+  // answers with that code only while the Kinect Guide is up and the frame
+  // holds the player whose gesture opened it, and plain success otherwise,
+  // which is what a console with the guide closed behaves like.
   //
   // The convention for an unreadable payload, since HandleHudInitialize
   // answers X_E_SUCCESS to the same situation: a message whose payload only
@@ -464,7 +510,165 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
         frame.floor_clip_plane[3]);
   }
 
-  return X_E_SUCCESS;
+  uint32_t taken_id = 0;
+  if (!UpdateGuideFromFrame(*args, &taken_id)) {
+    return X_E_SUCCESS;
+  }
+  // Having answered 0x8301000B, the runtime reads the two engaged ids back out
+  // of the frame (0x82d35b08, 0x82d35b20) as the players the system HUD has
+  // taken, so xam names the one the guide took. The ids in the frame's slots
+  // already carry the runtime's renumbering base, which it takes off again.
+  const uint32_t engaged_ids_ptr =
+      buffer_ptr +
+      static_cast<uint32_t>(offsetof(NuiMsg2B002, engaged_tracking_id));
+  constexpr uint32_t kEngagedIdsLength =
+      sizeof(NuiMsg2B002::engaged_tracking_id);
+  if (IsGuestRangeWritable(engaged_ids_ptr, kEngagedIdsLength)) {
+    auto* engaged_ids =
+        kernel_state_->memory()->TranslateVirtual<uint8_t*>(engaged_ids_ptr);
+    xe::store_and_swap<uint32_t>(engaged_ids, taken_id);
+    xe::store_and_swap<uint32_t>(engaged_ids + sizeof(uint32_t), 0);
+  }
+  return kNuiHudTookSkeleton;
+}
+
+bool NuiState::UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,
+                                    uint32_t* taken_id) {
+  const bool recognise = cvars::nui_guide_gesture;
+  std::lock_guard<std::mutex> transition(guide_transition_mutex_);
+  if (!recognise && !guide_open()) {
+    // Nothing can open the guide and it is not up: the frame is the title's.
+    return false;
+  }
+  std::memcpy(&guide_frame_, &guest_frame, sizeof(guide_frame_));
+
+  // At most one change per skeleton slot: a close by the engaged player and an
+  // open by another in the same frame are both kept, in order.
+  GuideChange changes[kNuiSkeletonCount];
+  size_t change_count = 0;
+  bool takes = false;
+  {
+    std::lock_guard<std::mutex> lock(guide_mutex_);
+    if (recognise) {
+      if (!guide_gesture_) {
+        guide_gesture_ = std::make_unique<NuiGuideGesture>(
+            NuiGuideGestureSettingsFromCvars());
+      }
+      // The recogniser needs a clock in known units; the frame's own
+      // timestamp (+2736) is the runtime's, in a unit nobody has measured.
+      const uint64_t now_us = NowUs();
+      const NuiGuideVector gravity = NuiGuideGravityAxis(guide_frame_);
+      for (const X_NUI_SKELETON_DATA& slot : guide_frame_.skeletons) {
+        if (slot.tracking_state != kNuiSkeletonTracked) {
+          continue;
+        }
+        const uint32_t tracking_id = slot.tracking_id;
+        const NuiGuideSkeleton skeleton = ReadNuiGuideSkeleton(slot);
+        if (!guide_gesture_->Update(tracking_id, skeleton.joints,
+                                    skeleton.tracking_states, gravity,
+                                    now_us)) {
+          continue;
+        }
+        const NuiGuideSession::Change change =
+            guide_session_.OnGestureCompleted(tracking_id);
+        if (change != NuiGuideSession::Change::kNone) {
+          changes[change_count++] = {change == NuiGuideSession::Change::kOpened,
+                                     tracking_id,
+                                     guide_gesture_->last_fired_arm()};
+        }
+      }
+    }
+
+    guide_hand_valid_ = false;
+    if (guide_session_.open()) {
+      for (const X_NUI_SKELETON_DATA& slot : guide_frame_.skeletons) {
+        if (slot.tracking_state == kNuiSkeletonTracked &&
+            slot.tracking_id == guide_session_.tracking_id()) {
+          guide_hand_valid_ = MapNuiGuideHand(ReadNuiGuideSkeleton(slot),
+                                              &guide_hand_x_, &guide_hand_y_);
+          break;
+        }
+      }
+    }
+    takes = guide_session_.TakesFrame(guide_frame_);
+    *taken_id = guide_session_.tracking_id();
+  }
+
+  for (size_t i = 0; i < change_count; ++i) {
+    const GuideChange& change = changes[i];
+    AnnounceGuideChange(change.open, change.tracking_id, "gesture");
+    if (cvars::nui_log_messages) {
+      XELOGI("NUI: the Kinect Guide gesture was made with the {} arm",
+             GuideArmName(change.arm));
+    }
+  }
+  if (takes != guide_taking_ && cvars::nui_log_messages) {
+    if (takes) {
+      XELOGI(
+          "NUI: the Kinect Guide takes the skeleton frames of tracking id {}",
+          *taken_id);
+    } else {
+      XELOGI("NUI: the Kinect Guide gives the skeleton frames back");
+    }
+  }
+  guide_taking_ = takes;
+  return takes;
+}
+
+void NuiState::AnnounceGuideChange(bool open, uint32_t tracking_id,
+                                   const char* reason) {
+  engaged_tracking_id_.store(open ? tracking_id : 0, std::memory_order_relaxed);
+  if (open) {
+    XELOGI("NUI: Kinect Guide opened by tracking id {}", tracking_id);
+  } else {
+    XELOGI("NUI: Kinect Guide closed by {} (tracking id {})", reason,
+           tracking_id);
+  }
+  kernel_state_->BroadcastNotification(kXNotificationSystemNUIPause,
+                                       open ? 1 : 0);
+  if (guide_observer_) {
+    guide_observer_(open);
+  }
+}
+
+bool NuiState::guide_open() const {
+  std::lock_guard<std::mutex> lock(guide_mutex_);
+  return guide_session_.open();
+}
+
+uint32_t NuiState::guide_tracking_id() const {
+  std::lock_guard<std::mutex> lock(guide_mutex_);
+  return guide_session_.tracking_id();
+}
+
+bool NuiState::GuideHandPosition(float* x, float* y) const {
+  std::lock_guard<std::mutex> lock(guide_mutex_);
+  if (!guide_session_.open() || !guide_hand_valid_) {
+    return false;
+  }
+  *x = guide_hand_x_;
+  *y = guide_hand_y_;
+  return true;
+}
+
+void NuiState::SetGuideObserver(std::function<void(bool open)> observer) {
+  std::lock_guard<std::mutex> transition(guide_transition_mutex_);
+  guide_observer_ = std::move(observer);
+}
+
+void NuiState::CloseGuide(const char* reason) {
+  std::lock_guard<std::mutex> transition(guide_transition_mutex_);
+  uint32_t tracking_id = 0;
+  bool closed = false;
+  {
+    std::lock_guard<std::mutex> lock(guide_mutex_);
+    tracking_id = guide_session_.tracking_id();
+    closed = guide_session_.Close();
+    guide_hand_valid_ = false;
+  }
+  if (closed) {
+    AnnounceGuideChange(false, tracking_id, reason);
+  }
 }
 
 X_HRESULT NuiState::HandleCameraRelease() {

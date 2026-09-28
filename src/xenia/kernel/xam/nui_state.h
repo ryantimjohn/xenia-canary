@@ -12,11 +12,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/xam/nui_guide_gesture.h"
+#include "xenia/kernel/xam/nui_guide_session.h"
 #include "xenia/kernel/xam/nui_keepalive.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xam/nui_tilt_status.h"
@@ -70,9 +73,10 @@ struct NuiHudSkeletonFrame {
   // and the id the tracker gave whoever is in that slot.
   uint32_t tracking_states[kNuiSkeletonCount] = {};
   uint32_t tracking_ids[kNuiSkeletonCount] = {};
-  // The two ids the title asks xam to engage, as the handler read them out of
-  // the guest's frame. xam never writes them back: xenia never answers the
-  // message with 0x8301000B, so the title never reads them out again.
+  // The two engaged-id fields as the handler read them out of the guest's
+  // frame, before anything was written back. xam writes them only while the
+  // Kinect Guide has taken the frame's skeleton, the one case in which the
+  // title reads them out again.
   uint32_t engaged_tracking_ids[2] = {};
   // The plane the tracker fitted to the floor, in the frame's own order: the
   // three components of its unit normal and the sensor's distance from it in
@@ -188,6 +192,35 @@ class NuiState {
   // True while an unexpired 0x2B001 camera keep-alive request is outstanding.
   bool IsCameraKeepAliveActive() const;
 
+  // The Kinect Guide, xam's system HUD. A player opens it by holding the
+  // guide gesture (NuiGuideGesture) in the skeleton frames the title hands
+  // over with 0x2B002, which pauses the title; it closes on the same player's
+  // gesture again, or through CloseGuide. Nothing else opens or closes it.
+
+  // Returns whether the guide is up.
+  bool guide_open() const;
+
+  // Returns the tracking id of the player whose gesture opened the guide, or
+  // 0 while it is closed.
+  uint32_t guide_tracking_id() const;
+
+  // Writes where that player's higher hand points on the guide's overlay,
+  // each of x and y from 0 to 1 (see MapNuiGuideHand), as of the last frame.
+  // Returns false while the guide is closed, while the last frame did not
+  // show the player, and while neither of the player's hands can be seen.
+  bool GuideHandPosition(float* x, float* y) const;
+
+  // Sets the function called with true when the guide opens and false when it
+  // closes, on whatever thread opened or closed it; null removes it. Setting
+  // it waits for a call that is already running to return. The observer must
+  // not call back into this object.
+  void SetGuideObserver(std::function<void(bool open)> observer);
+
+  // Closes the guide, if it is up, for the reason given, such as "escape" or
+  // "hover": broadcasts kXNotificationSystemNUIPause with 0, forgets the
+  // player and logs the reason.
+  void CloseGuide(const char* reason);
+
   // Guest memory helpers, shared with the camera transport. A request or a
   // message arrives with pointers the title chose, and an address inside a
   // heap can still sit on pages that are not committed or not readable.
@@ -229,6 +262,18 @@ class NuiState {
   X_HRESULT HandleHudInitialize(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleHudSkeletonFrame(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleCameraRelease();
+
+  // Feeds a HUD skeleton frame to the Kinect Guide: to the gesture recogniser
+  // when nui_guide_gesture is on, which may open or close the guide, and to
+  // the guide's hand position while it is up. Returns whether the guide takes
+  // the frame, and then writes the tracking id it has taken to taken_id.
+  bool UpdateGuideFromFrame(const NuiMsg2B002& guest_frame, uint32_t* taken_id);
+
+  // Does what opening or closing the guide entails beyond the state: the
+  // engaged tracking id, the log line, kXNotificationSystemNUIPause and the
+  // observer. Called with guide_transition_mutex_ held.
+  void AnnounceGuideChange(bool open, uint32_t tracking_id, const char* reason);
+
   X_HRESULT HandleTiltStatusReport(uint32_t message, uint32_t buffer_ptr,
                                    uint32_t buffer_length);
   X_HRESULT HandleIdentityIoRequest(uint32_t message, uint32_t buffer_length);
@@ -279,6 +324,30 @@ class NuiState {
   // the UI thread reads.
   mutable std::mutex hud_skeleton_frame_mutex_;
   NuiHudSkeletonFrame hud_skeleton_frame_;
+
+  // Held for the whole of anything that can open or close the Kinect Guide,
+  // its announcement included, so that the pause notifications and the
+  // observer's calls go out in the order the changes happened. It also guards
+  // guide_observer_, guide_frame_ and guide_taking_. Taken before
+  // guide_mutex_, never after it.
+  std::mutex guide_transition_mutex_;
+  std::function<void(bool open)> guide_observer_;
+  // This is a copy of the frame being handled: the title may be building the
+  // next one in the guest's buffer while the guide reads this one.
+  NuiMsg2B002 guide_frame_ = {};
+  // This records whether the last frame was taken, for logging the changes.
+  bool guide_taking_ = false;
+
+  // Guards the guide's state, which the guest thread handling the frames and
+  // the UI thread both read and write.
+  mutable std::mutex guide_mutex_;
+  NuiGuideSession guide_session_;
+  // The recogniser is made on the first frame it sees, with the settings the
+  // cvars hold then, and dropped when the title ends.
+  std::unique_ptr<NuiGuideGesture> guide_gesture_;
+  bool guide_hand_valid_ = false;
+  float guide_hand_x_ = 0.0f;
+  float guide_hand_y_ = 0.0f;
 };
 
 }  // namespace xam

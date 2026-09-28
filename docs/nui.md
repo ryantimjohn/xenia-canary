@@ -1311,6 +1311,45 @@ Reverse-engineering helpers live in the Kinect plan workspace
 (`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not
 part of the tree.
 
+### Running without host audio
+
+**No recipe in this document needs sound**, and the verification recipes run
+muted (`--mute=true`) anyway. What a title does need is its audio clients
+served: Kinect Adventures registers a render driver client during its intro,
+and the audio worker calls a client back only while its semaphore has counts,
+which the driver gives back one per frame played. Without a driver the client
+does not register and the title never leaves its intro movies (a black
+screen).
+
+`--apu=nop` gives every client a pacing driver: it has no device behind it,
+throws the samples away and releases one frame every 256 / 48000 s (5.333 ms),
+as a device playing the frame would. The title runs as with a working, muted
+device -- the replay recipe above, for instance, reaches the same screens with
+the same error and warning kinds as with XAudio2:
+
+```
+xenia_canary.exe <iso> --apu=nop --nui=replay --nui_replay=<file> \
+    --nui_log_messages=true --nui_tilt_override=<deg> --mute=true
+```
+
+Each such client logs `APU: pacing client without a host device at 48000 Hz,
+256 samples per frame` (Info).
+
+The same driver is the fallback when the chosen backend cannot create its
+driver, for example when the Windows audio engine is down and XAudio2 logs
+`IXAudio2::CreateMasteringVoice failed`. Instead of failing the registration,
+xenia paces that client silently and logs one Warning per client:
+
+```
+APU: XAudio2 could not create a driver for client 0 (the host's audio device is unavailable); pacing the client silently instead
+```
+
+It means that run has no sound and nothing else is wrong with it: compare its
+errors and warnings with a baseline after setting aside these Warnings and the
+backend's own failure lines (the `CreateMasteringVoice` error above), or pass
+`--apu=nop` to take the host's audio out of the run altogether. When the
+backend's driver is created, nothing changes.
+
 ## Known limitations
 
 Things that work, with a bound on how well they are known. None of these stops

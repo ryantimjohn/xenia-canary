@@ -473,7 +473,8 @@ each with nobody in view, 2026-09-27):
   The earlier live sessions' floor fit showed the same thing (it sat
   at about 8.5 degrees down while the reported angle followed the commands up to
   +27): the requested-angle model reported angles the head never reached, and
-  the measured one does not.
+  the measured one does not. The standalone motor test later reproduced this
+  with no xenia in the loop (open question 12).
 * **No call hung**, including reads made while a `SetAngle` was in flight.
 * **Moving the motor commands off the depth pump removed the stall.** When the
   pump made them, nearly every command cost a second of 2-7 frames. From the
@@ -1150,6 +1151,12 @@ What to tell a user setting one up, then:
   lunging, not with one foot far forward.
 * **Stand still while the tilt motor settles** after each of the title's
   commands.
+* **If the head does not move when the title commands it, aim it by hand.**
+  xenia reports the angle the head's accelerometer measures, not the one
+  asked for, so the title works from the real angle either way. Level or a
+  few degrees down is right at 0.6-1.2 m; `tools/kinect_motor_test.ps1`
+  (under "Testing the tilt motor") shows in a minute whether the motor is
+  dead, and (Y) at the title's auto-tilt hint turns its searches off.
 * **No gesture is needed and no prompt is waited for.** The play-space page
   advances on its own dwell timer once the feed is bound.
 * **If the play-space page keeps refusing, re-aim the sensor a few degrees**
@@ -1520,6 +1527,38 @@ Warnings and the backend's own failure lines (the `CreateMasteringVoice` error
 above), or pass `--apu=nop` to take the host's audio out of the run
 altogether. When the backend's driver is created, nothing changes.
 
+### Testing the tilt motor
+
+`tools/kinect_motor_test.ps1` tells a working motor from a dead one in about
+a minute, with no xenia involved (close xenia first: the runtime lets one
+process own the sensor). It opens the sensor through `Kinect10.dll` the way
+the backend does, sweeps the motor through 0, +15, -15, +27, -27 and 0 (or
+the angles given with `-Angles`), and after each command prints what the
+runtime answered, how long the call blocked, the angle the runtime reads back
+and the head's accelerometer sampled every 250 ms, so a twitch shows as well
+as a move:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\kinect_motor_test.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\kinect_motor_test.ps1 -NoCommands -Watch 20
+```
+
+The second form commands nothing and only prints the accelerometer for 20 s:
+press the head up or down gently while it runs. A healthy head sits on a worm
+drive and barely gives, so stop if it resists; one that swings freely and
+holds wherever the hand leaves it has lost its gear train, and one that
+resists and never moves on a command has a dead motor or drive stage. The
+transcript goes to the TEMP directory (`-LogDir` moves it).
+
+On the development sensor (2026-09-28) every command was accepted after
+0.9-4.6 s, the accelerometer stayed at -19.8 degrees through the whole sweep
+and the runtime's own read-back said -20 after each, while the hand moved the
+head from -19.2 to -7.6 and it settled at -14.8 where it was left (open
+question 12). xenia reports the accelerometer's angle, so a title still works
+from the truth with such a sensor: aim the head by hand before starting
+(level, or a few degrees down at 0.6-1.2 m), and press (Y) at the title's
+auto-tilt hint if its searches are in the way.
+
 ## Known limitations
 
 Things that work, with a bound on how well they are known. None of these stops
@@ -1770,15 +1809,19 @@ the title; each is a place where the evidence runs out.
     Count). Either the user's own console's packages or clean-room assets in
     that format would do; both are a project of their own and are not
     attempted here.
-12. Why the development sensor's motor accepts every
-    `NuiCameraElevationSetAngle` and never moves. Through 26 commands from -25
-    to +23 the head stayed at about -20 degrees by both the accelerometer and
-    the tracker's floor fit (`t9elive`), and the earlier live sessions' floor
-    fit sat still in the same way. The head's rest angle did change between
-    those sessions, though: 8.2-8.8 degrees down with the floor 1.26-1.27 m
-    below in the 2026-09-18 sessions, 16.8-20.7 degrees down with it
-    1.31-1.43 m below now, so the sensor was re-placed or its head moved in
-    between. Whether that unit's motor is blocked or faulty, or the runtime
-    needs something xenia does not do, would take a sensor whose motor is
-    known to work; until then the tilt loop's settling has only been seen on
-    the replay.
+12. **Answered: the development sensor's tilt drive is broken**, not the
+    runtime and not xenia. Through 26 commands from -25 to +23 the head
+    stayed at about -20 degrees by both the accelerometer and the tracker's
+    floor fit (`t9elive`), and the standalone `tools/kinect_motor_test.ps1`
+    (2026-09-28, "Testing the tilt motor") showed the same with no xenia in
+    the loop: every `NuiCameraElevationSetAngle` from -27 to +27 returned
+    success after 0.9-4.6 s, the accelerometer never left -19.8 degrees, and
+    the runtime's own `NuiCameraElevationGetAngle` answered -20 after each
+    (it reports the measured angle). The accelerometer itself works: pushed
+    by hand, the head's reading followed it from -19.2 to -7.6 degrees and
+    settled at -14.8, where the hand left it. A head that holds whatever
+    angle it is put at is no longer coupled to its motor, which also explains
+    the rest angle drifting between sessions (8.2-8.8 degrees down on
+    2026-09-18, 16.8-20.7 now). What that leaves unseen on a live sensor is
+    the tilt loop's settling, which so far has only been seen on the replay;
+    it takes a sensor whose motor works.

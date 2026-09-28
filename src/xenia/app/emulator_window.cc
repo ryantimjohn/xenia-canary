@@ -22,6 +22,7 @@
 
 #include "xenia/app/console_settings_dialog.h"
 #include "xenia/app/content_list_dialog.h"
+#include "xenia/app/nui_app_helpers.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
@@ -171,14 +172,6 @@ using namespace xe::gpu;
 
 constexpr std::string_view kRecentlyPlayedTitlesFilename = "recent.toml";
 constexpr std::string_view kBaseTitle = "Xenia-canary";
-
-// Returns xam's NUI state, or null while the emulator has no kernel.
-static kernel::xam::NuiState* GetNuiState(Emulator* emulator) {
-  kernel::KernelState* kernel_state = emulator->kernel_state();
-  kernel::xam::XamState* xam_state =
-      kernel_state ? kernel_state->xam_state() : nullptr;
-  return xam_state ? xam_state->nui_state() : nullptr;
-}
 
 EmulatorWindow::EmulatorWindow(Emulator* emulator,
                                ui::WindowedAppContext& app_context,

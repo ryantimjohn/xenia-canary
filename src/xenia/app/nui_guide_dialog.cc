@@ -14,10 +14,9 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/imgui/imgui.h"
+#include "xenia/app/nui_app_helpers.h"
 #include "xenia/emulator.h"
-#include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/nui_state.h"
-#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/ui/imgui_drawer.h"
 
@@ -39,21 +38,6 @@ constexpr char kActionLabel[] = "Return to game";
 constexpr char kInstructions[] =
     "Hold your hand over Return to game, press Escape, or repeat the gesture";
 
-const char* DescribeDeviceStatus(nui::NuiSystem::DeviceStatus status) {
-  switch (status) {
-    case nui::NuiSystem::DeviceStatus::kNotPresent:
-      return "no device";
-    case nui::NuiSystem::DeviceStatus::kInitializing:
-      return "initializing";
-    case nui::NuiSystem::DeviceStatus::kReady:
-      return "ready";
-    case nui::NuiSystem::DeviceStatus::kError:
-      return "error";
-    default:
-      return "unknown";
-  }
-}
-
 }  // namespace
 
 NuiGuideDialog::NuiGuideDialog(xe::ui::ImGuiDrawer* imgui_drawer,
@@ -62,14 +46,8 @@ NuiGuideDialog::NuiGuideDialog(xe::ui::ImGuiDrawer* imgui_drawer,
 
 NuiGuideDialog::~NuiGuideDialog() = default;
 
-kernel::xam::NuiState* NuiGuideDialog::nui_state() const {
-  auto* kernel_state = emulator_ ? emulator_->kernel_state() : nullptr;
-  auto* xam_state = kernel_state ? kernel_state->xam_state() : nullptr;
-  return xam_state ? xam_state->nui_state() : nullptr;
-}
-
 void NuiGuideDialog::OnDraw(ImGuiIO& io) {
-  kernel::xam::NuiState* state = nui_state();
+  kernel::xam::NuiState* state = GetNuiState(emulator_);
   // The window drops the overlay once it hears that the guide closed; until
   // then there is nothing to draw.
   if (!state || !state->guide_open()) {
@@ -106,7 +84,7 @@ void NuiGuideDialog::OnDraw(ImGuiIO& io) {
   if (nui_system) {
     ImGui::TextUnformatted(
         fmt::format("Sensor: {}, {}", nui_system->name(),
-                    DescribeDeviceStatus(nui_system->device_status()))
+                    DescribeNuiDeviceStatus(nui_system->device_status()))
             .c_str());
   } else {
     ImGui::TextUnformatted("Sensor: none");

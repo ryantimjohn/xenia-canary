@@ -16,12 +16,6 @@ namespace xe {
 
 class Emulator;
 
-namespace kernel {
-namespace xam {
-class NuiState;
-}  // namespace xam
-}  // namespace kernel
-
 namespace app {
 
 // The Kinect Guide's overlay, drawn while xam's guide is up
@@ -48,9 +42,6 @@ class NuiGuideDialog final : public xe::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override;
 
  private:
-  // Returns xam's NUI state, or null while the emulator has none.
-  kernel::xam::NuiState* nui_state() const;
-
   Emulator* emulator_ = nullptr;
   // How long the cursor has rested over "Return to game" without leaving it.
   float hover_seconds_ = 0.0f;

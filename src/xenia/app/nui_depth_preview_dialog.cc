@@ -15,12 +15,11 @@
 #include <utility>
 
 #include "third_party/imgui/imgui.h"
+#include "xenia/app/nui_app_helpers.h"
 #include "xenia/base/string_util.h"
 #include "xenia/emulator.h"
-#include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_state.h"
-#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/nui/depth_frame.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -34,21 +33,6 @@ namespace app {
 static constexpr int32_t kPreviewNearMillimetres = 500;
 static constexpr int32_t kPreviewRangeMillimetres = 4000;
 static constexpr int32_t kPreviewShadeRange = 223;
-
-static const char* DescribeDeviceStatus(nui::NuiSystem::DeviceStatus status) {
-  switch (status) {
-    case nui::NuiSystem::DeviceStatus::kNotPresent:
-      return "no device";
-    case nui::NuiSystem::DeviceStatus::kInitializing:
-      return "initializing";
-    case nui::NuiSystem::DeviceStatus::kReady:
-      return "ready";
-    case nui::NuiSystem::DeviceStatus::kError:
-      return "error";
-    default:
-      return "unknown";
-  }
-}
 
 NuiDepthPreviewDialog::NuiDepthPreviewDialog(xe::ui::ImGuiDrawer* imgui_drawer,
                                              Emulator* emulator)
@@ -89,7 +73,7 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
       fmt::format("Backend: {}", nui_system->name()).c_str());
   ImGui::TextUnformatted(
       fmt::format("Status: {}",
-                  DescribeDeviceStatus(nui_system->device_status()))
+                  DescribeNuiDeviceStatus(nui_system->device_status()))
           .c_str());
   ImGui::TextUnformatted(
       fmt::format("Frame: {}", nui_system->latest_sequence()).c_str());
@@ -103,9 +87,7 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
 
   // The camera transport and the title's own tracker both belong to the
   // kernel, which only exists while a title is loaded.
-  auto* kernel_state = emulator_ ? emulator_->kernel_state() : nullptr;
-  auto* xam_state = kernel_state ? kernel_state->xam_state() : nullptr;
-  auto* nui_state = xam_state ? xam_state->nui_state() : nullptr;
+  kernel::xam::NuiState* nui_state = GetNuiState(emulator_);
   if (nui_state) {
     DrawCameraStats(*nui_state);
     DrawTrackerStats(*nui_state);

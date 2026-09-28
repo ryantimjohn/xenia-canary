@@ -1256,6 +1256,9 @@ Nothing else closes the guide, apart from the title ending.
   back gets a new id. Press Escape.
 * The recogniser times the hold with the host's clock, not with the frame's own
   timestamp (`+2736`), whose unit has not been measured.
+* While the guide is up, typed characters (character events) do not reach the
+  keyboard input driver: the overlay's ImGui layer takes them. Key presses and
+  releases still reach it.
 * `XamShowNuiGuideUI` is still a stub. Kinect Adventures would reach it only
   from its own script, and no run has called it.
 

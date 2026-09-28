@@ -41,11 +41,11 @@ struct ISensor;
 // pump opens the sensor, which takes seconds, reads the frames, which block,
 // and makes the session's one NuiCameraElevationGetAngle call. Everything the
 // tilt motor does is on a second thread, the tilt thread: a motor command
-// blocks for up to a second whether or not the head moves, and the
-// accelerometer sits on the same device, so neither may hold up a depth
-// frame. The pump starts the tilt thread once the sensor is ready, never
-// waits on it, and leaves it behind if a call into the sensor stops
-// returning.
+// blocks for a second or so whether or not the head moves, and has been seen
+// to take over three beside the frame fetches, and the accelerometer sits on
+// the same device, so neither may hold up a depth frame. The pump starts the
+// tilt thread once the sensor is ready, never waits on it, and leaves it behind
+// if a call into the sensor stops returning.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();
@@ -71,7 +71,8 @@ class KinectNuiSystem : public NuiSystem {
   }
 
   // The angle the accelerometer measures once it has been read, and the angle
-  // last asked of the motor (or read back when the sensor opened) until then.
+  // the motor last accepted (or the one read back when the sensor opened)
+  // until then.
   bool GetTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
   bool GetGravityVector(float* xyz) override;
@@ -109,8 +110,12 @@ class KinectNuiSystem : public NuiSystem {
   // is ready, unless the motor is unavailable for the session or a stop has
   // been asked for; it decides then whether the thread reads the
   // accelerometer too. StopTiltThread stops it before the sensor closes,
-  // waiting no longer than the longest call may take. WatchTiltThread gives
-  // up on a thread whose call into the sensor is overdue; it never waits.
+  // waiting at most 3 s for a call in flight and 1 s more for a thread taken
+  // over between calls - well short of a motor command's 10 s due time,
+  // because the pump's own join is bounded at 5 s, so a command still in
+  // flight at 3 s is given up on there. It releases an interface a thread
+  // taken over between calls left behind. WatchTiltThread gives up on a
+  // thread whose call into the sensor is overdue; it never waits.
   // Both give up only through a take-over they win (TiltCallWatch), and then
   // through AbandonTiltThread, which also settles what happens to the sensor.
   void StartTiltThread();
@@ -128,14 +133,16 @@ class KinectNuiSystem : public NuiSystem {
   // what the pump watches; each call gives its own time limit and a name for
   // the Warning. BeginTiltCall returns false, and the call is not made, once
   // the pump has taken the thread over; EndTiltCall returns false when that
-  // happened during the call. In both cases the thread leaves at once without
-  // touching anything else - but the log, if the call it was given up in
-  // comes back after all - and every function below that makes a call
-  // returns false. OpenSensorInterface otherwise returns true with or without
-  // an interface: a sensor without a usable one still has a motor.
+  // happened during the call. In both cases the thread leaves at once, and
+  // every function below that makes a call returns false; on the way out it
+  // touches nothing but the log, if the call it was given up in comes back
+  // after all, and, for a motor command, its request's finish in the slot.
+  // OpenSensorInterface otherwise returns true with or without an interface: a
+  // sensor without a usable one still has a motor.
   void TiltThreadMain();
   bool OpenSensorInterface(api::ISensor** out_sensor);
-  bool ApplyPendingTilt(api::ISensor* sensor);
+  bool ApplyPendingTilt(api::ISensor* sensor,
+                        std::chrono::steady_clock::time_point* next_read);
   bool ReadAccelerometer(api::ISensor* sensor);
   bool ReleaseSensorInterface(api::ISensor* sensor);
   bool BeginTiltCall(const char* call, std::chrono::milliseconds timeout);
@@ -204,6 +211,10 @@ class KinectNuiSystem : public NuiSystem {
   // When the tilt thread's current call began, for the line it logs if the
   // call comes back after the pump gave it up. The tilt thread's alone.
   int64_t tilt_call_started_ms_ = 0;
+  // The sensor's interface while the tilt thread holds a reference to it.
+  // Written by the tilt thread; read by the pump only once that thread has
+  // left, to release a reference a take-over kept it from releasing.
+  api::ISensor* tilt_sensor_ = nullptr;
   // Whether the current tilt thread reads the accelerometer. Written by the
   // pump before it starts the thread, read by the thread.
   bool tilt_reads_accelerometer_ = false;

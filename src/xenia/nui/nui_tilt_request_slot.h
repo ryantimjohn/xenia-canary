@@ -30,8 +30,9 @@ namespace nui {
 // the one thread that applies requests. Clear may also be called by another
 // thread that has taken that one's place, provided it has first made sure
 // nothing reads IsMoving as meaningful any more (the Kinect backend marks the
-// motor unavailable before it clears); the applying thread may still store
-// into the slot once afterwards, and nothing it stores is read.
+// motor unavailable before it clears). The applying thread may still store
+// into the slot afterwards - a Take it was in the middle of, then a Finish -
+// and nothing it stores is read.
 class TiltRequestSlot {
  public:
   // Asks for the motor to go to the given angle.

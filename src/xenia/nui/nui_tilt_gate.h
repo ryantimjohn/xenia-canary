@@ -22,8 +22,9 @@ namespace nui {
 // more than two degrees from where it asked it to go. Once the tilt status
 // block carries a measured accelerometer, a head that cannot get there - a
 // base that stands at a slant, a motor at the end of its travel - keeps the
-// driver asking, and every request that reached the motor would block the
-// depth pump for up to a second or be refused by the driver's rate limit.
+// driver asking, and every request that reached the motor would hold the tilt
+// thread, and with it the accelerometer reads, for a second or so, or be
+// refused by the driver's rate limit.
 // A repeat of the target the motor was last given is therefore dropped until
 // the motor has had a settle window to get there, and a motor that keeps
 // refusing is reported once per window rather than once per request.

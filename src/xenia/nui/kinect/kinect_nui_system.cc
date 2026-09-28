@@ -220,7 +220,7 @@ bool KinectNuiSystem::ResolveExports() {
   } else {
     XELOGI(
         "NUI: this Kinect runtime cannot read the sensor's accelerometer; the "
-        "tilt angle reported is the one asked of the motor.");
+        "tilt angle reported is the one the motor last accepted.");
   }
   return resolved;
 }
@@ -253,8 +253,9 @@ void KinectNuiSystem::WorkerThreadMain() {
       }
       // Only now, with the sensor ready and depth flowing, are the tilt
       // motor and the accelerometer touched, and then on a thread of their
-      // own: a motor command blocks for up to a second, which the depth
-      // frames cannot spare.
+      // own: a motor command blocks for a second or so, and has been seen to
+      // take over three beside the frame fetches, which the depth frames
+      // cannot spare.
       StartTiltThread();
     }
 
@@ -534,7 +535,7 @@ void KinectNuiSystem::StartTiltThread() {
       accelerometer_cvar_reported_ = true;
       XELOGI(
           "NUI: nui_accelerometer is off; tilt requests still reach the "
-          "motor, and the tilt angle reported is the one asked of it.");
+          "motor, and the tilt angle reported is the one it last accepted.");
     }
   }
   // Shutdown clears worker_running_ before it signals the stop event, so
@@ -589,6 +590,18 @@ void KinectNuiSystem::StopTiltThread() {
   }
   tilt_thread_.reset();
   ClearGravity();
+  // A thread taken over between calls leaves without its Release, which the
+  // take-over refuses. Once it has left, as it has unless it was abandoned,
+  // nothing can race a Release, so the pump makes it here, before the
+  // runtime is shut down. An abandoned thread keeps its reference: its call
+  // may still be inside the driver.
+  if (tilt_sensor_ && !tilt_abandoned_.load(std::memory_order_acquire)) {
+    XELOGD(
+        "NUI: releasing the Kinect sensor interface the tilt thread left "
+        "behind when it was stopped between calls.");
+    tilt_sensor_->Release();
+    tilt_sensor_ = nullptr;
+  }
 }
 
 void KinectNuiSystem::WatchTiltThread() {
@@ -679,18 +692,21 @@ void KinectNuiSystem::TiltThreadMain() {
   }
 
   // Tilt requests are looked for every poll and applied at once; the
-  // accelerometer is read every interval, the first time straight away. A
-  // motor command in progress holds the next reading back, which is harmless:
-  // the block says the motor is moving until the command returns. A stop is
-  // looked for before each command as well as after the wait, so that a close
-  // is never held up by a command started after it was asked for.
+  // accelerometer is read every interval, the first time straight away, and
+  // once more right after each command. A motor command in progress holds the
+  // next reading back, which is harmless: the block says the motor is moving
+  // until the command returns. A stop is looked for before each command as
+  // well as after the wait, so a stop already asked for when the thread comes
+  // round never starts another command; one that lands in the microseconds
+  // between that check and the command still waits for the command, which the
+  // close's own time limit covers.
   auto next_read = std::chrono::steady_clock::now();
   while (true) {
     if (WaitForSingleObject(static_cast<HANDLE>(tilt_stop_event_), 0) !=
         WAIT_TIMEOUT) {
       break;
     }
-    if (!ApplyPendingTilt(sensor)) {
+    if (!ApplyPendingTilt(sensor, &next_read)) {
       return;
     }
     if (sensor && std::chrono::steady_clock::now() >= next_read) {
@@ -721,10 +737,15 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
   if (!EndTiltCall()) {
     return false;
   }
+  if (SUCCEEDED(result) && sensor) {
+    // Kept where the pump can find it, should this thread be stopped between
+    // calls and so leave without its Release (StopTiltThread).
+    tilt_sensor_ = sensor;
+  }
   if (FAILED(result) || !sensor) {
     XELOGW(
         "NUI: NuiCreateSensorByIndex({}) failed with {:08X}; the tilt angle "
-        "reported is the one asked of the motor.",
+        "reported is the one the motor last accepted.",
         api::kDefaultSensorIndex, static_cast<uint32_t>(result));
     TurnAccelerometerOff();
     return true;
@@ -751,7 +772,8 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
     XELOGW(
         "NUI: the Kinect sensor's interface says it is sensor {} initialized "
         "with {:08X}, not sensor {} with {:08X}; leaving its accelerometer "
-        "unread, so the tilt angle reported is the one asked of the motor.",
+        "unread, so the tilt angle reported is the one the motor last "
+        "accepted.",
         index, static_cast<uint32_t>(flags), api::kDefaultSensorIndex,
         static_cast<uint32_t>(api::kInitializeUsesDepth));
     TurnAccelerometerOff();
@@ -768,10 +790,12 @@ bool KinectNuiSystem::ReleaseSensorInterface(api::ISensor* sensor) {
     return false;
   }
   sensor->Release();
+  tilt_sensor_ = nullptr;
   return EndTiltCall();
 }
 
-bool KinectNuiSystem::ApplyPendingTilt(api::ISensor* sensor) {
+bool KinectNuiSystem::ApplyPendingTilt(
+    api::ISensor* sensor, std::chrono::steady_clock::time_point* next_read) {
   int32_t degrees = 0;
   if (!tilt_requests_.Take(&degrees)) {
     return true;
@@ -786,8 +810,13 @@ bool KinectNuiSystem::ApplyPendingTilt(api::ISensor* sensor) {
   }
   // Every way out below finishes the request, the two early ones included:
   // a request left taken would read as moving until the next one completed.
-  // After a take-over the pump has already cleared the slot, so the finish
-  // is the one store the thread makes there, and nothing reads it.
+  // After an abandonment the pump has already cleared the slot and marked the
+  // motor unavailable, so the finish is masked and nothing reads it. After
+  // StopTiltThread takes the thread over between calls and it leaves in time,
+  // nothing is abandoned or cleared: then the finish is what keeps the slot
+  // from reading "moving" into the next sensor session, and the request it
+  // took is dropped, which the title's own driver makes up for by asking
+  // again.
   if (!BeginTiltCall("NuiCameraElevationSetAngle", kTiltCommandDue)) {
     tilt_requests_.Finish();
     return false;
@@ -830,9 +859,12 @@ bool KinectNuiSystem::ApplyPendingTilt(api::ISensor* sensor) {
   // the command.
   tilt_degrees_.store(degrees, std::memory_order_release);
   has_tilt_degrees_.store(true, std::memory_order_release);
-  if (sensor && !ReadAccelerometer(sensor)) {
-    tilt_requests_.Finish();
-    return false;
+  if (sensor) {
+    if (!ReadAccelerometer(sensor)) {
+      tilt_requests_.Finish();
+      return false;
+    }
+    *next_read = std::chrono::steady_clock::now() + kAccelerometerInterval;
   }
   tilt_requests_.Finish();
   return true;
@@ -853,8 +885,9 @@ bool KinectNuiSystem::ReadAccelerometer(api::ISensor* sensor) {
     if (!accelerometer_failure_reported_) {
       accelerometer_failure_reported_ = true;
       XELOGW(
-          "NUI: reading the Kinect accelerometer failed with {:08X}; the tilt "
-          "angle reported is the one asked of the motor until a read works.",
+          "NUI: reading the Kinect accelerometer failed with {:08X}; until a "
+          "read works, the tilt angle reported is the one the motor last "
+          "accepted.",
           static_cast<uint32_t>(result));
     }
     ClearGravity();

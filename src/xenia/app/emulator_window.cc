@@ -36,6 +36,8 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -170,6 +172,14 @@ using namespace xe::gpu;
 constexpr std::string_view kRecentlyPlayedTitlesFilename = "recent.toml";
 constexpr std::string_view kBaseTitle = "Xenia-canary";
 
+// Returns xam's NUI state, or null while the emulator has no kernel.
+static kernel::xam::NuiState* GetNuiState(Emulator* emulator) {
+  kernel::KernelState* kernel_state = emulator->kernel_state();
+  kernel::xam::XamState* xam_state =
+      kernel_state ? kernel_state->xam_state() : nullptr;
+  return xam_state ? xam_state->nui_state() : nullptr;
+}
+
 EmulatorWindow::EmulatorWindow(Emulator* emulator,
                                ui::WindowedAppContext& app_context,
                                uint32_t width, uint32_t height)
@@ -212,6 +222,11 @@ std::unique_ptr<EmulatorWindow> EmulatorWindow::Create(
 }
 
 EmulatorWindow::~EmulatorWindow() {
+  // The guide's observer calls back into this window, which is going away
+  // before the kernel does.
+  if (kernel::xam::NuiState* nui_state = GetNuiState(emulator_)) {
+    nui_state->SetGuideObserver(nullptr);
+  }
   // Notify the ImGui drawer that the immediate drawer is being destroyed.
   ShutdownGraphicsSystemPresenterPainting();
 }
@@ -272,6 +287,15 @@ void EmulatorWindow::OnEmulatorInitialized() {
   }
 
   EnsureNuiDepthPreviewDialog();
+
+  // The guide opens and closes on a guest thread or from its own overlay's
+  // draw, so the overlay is put up or taken down later, from the UI thread's
+  // queue: never in the middle of the overlay's own draw.
+  if (kernel::xam::NuiState* nui_state = GetNuiState(emulator_)) {
+    nui_state->SetGuideObserver([this](bool) {
+      app_context_.CallInUIThreadDeferred([this]() { UpdateNuiGuideDialog(); });
+    });
+  }
 
   emulator_initialized_ = true;
   window_->SetMainMenuEnabled(true);
@@ -2485,6 +2509,9 @@ void EmulatorWindow::ClearDialogs() {
   // meant to stay up for the whole session rather than vanish the first time a
   // title launches, so it goes back up here.
   EnsureNuiDepthPreviewDialog();
+  // The guide's overlay went too; it comes back only if the guide is up.
+  nui_guide_dialog_.reset();
+  UpdateNuiGuideDialog();
   emulator_->kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
 }
 
@@ -2497,6 +2524,17 @@ void EmulatorWindow::EnsureNuiDepthPreviewDialog() {
   nui_depth_preview_dialog_.reset();
   nui_depth_preview_dialog_ =
       std::make_unique<NuiDepthPreviewDialog>(imgui_drawer_.get(), emulator_);
+}
+
+void EmulatorWindow::UpdateNuiGuideDialog() {
+  kernel::xam::NuiState* nui_state = GetNuiState(emulator_);
+  const bool guide_open = nui_state && nui_state->guide_open();
+  if (guide_open && !nui_guide_dialog_) {
+    nui_guide_dialog_ =
+        std::make_unique<NuiGuideDialog>(imgui_drawer_.get(), emulator_);
+  } else if (!guide_open && nui_guide_dialog_) {
+    nui_guide_dialog_.reset();
+  }
 }
 
 }  // namespace app

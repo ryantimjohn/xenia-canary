@@ -207,7 +207,8 @@ never again, because the answer marks all four values valid.
 | `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with the host sensor's own accelerometer reading when the Kinect backend has one, and otherwise with an accelerometer synthesised from the reported tilt angle; the flags word says the motor is moving while a tilt is in progress; the caller's size and signature are kept (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
 | `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
-| `XamNuiCameraElevationSetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
+| `XamNuiCameraElevationSetAngle/StopMovement` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
+| `XamNuiCameraRememberFloor(uint64_t plane_ab, uint64_t plane_cd, uint32_t flag)` | the tilt driver at 0x82d2cc1c and 0x82d2cc84, as `lwz r5, 48(r31); ld r3, 0(r30); ld r4, 8(r30); bl` followed by a store of 0 to `48(r31)`; 700-2,500 calls a session (4,922 in a 200 s replay) | the two 64-bit arguments are the title's floor plane as four big-endian floats: `a` and `b` in the high and low halves of the first, `c` and `d` in the second (`xe::kernel::xam::DecodeNuiFloorPlane`). `a`, `b` and `c` are the unit normal, and `d` is the sensor's distance from the floor in **millimetres**, where the HUD skeleton frame's `floor plane` carries metres (the runtime converts it for the frame): in a replay, 8 of the 10 distinct planes it handed over were, with `d / 1000`, a `HUD skeleton frame` line's plane to six digits (`-0.001, 0.989, -0.145, 1268.476` here against `-0.00094691565 0.9893744 -0.14538665 1.2684758` in the frame 15 and 16 lines), and the other two are fits between the frames that log (those lines appear only when the tracking states change). The flag is 1 on the first call and 0 on every later one in that replay, and its meaning is unknown. xenia logs `NUI: XamNuiCameraRememberFloor(a, b, c, d; flag N)` with three decimals under `nui_log_messages`, keeps the last plane and flag in `NuiState` (`remembered_floor()`, `remembered_floor_flag()`), and answers `X_ERROR_SUCCESS` with a sensor and `X_E_DEVICE_NOT_CONNECTED` without one. Nothing is handed back to the tilt driver (open question 13). |
 | `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
 | `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
 | `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
@@ -796,6 +797,27 @@ table with the raw value itself, so xenia writes the index low-aligned
 (`xe::nui::kLutIndexSlotShift`). Orientation is row-major 640x480 (the texture
 width is 307,200 texels of 4 pixels).
 
+**Left to right: the guest gets each row reversed.** The host holds a depth
+frame (`xe::nui::DepthFrame`) in the orientation the Kinect for Windows runtime
+delivers its 640x480 depth in, and that is what the recordings hold and what
+the depth preview overlay draws. The title's runtime expects the other one, so
+the frame feed writes the conversion of the pixel at column `c` of a row to
+column `639 - c` of the same row (`mirror_columns` in
+`xe::nui::ConvertDepthFrame`, passed by `NuiCamera::FeedDepthFrame`, which is
+the only place the guest is given depth). What showed it was the first live
+session on a sensor whose motor works (`play_6`): fed the rows unreversed, the
+title's hand cursor moved against the hand on X while Y was right, and the raft
+game answered jumps but not a sideways lean. The cursor is `hand.x - hip.x +
+0.5` in the title (`0x82a67a38`), the lean is the torso's X and the jump is Y,
+so all three are the runtime's skeleton X and Y, and one orientation explains
+them together. The guide overlay's cursor (`MapNuiGuideHand`) grows with
+skeleton X in the same sense as the title's own, so the same change corrects
+it and its mapping is unchanged. Host frames are untouched, so the recordings
+stay valid and a replay is mirrored on its way to the guest like a live sensor.
+The choice is one argument at the call in `FeedDepthFrame`. A replay can only
+show that the cursor still appears and where it sits; that it now follows the
+hand is what a live sensor confirms.
+
 The ring is also bound as a `k_16_16_16_16` texture whose format word
 (0x1A22005A) has endianness 1 = 8-in-16, i.e. the GPU byte-swaps every
 halfword on its way in, so the ring holds **big-endian** 16-bit values;
@@ -1176,6 +1198,10 @@ hint is a **periodic hint box**, not an indicator that the auto-tilt driver is
 looping. It appears and disappears on its own schedule in runs made both before
 and after the tilt-status work, so do not read its presence or its absence as
 evidence of anything.
+
+Once in the menus, the hand cursor follows the hand from left to right; a
+cursor that moves against the hand means the guest's depth image is missing its
+row mirror (see "Pixel format").
 
 #### The Kinect Guide
 
@@ -1836,3 +1862,20 @@ the title; each is a place where the evidence runs out.
     the tilt motor") is now at hand for that check; its sweep also confirmed
     the tilt sign in motion, commanded +27 reading +27.2 through the same
     formula.
+13. **The tilt targets after the play space is found.** The first live
+    session on a sensor whose motor works (`play_6`, the sensor at about
+    1.15 m, the user about 2.7 m away) swept the head once (-25, -17, -7, +3,
+    +4, +4) and settled, where the earlier sessions, with the sensor above
+    the user's head and far from them (floor fits 1.31 m and 1.75 m below
+    it), swept -25, -17, -7, +3, +4 or +8 and started again from -25 without
+    end. After that the runtime commanded +12 after the first guide, +8, and
+    +16 at the raft game's start, where the feet leave the frame at that
+    height and the user tilted the stand by hand. Whether a console does the
+    same for a jumping game, or the target is computed without the floor the
+    title asked xam to remember (`XamNuiCameraRememberFloor`, which xenia
+    decodes and logs but does not hand back to the tilt driver), is unknown.
+    What the session measured: the floor fit's pitch sits 1-3 degrees
+    shallower than the accelerometer's at -7 and -17, and reads about +2 at
+    +12, where no floor is in view. Handing the floor back means first
+    understanding what the driver reads from the tilt status block's tail
+    (`+0x30..+0x4C`).

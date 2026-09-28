@@ -106,7 +106,9 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
 
 ### Where the title stands today
 
-**The title tracks a player and plays its whole play-space setup sequence.**
+**The title tracks a player, plays its whole play-space setup sequence,
+reaches its main menu and draws a hand cursor that follows the player's
+raised hand.**
 
 `NuiInitialize` succeeds and frames flow: the ST database inflates through the
 `LDI*` exports (691 blocks, 22,614,016 bytes), 0x2B003 is sent, the identity
@@ -130,27 +132,38 @@ diagram carrying a player token that follows the recorded person and a green
 dwell ring that fills over about ten seconds ->
 `MOVE BACK AS FAR AS YOU CAN.` -> `YOU HAVE SELECTED: GOOD SPACE! ONE PLAYER AT
 A TIME.` and then the same page with the two patch buttons `TRY FOR "BEST"` and
-`PLAY IN "GOOD"`, which is where it waits. **No player silhouette and no hand
-cursor is ever drawn** on any of those pages, and after the first bind the
-title asks xam for nothing new -- not one message id and not one export appears
-that was not already being called before it.
+`PLAY IN "GOOD"`, which is where a replay of `person_walk.xdepth` waits. No
+player silhouette and no hand cursor is drawn on any of those pages, and after
+the first bind the title asks xam for nothing new -- not one message id and not
+one export appears that was not already being called before it.
 
 A live session with a person in front of the sensor (2026-09-18) went the same
 way and further: the title recognised the player, passed the play-space page
 ("Best Space") and reached its main menu. There it stopped answering: raising
-a hand makes the title play its feedback sound, but **no hand cursor is drawn
-and nothing can be selected**, and the title's own prompt for the Kinect Guide
-gesture is never satisfied. Where that stands is in "Open questions", item 10.
+a hand made the title play its feedback sound, but no hand cursor was drawn
+and nothing could be selected.
 
-One more request appears in a sensor run: **code 36** (0x24), the read-back
-counterpart of code 35. Both senders are inside the colour auto-exposure
-manager (0x82d28508 and 0x82d28844): they set only `+0 = 36` and `+20 = 0` in
-a 144-byte block, submit it synchronously, and copy the answer back into the
-per-stream settings at `g+1712 + 388*i` and `g+1804 + 388*i`. Everything else
-the kernel logs from that block is uninitialised stack, not arguments. The
-kernel fails it with `STATUS_DEVICE_NOT_CONNECTED`; the caller turns that into
-`ERROR_DEVICE_NOT_CONNECTED` and carries on, and the frame feed is
-unaffected.
+**The hand cursor now works.** The menu reads its cursor from two NUI image
+streams, and both were blocked by two gaps in xenia's Ob layer for object
+types a title defines itself: every frame fetch was refused with
+`STATUS_OBJECT_TYPE_MISMATCH`, and the type's close procedure never ran, so
+the first close of the two streams (at the player-model promotion, about 40
+s into the recording) left them "already open" for good. Both are fixed (see
+"Guest object types: the Ob layer" and "Open questions", item 10). On the
+200-second replay of the user's recording (`t9a2b`, 2026-09-27) the menu's
+streams open when the title reaches its `START` page and every frame is
+fetched and released (795 of each per stream in 41 s, one per published
+frame); a hand cursor appears on the `START` page, follows the recorded hand
+around the screen, highlights the emblem when it rests on it, and goes away
+when the hand comes down. The title then closes and re-opens its streams
+four more times as its UI comes and goes, and every close restores them.
+Nothing is selected on that replay: the title stays on its `START` page to
+the end of the run.
+
+**Code 36** (0x24), the read-back counterpart of code 35, is answered with
+the exposure settings the title's own code-35 block sends (see "Request
+codes"); the runtime asks for it twice after its configuration and then
+never again, because the answer marks all four values valid.
 
 ## Message table (app 0xFE)
 
@@ -359,6 +372,113 @@ loader does call it after every block, so each of its blocks is its own
 stream). Kinect Adventures' database is 690 full frames plus a final 4096-byte
 one.
 
+## Guest object types: the Ob layer
+
+A title can define kernel object types of its own. An `X_OBJECT_TYPE`
+(`src/xenia/kernel/kernel.h`, 0x1C bytes) is a table of guest procedures --
+`allocate_proc` at +0, `free_proc` at +4, `close_proc` at +8, `delete_proc`
+at +0xC -- and a pool tag at +0x18. `ObCreateObject(type, attributes, size,
+&object)` allocates the object through `allocate_proc` and puts an
+`X_OBJECT_HEADER` (`src/xenia/kernel/xobject.h`, 0x10 bytes: pointer count,
+handle count, `object_type_ptr` at +8, flags) in front of it.
+`ObOpenObjectByPointer` hands out a handle to the object,
+`ObReferenceObjectByHandle(handle, type, &object)` checks the handle's
+object against the type the caller names, and `NtClose` closes the handle.
+On the console the kernel runs the type's procedures along the way:
+`close_proc(object, handle_count)` on every close, with the object's handle
+count as it stood before the close (so 1 means "this was the last handle"),
+and `delete_proc(object)` followed by `free_proc` when the last pointer
+reference goes.
+
+**What xenia does.** xenia keeps a host-side `XObject` for every object a
+title holds a handle to, with a type of xenia's own. A guest object whose
+body starts with a dispatch header is wrapped on first use by
+`XObject::GetNativeObject`, which records the object's guest address on the
+wrapper and stashes the wrapper's handle in the object's dispatch header.
+On top of that, `xboxkrnl_ob.cc` handles a *title-defined* type: one whose
+header names a readable `X_OBJECT_TYPE` that lies outside the block of ten
+types xenia itself keeps in the kernel's guest globals (`ExThreadObjectType`
+to `ObSymbolicLinkObjectType`) and that has an `allocate_proc`, as every
+type `ObCreateObject` can create objects of must. The last test is also what
+tells a header xenia allocated itself (`XObject::CreateNative`, whose
+private type is zero-filled) from one a title's `ObCreateObject` wrote. The
+decisions are plain functions in
+`src/xenia/kernel/xboxkrnl/guest_object_type.{h,cc}`, tested in the kernel
+suite.
+
+- **Allocate:** `ObCreateObject` runs `allocate_proc`, as it always has.
+- **Reference:** when xenia's own type for the object is not the caller's,
+  `ObReferenceObjectByHandle` reads the object's own header and accepts the
+  reference when that header names the caller's type (a Debug line,
+  `ObReferenceObjectByHandle(<handle>): object <address> is of type <type> by
+  its own header`). Anything else keeps its old answer.
+- **Close:** `NtClose` (and XAM's `CloseHandle` and `XamTaskCloseHandle`,
+  which close through it) runs `close_proc(object, count)` on the calling
+  guest thread with no kernel lock held, on every close, with the handle's
+  reference count before the close, and then releases the handle (a Debug
+  line, `NtClose(<handle>): close procedure <proc>(<object>, <count>) of type
+  <type>`). A `close_proc` that is not guest code -- not aligned, not
+  readable, or outside every loaded module's code -- is not called and is
+  reported once at Warning, since a header read in front of an object
+  `ObCreateObject` did not make can name anything.
+- **Open:** `ObOpenObjectByPointer` hands the wrapper's own handle to the
+  title on the first open of such an object, whoever made the wrapper, and
+  takes a reference of its own only on later opens (the wrapper records
+  that its handle has been handed out, and savestates carry that), so the
+  title's `NtClose` brings the count to zero.
+- **After the last handle:** the object's dispatch header still names the
+  closed handle, and xenia gives a freed handle slot to the very next object
+  it creates. So, under the same lock as the release, the header is pointed
+  at a handle the object still has, left alone when that slot already
+  belongs to a new wrapper of the same object, or otherwise given back an
+  empty wait list, and the next kernel call on the object wraps it afresh.
+- **Delete:** not run (see "Known limitations").
+
+Every other object -- xenia's own events, semaphores, mutants, threads,
+files, and every object with no header xenia can read -- is referenced,
+opened and closed exactly as before.
+
+**Why it matters beyond one title.** A title's runtime can keep state that
+only its own close procedure restores. Before this, a single open-close cycle
+of such an object disabled it for the rest of the process: the state the
+close should have reset stayed set, and nothing in the log said so, because
+`NtClose` answered success.
+
+**The worked example: the NUI image streams.** The NUI runtime linked into
+Kinect Adventures creates its stream objects with its own type at
+`0x8381E234` (pool tag `Nuio`: `allocate_proc 0x82D29DB0`, `free_proc
+0x82D29DB8`, `close_proc 0x82D2AB00`, `delete_proc 0`); xenia wraps each as
+an event, because the stream object begins with a synchronisation event the
+runtime signals when it parks a frame. `NuiImageStreamOpen` hands the title a
+handle with `ObOpenObjectByPointer`; `NuiImageStreamGetNextFrame`
+(0x82d29f88) and `NuiImageStreamReleaseFrame` (0x82d2a298) begin with
+`ObReferenceObjectByHandle(handle, 0x8381E234, &object)` (0x82d29fd4,
+0x82d2a2dc); and the title closes a stream with `NtClose`. The close
+procedure keeps the object in `r26` (`mr r26, r3` at 0x82d2ab0c) and its
+second argument in `r31` (0x82d2ab10), returns at once unless the process is
+a title and that argument is exactly 1 (`cmplwi cr6, r31, 1` at
+0x82d2ab20), finds the object among the runtime's stream slots (0x82d2ab50),
+drains its request queue and calls the stream teardown in mode 0
+(0x82d2ac8c), the only code that puts the stream's slot count `[obj+24]`
+back to its idle 2 (320x240 stream) or 3 (80x60 stream) and re-allocates the
+idle ring. Before this change xenia rejected every one of those references
+with `STATUS_OBJECT_TYPE_MISMATCH` (1,654 of 1,654 in one 200-second
+replay), so no frame was ever fetched or released, and never ran the close
+procedure, so the first close of the UI's two streams left their slot
+counts at 3 and 4 and every later open answered `0x83010003` ("already
+open"). With it, the same replay references the two streams 3,942 times,
+every one accepted by the object's own header, runs the close procedure ten
+times -- five closes of each stream, every one with a count of 1 -- and each
+close puts the slot counts back to 2 and 3.
+
+The title's main thread does not wait on the stream event as a result. The
+runtime replaces the caller's wait only when it is infinite or above 8,000
+ms (0x82d2a028-0x82d2a034), and the UI asks with 0 ms (`li r4, 0` at
+0x82a54060), so each tick is a poll. On the replay the main thread ticks at
+the rate the runtime publishes frames whether the streams are open or not
+(about 20 a second either way), no probe interval of about 220 ms passes
+without a tick, and every poll finds a parked frame.
+
 ## Frame transport: `PsCamDeviceRequest`
 
 `NTSTATUS PsCamDeviceRequest(NuiCameraRequest* request)` (xboxkrnl ordinal
@@ -400,6 +520,7 @@ sequence number already in guest memory when the call is made.
 | 0 | probe 0x82d24030 from the worker every 30 ms, **and re-probes from the completion routines** (0x82d24528 depth-failure, 0x82d24a48 colour, 0x82d242f4 stop) | `{0, out state}` | `arg0` = device state: 1 not present (keep polling), 2 ready, 3/5 present but unusable, 4 present and needing configuration, 6/7 send code 2 and retry. **4 and 2 are a sequence, not alternatives** - see below. |
 | 27 | configuration step 1 | `{27, ...}` with `+28` = 1 plus 2 when the flags have 0x40 | enable streams: bit 0 depth, bit 1 640x480 colour |
 | 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
+| 36 | exposure manager, synchronously (submit helper 0x82d20e68): 0x82d28508 for stream `i`, issued by the getters at 0x82d28974, 0x82d28ff4, 0x82d29074, 0x82d290a8 and 0x82d290dc whenever the value they want is not cached, and 0x82d28844 (inside 0x82d286c8) | 144 bytes on the sender's stack with only `+0 = 36` and `+20 = 0` set (the submit helper installs completion 0x82d20e40 there); the answer is the 92-byte code-35 payload at `block+28` (`NuiCameraGetExposureRequest` and `NuiCameraExposure`, `nui_camera_request.h`) | the exposure read-back. 0x82d28508 copies the low nibble of `+28` into the four "cached" bits of `[g+1712 + 388*i]` and `[g+1804 + 388*i]` and `+76..+88` into `+48..+60` of both (bits 1-3 mark `+48..+56`, bit 0 marks `+60`; 16.16 fixed point); 0x82d28844 reads the single word at `+92`. A failure sets no state: every getter asks again and hands its caller `0x8007048F`, which the title itself sees at 0x82a58b40 and 0x82a84020. xenia (`NuiCamera::HandleGetExposure`) answers with the payload the title's own code-35 block sends, all four cache bits set: `+28 = 0x8000000F`, `+32 = 2`, `+36..+56 = 0`, `+60/+64 = 0x1999`, `+68/+72 = 0xCCCC`, `+76..+88 = 0x00010000` (1.0; the title sends 0 at `+88`, which would read back as no exposure at all), `+92 = 0`, and `X_STATUS_SUCCESS`; without a device it gets `X_STATUS_DEVICE_NOT_CONNECTED` like every other non-zero code |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
 | 24 | 0x82d23e78 | `{24, 1, buffer (`g+8760`), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want. xenia calls this request `kNuiCameraRequestGetRawToDepthTable` and logs it as `get raw-to-depth table` (`nui_camera_request.h`, `NuiCamera::HandleGetRawToDepthTable`); it is the table the title's shaders call `g_SamplerShiftToDepth`, and it is not the depth calibration of codes 11/14 |
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
@@ -1037,6 +1158,24 @@ part of the tree.
 Things that work, with a bound on how well they are known. None of these stops
 the title; each is a place where the evidence runs out.
 
+* **The count a title-defined close procedure is handed includes in-flight
+  references.** xenia counts a reference taken with
+  `ObReferenceObjectByHandle` against the handle it was taken through, where
+  the console keeps pointer references apart from handles. A close that
+  races such a reference on another thread therefore hands the close
+  procedure a count above 1, and the NUI runtime's procedure takes its
+  "not the last handle" early return and skips the stream teardown. Kinect
+  Adventures fetches and releases its frames on its main thread and closes
+  its streams afterwards from two worker threads, and on the replay every
+  one of the ten close-procedure calls received 1; another title could meet
+  the race.
+* **A title-defined type's delete procedure is not run, and neither is its
+  free procedure.** xenia keeps no pointer count for guest objects, so it
+  never learns when the last reference to one goes; the first such type
+  with a non-zero `delete_proc` that is closed says so once at Debug. The
+  object's memory is never given back, as before. The NUI stream type's
+  `delete_proc` is 0.
+
 * **The LZX decompressor has been exercised on exactly one real stream.** The
   ST database inflates to **691 blocks and 22,614,016 bytes**, identically in
   every run ever made, and that figure is the whole of the `LDI*` exports'
@@ -1158,7 +1297,7 @@ the title; each is a place where the evidence runs out.
    answered `X_E_SUCCESS`, and the read-back the tracker's GPU results come
    home through (see "The engagement chain" and "GPU read-back"). The live
    session answered what the title does after the play-space page: it reaches
-   its menu and waits for a hand cursor that never comes (item 10).
+   its menu, where the hand cursor now works (item 10).
 3. What the code-25 timing values other than `+36` mean, and the thirteen
    code-11 doubles; the frame feed answers one frame period and zeros for the
    rest of the timing, and uses the parameter path (code 14) for depth.
@@ -1196,25 +1335,27 @@ the title; each is a place where the evidence runs out.
    packed one-bit destinations have to be read back, at the throughput cost
    recorded under "Known limitations"; if none of them is one of the 22 one-bit
    masks, the read-back for GPU-packed one-bit destinations can go.
-10. **Why the hand cursor is never drawn.** What is known, in order: the
-    title's five-term cursor gate is open while a hand is up (the player
-    bound, handles requested, the feed's skeleton tracked), yet the function
-    that stores the cursor's position from the hand and hip-centre joints
-    (`0x82a67a38`) never runs -- its outputs stay zero for the whole session,
-    with or without an avatar. The avatar is not the reason (item 11), and
-    neither is camera request code 36, whose failure has no side effect the
-    cursor path reads. The cursor code first fetches a frame from each of the
-    two NUI image streams the title's UI opens at start-up -- a 320x240
-    depth-plus-player-index stream and an 80x60 stream -- and reads their
-    pixels on the CPU (`0x82a946f0`); the one instruction that can deny it
-    every tick is the `SUCCEEDED` test on `NuiImageStreamGetNextFrame`
-    (`0x82a54068`), which fails with `E_NUI_FRAME_NO_DATA` when a stream's
-    ring is empty. Whether those streams ever deliver a frame on xenia is the
-    measurement in progress; if they do not, the question becomes how the
-    runtime fills them from the depth frames the kernel feeds. The Kinect
-    Guide gesture is a separate question: the recordings so far hold an arm
-    out horizontally, not the tutorial's arm out and down at 45 degrees, so
-    they say nothing about whether it works.
+10. **Answered: why the hand cursor was never drawn.** The cursor's position
+    writer (`0x82a67a38`) runs only after the title has fetched a frame from
+    each of the two NUI image streams its UI opens -- a 320x240
+    depth-plus-player-index stream and an 80x60 stream -- and two gaps in
+    xenia's Ob layer stopped that. The runtime creates its stream objects
+    with an object type of its own (`0x8381E234`), and xenia (1) refused
+    every `ObReferenceObjectByHandle(handle, 0x8381E234, ...)` that
+    `NuiImageStreamGetNextFrame` and `NuiImageStreamReleaseFrame` begin
+    with, because it compared the caller's type only with its own host
+    types (1,654 of 1,654 fetches in one replay), and (2) never ran the
+    type's close procedure `0x82D2AB00`, the only code that puts a closed
+    stream's slot count back, so the streams' first close, at the
+    player-model promotion, left every later open answering "already open"
+    (`0x83010003`). Both are fixed for every title-defined type (see "Guest
+    object types: the Ob layer"). On the replay the menu's streams open,
+    every fetch succeeds, the position writer runs from the moment they
+    do, and a hand cursor follows the recorded hand on the `START` page and
+    highlights the emblem it rests on. What remains is not the cursor's:
+    nothing is selected on the replay, which ends on the `START` page, and
+    the recording holds the arm out horizontally rather than the tutorial's
+    Kinect Guide gesture.
 11. **Future work, a project of its own: the Xbox avatar.** Kinect Adventures'
     menus are built around the player's avatar (`USpringfieldUIReflection`,
     the mirrored figure), and xenia has none to give: `XamAvatarInitialize`
@@ -1222,8 +1363,8 @@ the title; each is a place where the evidence runs out.
     export is a stub (`xam_avatar.cc`). With the flag the title keeps its
     avatar, asks for assets (`XamAvatarGetAssetsResultSize` answers 0/0,
     `XamAvatarGetAssets` fails) and carries on without faulting, so the avatar
-    is cosmetic for this title's menus: the hand cursor's blocker lies
-    elsewhere (item 10). A real avatar needs the console's asset packages --
+    is cosmetic for this title's menus: the hand cursor never depended on it
+    (item 10). A real avatar needs the console's asset packages --
     meshes, textures and animations that are system content xenia does not
     ship -- delivered in the binary format the title's own statically linked
     avatar library parses, through the twelve exports this title imports

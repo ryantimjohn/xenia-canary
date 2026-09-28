@@ -42,13 +42,13 @@ static constexpr uint32_t kOpenFailureLogInterval = 30;
 static constexpr std::chrono::milliseconds kAccelerometerInterval{250};
 // How often the tilt thread looks for a tilt request between readings.
 static constexpr std::chrono::milliseconds kTiltPollInterval{50};
-// How long one call into the sensor may take before the tilt thread is given
-// up on. A reading comes back in milliseconds and a motor command blocks for
-// up to about a second by design; these are only ever reached by a call that
-// is stuck in the driver.
-static constexpr std::chrono::milliseconds kAccelerometerCallTimeout{2000};
-static constexpr std::chrono::milliseconds kSetAngleTimeout{3000};
-// How long a tilt thread that was taken over between calls gets to leave.
+// How long each call into the sensor may take before it counts as stuck is
+// kTiltReadDue and kTiltCommandDue (nui_tilt_call_watch.h). Closing the sensor
+// does not wait that long for a motor command, though: the pump's own join is
+// bounded by kWorkerJoinTimeout, so a close gives a thread inside a call this
+// long before it gives it up, and a thread taken over between calls this much
+// more to leave.
+static constexpr std::chrono::milliseconds kTiltThreadStopTimeout{3000};
 static constexpr std::chrono::milliseconds kTiltThreadExitTimeout{1000};
 // An export that only a runtime new enough to have the sensor interface's
 // depth-filter methods carries. It is looked up, never called: see
@@ -567,15 +567,17 @@ void KinectNuiSystem::StopTiltThread() {
   // Bounded for the same reason the pump's own join is: a call into the
   // sensor can block for good, and the sensor has to close regardless. A
   // thread between calls leaves within one poll; one inside a call leaves
-  // when the call returns, and a motor command is the longest of those.
-  if (threading::Wait(tilt_thread_.get(), false, kSetAngleTimeout) !=
+  // when the call returns, which for a motor command is usually within a
+  // second or two. The wait is shorter than a command's due time so that the
+  // pump itself stays inside kWorkerJoinTimeout.
+  if (threading::Wait(tilt_thread_.get(), false, kTiltThreadStopTimeout) !=
       threading::WaitResult::kSuccess) {
     if (tilt_call_watch_.TakeOver()) {
       // Inside a call that is taking too long: given up on.
       AbandonTiltThread(
           fmt::format("{} did not return within {} ms of the sensor closing",
                       tilt_call_name_.load(std::memory_order_acquire),
-                      kSetAngleTimeout.count()));
+                      kTiltThreadStopTimeout.count()));
     } else if (threading::Wait(tilt_thread_.get(), false,
                                kTiltThreadExitTimeout) !=
                threading::WaitResult::kSuccess) {
@@ -643,12 +645,26 @@ bool KinectNuiSystem::BeginTiltCall(const char* call,
   // the stamp, which is what the pump synchronises on.
   tilt_call_name_.store(call, std::memory_order_release);
   tilt_call_timeout_ms_.store(timeout.count(), std::memory_order_release);
-  return tilt_call_watch_.BeginCall(SteadyMilliseconds() + timeout.count());
+  tilt_call_started_ms_ = SteadyMilliseconds();
+  return tilt_call_watch_.BeginCall(tilt_call_started_ms_ + timeout.count());
 }
 
 bool KinectNuiSystem::EndTiltCall() {
-  return tilt_call_watch_.EndCall() &&
-         !tilt_abandoned_.load(std::memory_order_acquire);
+  if (tilt_call_watch_.EndCall() &&
+      !tilt_abandoned_.load(std::memory_order_acquire)) {
+    return true;
+  }
+  // The pump gave this thread up while the call was in flight, and the call
+  // has come back after all. Said once, because the thread leaves now and
+  // makes no other call; it touches nothing but the log on the way out. Only
+  // a call the pump took over ends up here: a thread taken over between
+  // calls is stopped by BeginTiltCall instead.
+  XELOGW(
+      "NUI: {} returned after {} ms, after the Kinect tilt thread had been "
+      "given up on; the thread leaves without touching the sensor again.",
+      tilt_call_name_.load(std::memory_order_acquire),
+      SteadyMilliseconds() - tilt_call_started_ms_);
+  return false;
 }
 
 void KinectNuiSystem::TiltThreadMain() {
@@ -689,7 +705,7 @@ void KinectNuiSystem::TiltThreadMain() {
 bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
   *out_sensor = nullptr;
   api::ISensor* sensor = nullptr;
-  if (!BeginTiltCall("NuiCreateSensorByIndex", kAccelerometerCallTimeout)) {
+  if (!BeginTiltCall("NuiCreateSensorByIndex", kTiltReadDue)) {
     return false;
   }
   const HRESULT result =
@@ -715,8 +731,7 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
   // and the accelerometer's safe is the slot order, checked against the 1.8
   // interface, and the depth-filter gate in ResolveExports, which ensures
   // the table reaches slot 33 at all.
-  if (!BeginTiltCall("the sensor interface's self-check",
-                     kAccelerometerCallTimeout)) {
+  if (!BeginTiltCall("the sensor interface's self-check", kTiltReadDue)) {
     return false;
   }
   const int index = sensor->NuiInstanceIndex();
@@ -741,8 +756,7 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
 bool KinectNuiSystem::ReleaseSensorInterface(api::ISensor* sensor) {
   // A thread the pump has taken over keeps its reference: nothing is
   // released under a call that may still be in the driver.
-  if (!BeginTiltCall("the sensor interface's Release",
-                     kAccelerometerCallTimeout)) {
+  if (!BeginTiltCall("the sensor interface's Release", kTiltReadDue)) {
     return false;
   }
   sensor->Release();
@@ -762,7 +776,7 @@ bool KinectNuiSystem::ApplyPendingTilt() {
     tilt_requests_.Finish();
     return true;
   }
-  if (!BeginTiltCall("NuiCameraElevationSetAngle", kSetAngleTimeout)) {
+  if (!BeginTiltCall("NuiCameraElevationSetAngle", kTiltCommandDue)) {
     return false;
   }
   const auto started = TiltRequestGate::Clock::now();
@@ -772,11 +786,16 @@ bool KinectNuiSystem::ApplyPendingTilt() {
   }
   const auto returned = TiltRequestGate::Clock::now();
   tilt_gate_.OnSetAngleReturned(degrees, returned);
-  XELOGD(
-      "NUI: NuiCameraElevationSetAngle({}) returned {:08X} after {} ms.",
-      degrees, static_cast<uint32_t>(result),
-      std::chrono::duration_cast<std::chrono::milliseconds>(returned - started)
-          .count());
+  const auto took =
+      std::chrono::duration_cast<std::chrono::milliseconds>(returned - started);
+  XELOGD("NUI: NuiCameraElevationSetAngle({}) returned {:08X} after {} ms.",
+         degrees, static_cast<uint32_t>(result), took.count());
+  if (took > kTiltSlowCommand) {
+    // Slow, not stuck: seen so that a command creeping toward its due time
+    // shows up long before one is ever given up on.
+    XELOGI("NUI: NuiCameraElevationSetAngle({}) took {} ms.", degrees,
+           took.count());
+  }
   if (FAILED(result)) {
     tilt_requests_.Finish();
     // The driver rate limits the motor, so a refused move is expected now and
@@ -801,8 +820,7 @@ bool KinectNuiSystem::ApplyPendingTilt() {
 
 bool KinectNuiSystem::ReadAccelerometer(api::ISensor* sensor) {
   api::Vector4 reading = {};
-  if (!BeginTiltCall("NuiAccelerometerGetCurrentReading",
-                     kAccelerometerCallTimeout)) {
+  if (!BeginTiltCall("NuiAccelerometerGetCurrentReading", kTiltReadDue)) {
     return false;
   }
   const HRESULT result = sensor->NuiAccelerometerGetCurrentReading(&reading);

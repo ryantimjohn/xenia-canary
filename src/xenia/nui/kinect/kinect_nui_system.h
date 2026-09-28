@@ -128,7 +128,8 @@ class KinectNuiSystem : public NuiSystem {
   // Warning. BeginTiltCall returns false, and the call is not made, once the
   // pump has taken the thread over; EndTiltCall returns false when that
   // happened during the call. In both cases the thread leaves at once without
-  // touching anything else, and every function below that makes a call
+  // touching anything else - but the log, if the call it was given up in
+  // comes back after all - and every function below that makes a call
   // returns false. OpenSensorInterface otherwise returns true with or without
   // an interface: a sensor without a usable one still has a motor.
   void TiltThreadMain();
@@ -199,6 +200,9 @@ class KinectNuiSystem : public NuiSystem {
   TiltCallWatch tilt_call_watch_;
   std::atomic<const char*> tilt_call_name_ = {""};
   std::atomic<int64_t> tilt_call_timeout_ms_ = {0};
+  // When the tilt thread's current call began, for the line it logs if the
+  // call comes back after the pump gave it up. The tilt thread's alone.
+  int64_t tilt_call_started_ms_ = 0;
   // Whether the current tilt thread reads the accelerometer. Written by the
   // pump before it starts the thread, read by the thread.
   bool tilt_reads_accelerometer_ = false;

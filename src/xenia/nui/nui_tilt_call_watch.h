@@ -11,10 +11,23 @@
 #define XENIA_NUI_NUI_TILT_CALL_WATCH_H_
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 namespace xe {
 namespace nui {
+
+// How long the Kinect backend gives each kind of call into the sensor before
+// it counts as stuck and the tilt thread is given up on. A read comes back in
+// milliseconds. A motor command blocks for a second or so by design, and
+// beside the pump's frame fetches it has been seen to run past three seconds;
+// since the pump never waits for it, a long ceiling costs the depth frames
+// nothing, while giving up on a command that was merely slow would cost the
+// accelerometer for the rest of the session.
+constexpr std::chrono::milliseconds kTiltReadDue{2000};
+constexpr std::chrono::milliseconds kTiltCommandDue{10000};
+// A motor command slower than this is reported, though not given up on.
+constexpr std::chrono::milliseconds kTiltSlowCommand{2000};
 
 // The hand-off between a thread that calls into a driver which can block for
 // good and the thread that watches it. One word says what the caller is

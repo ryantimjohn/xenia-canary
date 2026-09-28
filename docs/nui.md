@@ -408,9 +408,12 @@ elevation the title sets, rather than where it was last told to go.
 * **The hang guard.** The one `NuiCameraElevationGetAngle` per session stays,
   because a second has been seen to block in the motor driver for good, and the
   motor commands and accelerometer reads go to the same device. So every call
-  the tilt thread makes into the sensor carries a due time -- 3 s for a motor
-  command, which blocks for about a second by design, 2 s for a read -- and
-  the pump, which never waits for it, takes over a call that is overdue. The
+  the tilt thread makes into the sensor carries a due time -- 10 s for a motor
+  command, which blocks for a second or so by design and has been seen past
+  3 s beside the pump's frame fetches, 2 s for a read -- and the pump, which
+  never waits for it, takes over a call that is overdue. A command slower than
+  2 s is logged at Info with its duration, and should a call the pump gave up
+  on ever come back, one Warning says so with its duration. The
   Warning `NUI: <call> has not returned within <N> ms. The Kinect tilt thread
   is left inside it ...` means: the tilt thread is left inside the driver and
   makes no other call; tilt requests are refused from then on, the

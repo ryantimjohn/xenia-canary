@@ -9,6 +9,7 @@
 
 #include "xenia/nui/nui_tilt_call_watch.h"
 
+#include <chrono>
 #include <cstdint>
 
 #include "third_party/catch/include/catch.hpp"
@@ -19,11 +20,25 @@ namespace test {
 
 namespace {
 
+using namespace std::chrono_literals;
+
 // How long the backend gives an accelerometer read and a motor command.
-constexpr int64_t kReadTimeoutMs = 2000;
-constexpr int64_t kSetAngleTimeoutMs = 3000;
+constexpr int64_t kReadTimeoutMs = kTiltReadDue.count();
+constexpr int64_t kSetAngleTimeoutMs = kTiltCommandDue.count();
 
 }  // namespace
+
+TEST_CASE("The sensor calls are given the time the ruling set", "[nui][tilt]") {
+  // A read comes back in milliseconds. A motor command blocks for a second
+  // or so by design, and beside the pump's frame fetches it has been seen
+  // past three seconds; abandoning it costs the accelerometer for the whole
+  // session, so it gets ten before it counts as stuck, and is only reported
+  // as slow past two.
+  CHECK(kTiltReadDue == 2000ms);
+  CHECK(kTiltCommandDue == 10000ms);
+  CHECK(kTiltSlowCommand == 2000ms);
+  CHECK(kTiltSlowCommand < kTiltCommandDue);
+}
 
 TEST_CASE("A call that returns in time is never taken over", "[nui][tilt]") {
   TiltCallWatch watch;
@@ -58,8 +73,10 @@ TEST_CASE("Each call into the sensor carries its own due time", "[nui][tilt]") {
   TiltCallWatch watch;
   REQUIRE(watch.BeginCall(1000 + kSetAngleTimeoutMs));
   CHECK_FALSE(watch.TakeOverIfOverdue(1000 + kReadTimeoutMs));
-  CHECK_FALSE(watch.TakeOverIfOverdue(3999));
-  CHECK(watch.TakeOverIfOverdue(4000));
+  // The command t9elive3 gave up on at three seconds is still in time.
+  CHECK_FALSE(watch.TakeOverIfOverdue(1000 + 3000));
+  CHECK_FALSE(watch.TakeOverIfOverdue(10999));
+  CHECK(watch.TakeOverIfOverdue(11000));
 }
 
 TEST_CASE("A call that returns as the pump gives up keeps its thread",

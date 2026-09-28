@@ -1559,6 +1559,14 @@ from the truth with such a sensor: aim the head by hand before starting
 (level, or a few degrees down at 0.6-1.2 m), and press (Y) at the title's
 auto-tilt hint if its searches are in the way.
 
+For comparison, an Xbox 360 Kinect on the same host the same day answered
+each command after 1.0-3.4 s (the runtime blocks for the move, so the longer
+waits are the longer moves) with the head within a degree of the target: the
+sweep 0, 15, -15, 27, -27, 0 read back -0.7, 13.7, -14.6, 27.2, -27.6 and
+-0.5 degrees from the accelerometer, and -1, 14, -15, 26, -27 and 0 from the
+runtime's own read-back. That sensor opened and ran with the SDK installed;
+whether the runtime alone accepts an Xbox 360 sensor was not tested.
+
 ## Known limitations
 
 Things that work, with a bound on how well they are known. None of these stops
@@ -1823,5 +1831,8 @@ the title; each is a place where the evidence runs out.
     angle it is put at is no longer coupled to its motor, which also explains
     the rest angle drifting between sessions (8.2-8.8 degrees down on
     2026-09-18, 16.8-20.7 now). What that leaves unseen on a live sensor is
-    the tilt loop's settling, which so far has only been seen on the replay;
-    it takes a sensor whose motor works.
+    the tilt loop's settling, which so far has only been seen on the replay.
+    An Xbox 360 Kinect whose motor does work (its sweep is under "Testing
+    the tilt motor") is now at hand for that check; its sweep also confirmed
+    the tilt sign in motion, commanded +27 reading +27.2 through the same
+    formula.

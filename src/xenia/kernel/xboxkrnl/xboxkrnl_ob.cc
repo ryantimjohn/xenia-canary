@@ -619,7 +619,10 @@ namespace {
 
 // Closes a handle to an object of a type the title defined itself: the type's
 // close procedure runs first, on the calling guest thread, as the console's
-// kernel runs it.
+// kernel runs it. context is that thread's, or null on a host thread, which
+// has no guest thread to run the procedure on: there the procedure is skipped,
+// and the handle is released and the object's dispatch header seen to all the
+// same.
 uint32_t CloseTitleObjectHandle(uint32_t handle, XObject* object,
                                 const TitleObjectType& title_type,
                                 PPCContext* context) {
@@ -637,6 +640,13 @@ uint32_t CloseTitleObjectHandle(uint32_t handle, XObject* object,
     case CloseProcedureAction::kNone:
       break;
     case CloseProcedureAction::kRun: {
+      if (!context) {
+        XELOGD(
+            "NtClose({:08X}) on a host thread: close procedure {:08X} of type "
+            "{:08X} is not run",
+            handle, title_type.close_proc, title_type.type_ptr);
+        break;
+      }
       XELOGD(
           "NtClose({:08X}): close procedure {:08X}({:08X}, {}) of type {:08X}",
           handle, title_type.close_proc, object->guest_object(), handle_count,
@@ -664,19 +674,21 @@ uint32_t CloseTitleObjectHandle(uint32_t handle, XObject* object,
 
 // Objects of a type the title defined itself are closed through that type,
 // on the calling guest thread: the export's, or the title's own thread that
-// XAM's CloseHandle and XamTaskCloseHandle close its handles on. Every other
-// object is closed exactly as it always has been, and so is everything when
-// there is no guest thread to run a close procedure on.
+// XAM's CloseHandle and XamTaskCloseHandle close its handles on. A host thread
+// has no guest thread to run the close procedure on, so its close skips the
+// procedure but still sees to the object's dispatch header. Every other object
+// is closed exactly as it always has been.
 uint32_t NtClose(uint32_t handle) {
   auto* object_table = kernel_state()->object_table();
-  XThread* thread =
-      XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
-  if (thread) {
+  {
     auto object = object_table->LookupObject<XObject>(handle);
     TitleObjectType title_type;
     if (object && ReadTitleObjectType(*object, &title_type)) {
-      return CloseTitleObjectHandle(handle, object.get(), title_type,
-                                    thread->thread_state()->context());
+      XThread* thread =
+          XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
+      return CloseTitleObjectHandle(
+          handle, object.get(), title_type,
+          thread ? thread->thread_state()->context() : nullptr);
     }
   }
   return object_table->ReleaseHandle(handle);

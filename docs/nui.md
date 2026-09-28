@@ -564,14 +564,18 @@ suite.
 - **Close:** `NtClose` (and XAM's `CloseHandle` and `XamTaskCloseHandle`,
   which close through it) runs `close_proc(object, count)` on the calling
   guest thread with no kernel lock held, on every close from a guest
-  thread (a close from a host thread releases the handle without running
-  the procedure), with the handle's reference count before the close, and
-  then releases the handle (a Debug line, `NtClose(<handle>): close
-  procedure <proc>(<object>, <count>) of type <type>`). A `close_proc`
-  that is not guest code -- not aligned, not readable, or outside every
-  loaded module's code -- is not called and is reported once at Warning,
-  since a header read in front of an object `ObCreateObject` did not make
-  can name anything.
+  thread, with the handle's reference count before the close, and then
+  releases the handle (a Debug line, `NtClose(<handle>): close procedure
+  <proc>(<object>, <count>) of type <type>`). A close from a host thread
+  has no guest thread to run the procedure on, so it skips it (a Debug
+  line, `NtClose(<handle>) on a host thread: close procedure <proc> of type
+  <type> is not run`) but releases the handle and sees to the dispatch
+  header just the same (see "After the last handle" below); none does
+  today, since xenia's own two callers of `NtClose` are exports that run
+  on the title's threads. A `close_proc` that is not guest code -- not
+  aligned, not readable, or outside every loaded module's code -- is not
+  called and is reported once at Warning, since a header read in front of
+  an object `ObCreateObject` did not make can name anything.
 - **Open:** `ObOpenObjectByPointer` hands the wrapper's own handle to the
   title on the first open of such an object, whoever made the wrapper, and
   takes a reference of its own only on later opens (the wrapper records

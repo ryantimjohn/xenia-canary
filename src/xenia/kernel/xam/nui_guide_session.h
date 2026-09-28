@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "xenia/kernel/xam/nui_guide_frame.h"
+#include "xenia/kernel/xam/nui_guide_gesture.h"
 #include "xenia/kernel/xam/nui_messages.h"
 
 namespace xe {
@@ -78,6 +79,39 @@ class NuiGuideSession {
   bool open_ = false;
   uint32_t tracking_id_ = 0;
 };
+
+// A NuiGuideFrameResult says what one HUD skeleton frame did to the guide and
+// what the guide makes of the frame.
+struct NuiGuideFrameResult {
+  // The frame's change to the guide, if it made one, and the player and the
+  // arm whose completed gesture made it.
+  NuiGuideSession::Change change = NuiGuideSession::Change::kNone;
+  uint32_t change_tracking_id = 0;
+  NuiGuideArm change_arm = NuiGuideArm::kNone;
+  // Whether the guide takes the frame, and the player whose skeleton it has
+  // taken.
+  bool takes = false;
+  uint32_t taken_tracking_id = 0;
+  // Where the engaged player's higher hand points on the overlay (see
+  // MapNuiGuideHand), when the frame shows that player's hands.
+  bool hand_valid = false;
+  float hand_x = 0.0f;
+  float hand_y = 0.0f;
+};
+
+// Runs one HUD skeleton frame through the guide. Every tracked skeleton is fed
+// to gesture, so that each keeps its own hold; a null gesture feeds nobody,
+// and the guide then stays as it is. A frame changes the guide at most once.
+// While the guide is up, only the engaged player's completion counts, and it
+// closes the guide; another player's completion on the same frame is ignored,
+// as it would be on any frame, and does not open the guide again. While the
+// guide is closed, the first completion in slot order opens it, and any other
+// on the same frame is ignored. Last, the engaged player's hand is read and
+// the guide decides whether it takes the frame.
+NuiGuideFrameResult AdvanceNuiGuide(NuiGuideSession& session,
+                                    NuiGuideGesture* gesture,
+                                    const NuiMsg2B002& frame,
+                                    uint64_t timestamp_us);
 
 }  // namespace xam
 }  // namespace kernel

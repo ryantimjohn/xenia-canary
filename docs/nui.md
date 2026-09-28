@@ -1235,6 +1235,17 @@ the engaged id and logs `NUI: Kinect Guide closed by <reason> (tracking id N)`:
 
 Nothing else closes the guide, apart from the title ending.
 
+**A frame changes the guide at most once** (`AdvanceNuiGuide` in
+`src/xenia/kernel/xam/nui_guide_session.h`).
+
+* While the guide is up, only the engaged player's completion counts.
+* If another player completes the gesture on the same frame as the engaged
+  player closes the guide, that completion is ignored, as it would be on any
+  frame while the guide is up. The guide stays closed and is not reopened for
+  the other player.
+* While the guide is closed, the first completion in slot order opens it, and
+  any other completion on the same frame is ignored.
+
 **Limits.**
 
 * The guide has no dashboard, settings, sign-in or any other console guide

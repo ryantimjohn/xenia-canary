@@ -270,9 +270,16 @@ class NuiState {
   bool UpdateGuideFromFrame(const NuiMsg2B002& guest_frame, uint32_t* taken_id);
 
   // Does what opening or closing the guide entails beyond the state: the
-  // engaged tracking id, the log line, kXNotificationSystemNUIPause and the
-  // observer. Called with guide_transition_mutex_ held.
-  void AnnounceGuideChange(bool open, uint32_t tracking_id, const char* reason);
+  // engaged tracking id, the log line, kXNotificationSystemNUIPause when
+  // broadcast is set, and the observer. Called with guide_transition_mutex_
+  // held.
+  void AnnounceGuideChange(bool open, uint32_t tracking_id, const char* reason,
+                           bool broadcast);
+
+  // Closes the guide, if it is up, and announces it for the reason given,
+  // broadcasting the pause notification only when broadcast is set. Called
+  // with guide_transition_mutex_ held.
+  void CloseGuideLocked(const char* reason, bool broadcast);
 
   X_HRESULT HandleTiltStatusReport(uint32_t message, uint32_t buffer_ptr,
                                    uint32_t buffer_length);

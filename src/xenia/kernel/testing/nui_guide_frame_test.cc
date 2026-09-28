@@ -143,10 +143,10 @@ TEST_CASE("The higher hand is mapped over the box in front of the shoulders",
   REQUIRE(MapNuiGuideHand(skeleton, &x, &y));
   CHECK(x == Approx(0.0f).margin(1e-5));
   CHECK(y == Approx(0.0f).margin(1e-5));
-  skeleton.joints[kHandRight] = {0.1f + 0.25f, 0.45f - 0.19f, 2.2f};
+  skeleton.joints[kHandRight] = {0.1f + 0.25f, 0.45f - 0.2f, 2.2f};
   REQUIRE(MapNuiGuideHand(skeleton, &x, &y));
   CHECK(x == Approx(1.0f));
-  CHECK(y == Approx(0.975f));
+  CHECK(y == Approx(1.0f));
 
   // A quarter of the way across and three quarters of the way down.
   skeleton.joints[kHandRight] = {0.1f - 0.125f, 0.45f - 0.1f, 2.2f};

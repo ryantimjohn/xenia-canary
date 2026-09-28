@@ -1227,8 +1227,9 @@ the engaged id and logs `NUI: Kinect Guide closed by <reason> (tracking id N)`:
 1. `gesture`: the same player makes the gesture again, after lowering the arm.
    A gesture by anybody else is ignored, and that includes a player the tracker
    lost and found again under a new id.
-2. `escape`: the player presses Escape while the overlay is up. The key still
-   reaches the emulator as well, so in fullscreen it also leaves fullscreen.
+2. `escape`: the player presses Escape while the overlay is up. While the guide
+   is up, Escape closes it and does not leave fullscreen; the next Escape, with
+   the guide gone, leaves fullscreen as usual.
 3. `hover`: the player holds the cursor over "Return to game" for two seconds.
    A bar fills as they do.
 

@@ -1115,8 +1115,12 @@ void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
     } break;
 
     case ui::VirtualKey::kEscape: {
-      // Allow users to escape fullscreen (but not enter it).
-      if (!window_->IsFullscreen()) {
+      // Allow users to escape fullscreen (but not enter it). While the Kinect
+      // Guide's overlay is up, Escape is the key that closes the guide, so the
+      // window neither leaves fullscreen nor consumes the key, and the press
+      // goes on to the overlay. The next Escape, with the guide gone, leaves
+      // fullscreen as usual.
+      if (!window_->IsFullscreen() || nui_guide_dialog_) {
         return;
       }
       SetFullscreen(false);

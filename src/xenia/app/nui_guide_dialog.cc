@@ -77,8 +77,11 @@ void NuiGuideDialog::OnDraw(ImGuiIO& io) {
     return;
   }
 
-  // Escape is the one key the guide answers. Every key still reaches the
-  // emulator as well, since the drawer does not consume key presses.
+  // Escape is the one key the guide answers. While this overlay exists,
+  // EmulatorWindow lets Escape through rather than leaving fullscreen with it,
+  // so the press arrives here and closes the guide without leaving fullscreen.
+  // The drawer marks no key press handled, so key presses, Escape included,
+  // still reach the emulator's keyboard input as well.
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     hover_seconds_ = 0.0f;
     state->CloseGuide("escape");

@@ -28,10 +28,12 @@ namespace nui {
 // A head pitched up by e reads z = -sin(e): the reading points down, and
 // once the head looks up, down lies partly behind it. The elevation is
 // therefore atan2(-z, -y), positive for "look up" like the angle
-// NuiCameraElevationSetAngle takes. This is an assumption from the
-// documented axes that has not been checked against a sensor yet; if a real
-// sensor pitched up reads a positive z, this constant is the one thing to
-// flip, and the block the guest reads flips with it.
+// NuiCameraElevationSetAngle takes. The sign came from the documented axes
+// and was confirmed on the development sensor (run t9elive): its reading of
+// (-0.027, -0.943, 0.343) g gives -20.0 degrees, where the runtime's own
+// NuiCameraElevationGetAngle said -20 at open. If a sensor pitched up ever
+// reads a positive z, this constant is the one thing to flip, and the block
+// the guest reads flips with it.
 constexpr float kAccelerometerElevationSign = -1.0f;
 
 // A reading whose length is outside this range is not one gravity: nothing

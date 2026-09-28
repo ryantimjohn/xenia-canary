@@ -158,8 +158,20 @@ frame); the cursor appears on the `START` page, follows the recorded hand
 around the screen, and hovering changes the emblem it rests on, going away
 when the hand comes down. The title then closes and re-opens its streams
 four more times as its UI comes and goes, and every close restores them.
-Nothing is selected on that replay: the title stays on its `START` page to
-the end of the run.
+Nothing is selected on that replay: in `t9a2b`, which predates the Kinect
+Guide, the title stays on its `START` page to the end of the run.
+
+**The Kinect Guide changes that replay.** The recording holds the guide
+gesture, and with `nui_guide_gesture` on, as it is by default, the same
+recipe runs differently (`t9d1`, 2026-09-27). The guide opens over the
+title's `GUIDE GESTURE` page at about 109 s and pauses the title until the
+same player's gesture closes it at about 113 s, so the cursor reaches the
+`START` page at about 130 s rather than 110-120 s. At about 166 s the player
+makes the gesture again and the guide opens a second time; the player then
+leaves the view, so nothing but Escape could close it, and it stays open,
+with the title paused, to the end of the run. With
+`--nui_guide_gesture=false` the replay runs as `t9a2b` did. See "The Kinect
+Guide" for the gesture and the ways the guide closes.
 
 **Code 36** (0x24), the read-back counterpart of code 35, is answered with
 the exposure settings the title's own code-35 block sends (see "Request
@@ -592,7 +604,13 @@ suite.
 
 Every other object -- xenia's own events, semaphores, mutants, threads,
 files, and every object with no header xenia can read -- is referenced,
-opened and closed exactly as before.
+opened and closed exactly as before, with one correction: the wrapper
+`GetNativeObject` makes for an event, mutant or semaphore in guest memory
+now carries the object's guest address. So a host-typed
+`ObReferenceObjectByHandle` of it returns that address, and the matching
+`ObDereferenceObject` finds the wrapper and releases its reference; before,
+the reference returned 0 and the dereference logged `Null native ptr in
+ObDereferenceObject!`.
 
 **Why it matters beyond one title.** A title's runtime can keep state that
 only its own close procedure restores. Before this, a single open-close cycle

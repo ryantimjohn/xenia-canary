@@ -299,11 +299,11 @@ running the driver's own `atan2` over every angle in [-27, 27] for both fills,
 and which the live run described below confirms against the depth image.
 
 `status_flags` is `kNuiTiltBlockMoving` (`& 3`) while the Kinect backend has a
-tilt request waiting for its pump or a `NuiCameraElevationSetAngle` in flight,
-and 0 otherwise, so the driver waits for a move instead of judging an angle the
-head has not reached yet. The `& 4` and `& 8` bits are never set: they make the
-driver return 25 and 31, and what those mean is not known, so nothing in the
-block can tell the driver "cannot get there, stop asking".
+tilt request waiting for its tilt thread or a `NuiCameraElevationSetAngle` in
+flight, and 0 otherwise, so the driver waits for a move instead of judging an
+angle the head has not reached yet. The `& 4` and `& 8` bits are never set:
+they make the driver return 25 and 31, and what those mean is not known, so
+nothing in the block can tell the driver "cannot get there, stop asking".
 
 **[inference]** Which leg is which, and what a non-zero `status_flags` means,
 are read out of the driver's arithmetic rather than measured on a console:
@@ -383,9 +383,14 @@ elevation the title sets, rather than where it was last told to go.
   the slot that switches the infrared emitter off. Without the export, or when
   either answer is wrong, one line says so and the requested-angle model below
   stays for the session.
-* **Its own thread.** The reads run on `NUI Kinect Tilt`, which the depth pump
-  starts once the sensor is ready and depth is flowing, and which reads every
-  250 ms. A reading points at the floor in g on the sensor's axes -- y up, z
+* **Its own thread.** Everything the tilt motor does runs on `NUI Kinect
+  Tilt`, which the depth pump starts once the sensor is ready and depth is
+  flowing: the pump makes no motor call after the one
+  `NuiCameraElevationGetAngle` at open. The thread applies the title's tilt
+  requests as they come -- it looks every 50 ms, and a command blocks it, not
+  the depth frames, for the second or so the motor takes -- and reads the
+  accelerometer every 250 ms. A reading points at the floor in g on the
+  sensor's axes -- y up, z
   the way it looks, so level is (0, -1, 0) -- and the elevation is
   `atan2(-z, -y)`, positive for "look up" (`kAccelerometerElevationSign` in
   `src/xenia/nui/nui_accelerometer.h` is the one sign). A reading that is not
@@ -401,23 +406,27 @@ elevation the title sets, rather than where it was last told to go.
   measured vector, else the angle. The replay backend has no accelerometer and
   keeps answering with the angle the title asked for.
 * **The hang guard.** The one `NuiCameraElevationGetAngle` per session stays,
-  because a second has been seen to block in the motor driver for good, and an
-  accelerometer read goes to the same device. So every call the tilt thread
-  makes into the sensor is stamped, and the pump -- which never waits for it --
-  takes over a call that has not returned within 2 s. The Warning
-  `a call into the Kinect sensor's interface has not returned within 2000 ms`
-  means: the tilt thread is left inside the driver and makes no other call;
-  the angle falls back to the requested one for the rest of the process; the
-  depth stream keeps running while it can, but when the sensor session ends
-  the runtime is neither shut down nor initialised again and the device goes
-  to error, so the sensor stays claimed until it is unplugged and plugged back
-  in; and `Kinect10.dll`, the backend's events and the backend object itself
-  are all kept alive (the Warning names only the DLL).
-* **The switch.** `--nui_accelerometer=false` never asks for the interface at
-  all -- no `NuiCreateSensorByIndex`, no tilt thread -- and leaves the
+  because a second has been seen to block in the motor driver for good, and the
+  motor commands and accelerometer reads go to the same device. So every call
+  the tilt thread makes into the sensor carries a due time -- 3 s for a motor
+  command, which blocks for about a second by design, 2 s for a read -- and
+  the pump, which never waits for it, takes over a call that is overdue. The
+  Warning `NUI: <call> has not returned within <N> ms. The Kinect tilt thread
+  is left inside it ...` means: the tilt thread is left inside the driver and
+  makes no other call; tilt requests are refused from then on, the
+  accelerometer is no longer read, and the angle reported is the last one the
+  motor accepted; the depth stream keeps running while it can, but when the
+  sensor session ends the runtime is neither shut down nor initialised again
+  and the device goes to error, so the sensor stays claimed until it is
+  unplugged and plugged back in; and `Kinect10.dll`, the backend's events and
+  the backend object itself are all kept alive.
+* **The switch.** `--nui_accelerometer=false` means no accelerometer, not no
+  tilt thread: the thread still runs and applies tilt requests, but never asks
+  for the sensor's interface -- no `NuiCreateSensorByIndex` -- and leaves the
   requested-angle model: every question is answered with the angle last asked
   for, and the block is synthesised from it. It is read each time the sensor
-  opens, and is the thing to reach for if the Warning above ever appears.
+  opens, and is the thing to reach for if an accelerometer read is the call the
+  Warning above names.
 * **The tilt loop.** A measured block settles the runtime's auto-tilt driver
   only when the head really is within 2 degrees of its target. The block's
   moving bits keep the driver waiting while a move is in progress, and the
@@ -446,6 +455,14 @@ each with nobody in view, 2026-09-27):
   +27): the requested-angle model reported angles the head never reached, and
   the measured one does not.
 * **No call hung**, including reads made while a `SetAngle` was in flight.
+* **Moving the motor commands off the depth pump removed the stall** (runs
+  `t9elive2` and `t9elive2off`, same setup; the host's audio had failed by then,
+  so the title stopped after its first two commands). The two commands, -25 and
+  0, took 1417 and 906 ms on the tilt thread, and the depth feed ran at 30.2
+  frames per second through the ten seconds after each, never below 29 in any
+  second of the run -- against a second of 3-7 frames after nearly every
+  command when the pump made them. With `--nui_accelerometer=false` the same
+  two commands were applied from the tilt thread, and no interface was opened.
 
 ## Block decompression: the `LDI*` exports
 
@@ -1390,20 +1407,21 @@ the title; each is a place where the evidence runs out.
   stalls, is blocked or is rate-limited is then invisible to both xenia and the
   title. The symptom in a live log is the floor plane's pitch disagreeing with
   the reported angle by more than a few degrees.
-* **Every `NuiCameraElevationSetAngle` stalls the depth pump for about a
-  second**, whether or not the head moves: in `t9elive` each command cost about
-  26 of that second's 30 frames. When the head cannot reach the title's
-  targets -- on the development sensor it reaches none -- the auto-tilt driver
-  keeps sweeping, and with the measured angle it sweeps further: 26 commands in
-  150 s against 13 with the accelerometer off, and 26.7 depth frames per second
-  over the sweep against 29-30 before it. The settle window only stops a repeat
-  of the same target inside 3 s, and the title changes target on every step.
-  A longer window or moving `SetAngle` off the pump are the levers if this
-  matters in play.
-* **Closing the sensor can wait for the tilt thread**: up to 2 s when a read is
-  in flight, and up to 2 s more if the thread then fails to leave, inside the
-  pump's own 5 s bound. After a hang the sensor is not shut down at all (see the
-  hang guard).
+* **A head that cannot reach the title's targets keeps the auto-tilt driver
+  sweeping.** On the development sensor it reaches none, and with the measured
+  angle the driver sweeps further: 26 commands in 150 s against 13 with the
+  accelerometer off. Each command blocks the tilt thread for about a second,
+  whether or not the head moves; that used to stall the depth pump too (about
+  26 of that second's 30 frames, 26.7 frames per second over the sweep), and
+  since the commands moved to the tilt thread it costs the depth feed nothing.
+  What remains is that the accelerometer is not read while a command is in
+  flight, which the block's moving bits cover, and the settle window only
+  stops a repeat of the same target inside 3 s, while the title changes
+  target on every step.
+* **Closing the sensor can wait for the tilt thread**: up to 3 s when a motor
+  command is in flight, and up to 1 s more if the thread then fails to leave,
+  inside the pump's own 5 s bound. After a hang the sensor is not shut down at
+  all (see the hang guard).
 * **On a replay, whether and when the player binds depends on the tilt.**
   Without `--nui_tilt_override`, the reported angle follows the title's own
   commands while the recording's pitch is fixed, so the bind comes and goes:

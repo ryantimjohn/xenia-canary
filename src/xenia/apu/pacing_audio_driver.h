@@ -26,8 +26,9 @@ namespace apu {
 // and gives the client's semaphore back one count per frame at the rate a
 // device would have played the frame, so a title whose audio client needs a
 // driver runs as it would with a working, muted device. The nop backend uses
-// it for every client, and AudioSystem falls back to it for a client whose
-// backend cannot create a driver.
+// it for every client, AudioSystem falls back to it for a client whose backend
+// cannot create a driver, and AudioMediaPlayer for its music
+// (InitializeDriverOrPace).
 class PacingAudioDriver final : public AudioDriver {
  public:
   explicit PacingAudioDriver(xe::threading::Semaphore* semaphore,
@@ -77,6 +78,18 @@ class PacingAudioDriver final : public AudioDriver {
   std::unique_ptr<xe::threading::Event> wake_event_;
   std::unique_ptr<xe::threading::Thread> thread_;
 };
+
+// Initialises a driver that a backend made for a player outside the audio
+// system's clients, the way AudioMediaPlayer plays a title's music, and falls
+// back as AudioSystem does for a client: when there is no driver, or it does
+// not initialise because the host's audio device is unavailable, it is shut
+// down and destroyed, and a PacingAudioDriver on the same semaphore takes its
+// place, its frames as long as the stream's own, kFrameSamplesMax samples
+// across its channels. *out_is_fallback says which of the two came back.
+// Returns null only when the pacing driver cannot start either.
+std::unique_ptr<AudioDriver> InitializeDriverOrPace(
+    std::unique_ptr<AudioDriver> driver, xe::threading::Semaphore* semaphore,
+    uint32_t frequency, uint32_t channels, bool* out_is_fallback);
 
 }  // namespace apu
 }  // namespace xe

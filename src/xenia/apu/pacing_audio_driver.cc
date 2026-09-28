@@ -156,5 +156,32 @@ void PacingAudioDriver::ThreadMain() {
   }
 }
 
+std::unique_ptr<AudioDriver> InitializeDriverOrPace(
+    std::unique_ptr<AudioDriver> driver, xe::threading::Semaphore* semaphore,
+    uint32_t frequency, uint32_t channels, bool* out_is_fallback) {
+  *out_is_fallback = false;
+  if (driver) {
+    if (driver->Initialize()) {
+      return driver;
+    }
+    driver->Shutdown();
+    driver.reset();
+  }
+
+  // A frame holds kFrameSamplesMax samples whatever its channel count, as the
+  // XAudio2 and SDL drivers lay it out: 256 per channel for 5.1, 768 for
+  // stereo.
+  const uint32_t channel_samples =
+      channels ? AudioDriver::kFrameSamplesMax / channels
+               : AudioDriver::kChannelSamplesDefault;
+  auto pacing_driver = std::make_unique<PacingAudioDriver>(semaphore, frequency,
+                                                           channel_samples);
+  if (!pacing_driver->Initialize()) {
+    return nullptr;
+  }
+  *out_is_fallback = true;
+  return pacing_driver;
+}
+
 }  // namespace apu
 }  // namespace xe

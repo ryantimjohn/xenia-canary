@@ -1473,20 +1473,29 @@ xenia_canary.exe <iso> --apu=nop --nui=replay --nui_replay=<file> \
 Each such client logs `APU: pacing client without a host device at 48000 Hz,
 256 samples per frame` (Info).
 
-The same driver is the fallback when the chosen backend cannot create its
-driver, for example when the Windows audio engine is down and XAudio2 logs
-`IXAudio2::CreateMasteringVoice failed`. Instead of failing the registration,
-xenia paces that client silently and logs one Warning per client:
+The same driver is the fallback for each audio render client whose driver the
+chosen backend cannot create, for example when the Windows audio engine is down
+and XAudio2 logs `IXAudio2::CreateMasteringVoice failed`. Instead of failing
+the registration, xenia paces that client silently and logs one Warning per
+client:
 
 ```
 APU: XAudio2 could not create a driver for client 0 (the host's audio device is unavailable); pacing the client silently instead
 ```
 
-It means that run has no sound and nothing else is wrong with it: compare its
-errors and warnings with a baseline after setting aside these Warnings and the
-backend's own failure lines (the `CreateMasteringVoice` error above), or pass
-`--apu=nop` to take the host's audio out of the run altogether. When the
-backend's driver is created, nothing changes.
+The media player that plays a title's XMP music falls back the same way when
+the driver it sets up for a song does not start, so the title's music does not
+stop the title either. It logs one Warning each time:
+
+```
+APU: XAudio2 could not create a driver for the media player (the host's audio device is unavailable); pacing its music silently instead
+```
+
+Either Warning means that run has no sound and nothing else is wrong with it:
+compare its errors and warnings with a baseline after setting aside these
+Warnings and the backend's own failure lines (the `CreateMasteringVoice` error
+above), or pass `--apu=nop` to take the host's audio out of the run
+altogether. When the backend's driver is created, nothing changes.
 
 ## Known limitations
 

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -78,6 +79,32 @@ int64_t MillisecondsSince(Clock::time_point start) {
                                                                start)
       .count();
 }
+
+// What became of a FakeBackendDriver.
+struct FakeBackendDriverFate {
+  bool shut_down = false;
+  bool destroyed = false;
+};
+
+// A driver a backend hands back uninitialised, as XAudio2's and SDL's are,
+// whose Initialize succeeds only while the host's device is up.
+class FakeBackendDriver final : public AudioDriver {
+ public:
+  FakeBackendDriver(bool device_up, FakeBackendDriverFate* fate)
+      : device_up_(device_up), fate_(fate) {}
+  ~FakeBackendDriver() override { fate_->destroyed = true; }
+
+  bool Initialize() override { return device_up_; }
+  void Shutdown() override { fate_->shut_down = true; }
+  void SubmitFrame(float* samples) override {}
+  void Pause() override {}
+  void Resume() override {}
+  void SetVolume(float volume) override {}
+
+ private:
+  bool device_up_;
+  FakeBackendDriverFate* fate_;
+};
 
 }  // namespace
 
@@ -199,6 +226,74 @@ TEST_CASE("Shutdown drops pending frames and returns promptly",
   // Every dropped frame would have been due by now.
   std::this_thread::sleep_for(kFrames * kSlowFrame + kMargin);
   CHECK(TakeReleased(semaphore.get()) == 0);
+}
+
+TEST_CASE("A backend driver that initialises is kept", "[apu][pacing]") {
+  auto semaphore = threading::Semaphore::Create(0, kSemaphoreMaximum);
+  REQUIRE(semaphore);
+  FakeBackendDriverFate fate;
+  auto backend_driver = std::make_unique<FakeBackendDriver>(true, &fate);
+  const AudioDriver* backend_driver_ptr = backend_driver.get();
+
+  bool is_fallback = true;
+  std::unique_ptr<AudioDriver> driver = InitializeDriverOrPace(
+      std::move(backend_driver), semaphore.get(), 48000, 2, &is_fallback);
+  CHECK(driver.get() == backend_driver_ptr);
+  CHECK_FALSE(is_fallback);
+  CHECK_FALSE(fate.shut_down);
+  CHECK_FALSE(fate.destroyed);
+}
+
+TEST_CASE("A backend driver without a device gives way to a pacing driver",
+          "[apu][pacing]") {
+  ScopedSilentLog silent_log;
+  auto semaphore = threading::Semaphore::Create(0, kSemaphoreMaximum);
+  REQUIRE(semaphore);
+  FakeBackendDriverFate fate;
+  // Mono at 8000 Hz: a frame of kFrameSamplesMax samples is 1536 of them, so
+  // 192 ms, where one of the driver's default 256 would take 32 ms.
+  constexpr auto kMonoFrame = std::chrono::milliseconds(192);
+
+  bool is_fallback = false;
+  std::unique_ptr<AudioDriver> driver =
+      InitializeDriverOrPace(std::make_unique<FakeBackendDriver>(false, &fate),
+                             semaphore.get(), 8000, 1, &is_fallback);
+  REQUIRE(driver);
+  CHECK(is_fallback);
+  CHECK(fate.shut_down);
+  CHECK(fate.destroyed);
+
+  // The pacing driver runs, at the stream's own frame length.
+  static float silence[AudioDriver::kFrameSamplesMax] = {};
+  const Clock::time_point start = Clock::now();
+  driver->SubmitFrame(silence);
+  std::this_thread::sleep_until(start + kMonoFrame / 2);
+  CHECK(TakeReleased(semaphore.get()) == 0);
+  std::this_thread::sleep_until(start + kMonoFrame + kMargin);
+  CHECK(TakeReleased(semaphore.get()) == 1);
+
+  driver->Shutdown();
+}
+
+TEST_CASE("A pacing driver stands in when the backend makes no driver",
+          "[apu][pacing]") {
+  ScopedSilentLog silent_log;
+  auto semaphore = threading::Semaphore::Create(0, kSemaphoreMaximum);
+  REQUIRE(semaphore);
+
+  bool is_fallback = false;
+  std::unique_ptr<AudioDriver> driver =
+      InitializeDriverOrPace(nullptr, semaphore.get(), 48000, 2, &is_fallback);
+  REQUIRE(driver);
+  CHECK(is_fallback);
+
+  static float silence[AudioDriver::kFrameSamplesMax] = {};
+  driver->SubmitFrame(silence);
+  CHECK(threading::Wait(semaphore.get(), false,
+                        std::chrono::milliseconds(1000)) ==
+        threading::WaitResult::kSuccess);
+
+  driver->Shutdown();
 }
 
 }  // namespace test

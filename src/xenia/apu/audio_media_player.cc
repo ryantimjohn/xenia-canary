@@ -557,11 +557,14 @@ bool AudioMediaPlayer::SetupDriver(uint32_t sample_rate, uint32_t channels) {
 void AudioMediaPlayer::DeleteDriver() {
   std::unique_lock<xe_mutex> guard(driver_mutex_);
   if (driver_) {
+    // Shut the driver down while its semaphore still exists: until Shutdown
+    // returns, its voice or thread may release a count.
+    driver_->Shutdown();
+
     if (driver_semaphore_) {
       driver_semaphore_.reset();
     }
 
-    driver_->Shutdown();
     driver_.reset();
   }
 }

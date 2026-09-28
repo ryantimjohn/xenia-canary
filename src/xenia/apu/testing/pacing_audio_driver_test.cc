@@ -192,6 +192,9 @@ TEST_CASE("Shutdown drops pending frames and returns promptly",
   // Well inside the first pending frame's 50 ms: the thread is woken, not
   // left to sleep out its deadline.
   CHECK(MillisecondsSince(shutdown_started) <= 25);
+  // A frame that fell due before the shutdown, had the test thread stalled
+  // after submitting, was released rightly. Only what comes after counts.
+  TakeReleased(semaphore.get());
 
   // Every dropped frame would have been due by now.
   std::this_thread::sleep_for(kFrames * kSlowFrame + kMargin);

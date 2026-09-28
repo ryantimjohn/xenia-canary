@@ -605,6 +605,21 @@ TEST_CASE("A raised other hand blocks the gesture", "[nui][guide_gesture]") {
   CHECK(FiredOnTime(fire_times[0], 3 * kHoldUs));
 }
 
+TEST_CASE("Both arms held out together do not fire", "[nui][guide_gesture]") {
+  // Both arms out and down, low enough that each hand is below the hip centre:
+  // either arm on its own would count, but the pair is not the gesture.
+  TestSkeleton both_out = ArmOut(Side::kLeft, 32.0f);
+  PlaceArm(both_out, Side::kRight, 32.0f);
+  CHECK_FALSE(Fires(both_out));
+  CHECK(Fires(ArmOut(Side::kLeft, 32.0f)));
+  CHECK(Fires(ArmOut(Side::kRight, 32.0f)));
+
+  // An arm short of the band beside one in it leaves the gesture to that one.
+  TestSkeleton one_out = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(one_out, Side::kRight, 20.0f);
+  CHECK(Fires(one_out));
+}
+
 TEST_CASE("Skeletons keep separate holds", "[nui][guide_gesture]") {
   NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);

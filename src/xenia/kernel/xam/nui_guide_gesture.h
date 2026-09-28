@@ -96,9 +96,12 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // the frame does not show the arm.
 //
 // A frame qualifies for an arm when the arm is in the band, its shoulder, elbow
-// and hand are tracked rather than inferred, and the other hand is lower than
-// the hip centre along the gravity axis, both of them tracked or inferred, so
-// that a hand raised to steer a cursor is not taken for the gesture.
+// and hand are tracked rather than inferred, the other arm is not in the band
+// itself, and the other hand is lower than the hip centre along the gravity
+// axis, both of them tracked or inferred. The last rule keeps a hand raised to
+// steer a cursor from being taken for the gesture; the one before it keeps
+// both arms held out and down together, whose hands can both be below the hip
+// centre, from completing it with each arm in turn.
 //
 // An arm completes the gesture once its frames have qualified for hold_us with
 // no stretch longer than gap_us of missing or non-qualifying frames; a longer

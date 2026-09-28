@@ -147,13 +147,23 @@ bool NuiGuideGesture::Update(
                                   ? Scale(gravity_axis, 1.0f / gravity_length)
                                   : NuiGuideVector{};
 
+  std::array<ArmView, kArms.size()> views;
+  for (size_t i = 0; i < kArms.size(); ++i) {
+    views[i] = has_gravity ? ViewArm(i, joints, tracking_states, down)
+                           : ArmView::kUnseen;
+  }
+
   NuiGuideArm fired_arm = NuiGuideArm::kNone;
   for (size_t i = 0; i < kArms.size(); ++i) {
     const ArmJoints& arm = kArms[i];
-    const ArmView view = has_gravity ? ViewArm(i, joints, tracking_states, down)
-                                     : ArmView::kUnseen;
+    const ArmView view = views[i];
+    // With both arms in the band the pose is not the gesture, whichever of
+    // them the hands' heights would allow.
+    const bool other_arm_in_band =
+        views[kArms.size() - 1 - i] == ArmView::kInBand;
     const bool qualifies =
-        view == ArmView::kInBand && IsArmTracked(arm, tracking_states) &&
+        view == ArmView::kInBand && !other_arm_in_band &&
+        IsArmTracked(arm, tracking_states) &&
         IsOtherHandLowered(arm, joints, tracking_states, down);
     // Both arms advance on every frame, so a completion of one does not stall
     // the other's hold.

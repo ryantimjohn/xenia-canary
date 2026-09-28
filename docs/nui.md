@@ -652,7 +652,8 @@ ms (0x82d2a028-0x82d2a034), and the UI asks with 0 ms (`li r4, 0` at
 the rate the runtime publishes frames whether the streams are open or not
 (20 to 29 a second, with the publisher: one closed window measured 248
 ticks against 234 publishes in 8.4 s), no probe interval of about 220 ms
-passes without a tick, and every poll finds a parked frame.
+passed without a tick when the since-retired probe measured the `t9a2b`
+replay, and every poll found a parked frame.
 
 ## Frame transport: `PsCamDeviceRequest`
 

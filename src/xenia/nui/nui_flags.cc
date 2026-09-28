@@ -9,6 +9,8 @@
 
 #include "xenia/nui/nui_flags.h"
 
+#include "xenia/nui/nui_guide_defaults.h"
+
 DEFINE_bool(nui_allow_tilt, true, "Allow titles to move the Kinect tilt motor.",
             "Kinect");
 
@@ -47,22 +49,22 @@ DEFINE_bool(nui_guide_gesture, true,
             "degrees.",
             "Kinect");
 
-DEFINE_int32(nui_guide_angle_min, 30,
+DEFINE_int32(nui_guide_angle_min, xe::nui::kGuideAngleMinDefault,
              "An arm making the Kinect Guide gesture must be at least this "
              "many degrees from straight down.",
              "Kinect");
 
-DEFINE_int32(nui_guide_angle_max, 60,
+DEFINE_int32(nui_guide_angle_max, xe::nui::kGuideAngleMaxDefault,
              "An arm making the Kinect Guide gesture must be at most this many "
              "degrees from straight down.",
              "Kinect");
 
-DEFINE_int32(nui_guide_hold_ms, 1000,
+DEFINE_int32(nui_guide_hold_ms, xe::nui::kGuideHoldMsDefault,
              "The Kinect Guide gesture must be held for this many "
              "milliseconds.",
              "Kinect");
 
-DEFINE_int32(nui_guide_gap_ms, 200,
+DEFINE_int32(nui_guide_gap_ms, xe::nui::kGuideGapMsDefault,
              "The Kinect Guide gesture's hold survives this many milliseconds "
              "of missed or off-pose frames; values below 50 count as 50.",
              "Kinect");
@@ -70,14 +72,10 @@ DEFINE_int32(nui_guide_gap_ms, 200,
 namespace xe {
 namespace nui {
 
-// The travel of the tilt motor, which is also the range an override may name.
-static constexpr int32_t kTiltOverrideMinimumDegrees = -27;
-static constexpr int32_t kTiltOverrideMaximumDegrees = 27;
-
 bool GetTiltOverrideDegrees(int32_t* out_degrees) {
   const int32_t override_degrees = cvars::nui_tilt_override;
-  if (override_degrees < kTiltOverrideMinimumDegrees ||
-      override_degrees > kTiltOverrideMaximumDegrees) {
+  if (override_degrees < kTiltMinimumDegrees ||
+      override_degrees > kTiltMaximumDegrees) {
     return false;
   }
   *out_degrees = override_degrees;

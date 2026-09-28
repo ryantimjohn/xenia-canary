@@ -11,6 +11,8 @@
 
 #include <cstdint>
 
+#include "xenia/nui/nui_guide_defaults.h"
+
 #include "third_party/catch/include/catch.hpp"
 
 namespace xe {
@@ -33,6 +35,11 @@ class ScopedTiltOverride {
 };
 
 }  // namespace
+
+TEST_CASE("The tilt range is the motor's travel", "[nui][nui_flags]") {
+  CHECK(kTiltMinimumDegrees == -27);
+  CHECK(kTiltMaximumDegrees == 27);
+}
 
 TEST_CASE("The tilt override is off at its default", "[nui][nui_flags]") {
   ScopedTiltOverride scoped(1000);
@@ -64,6 +71,18 @@ TEST_CASE("A tilt override the motor cannot reach counts as off",
 TEST_CASE("The accelerometer is read unless the user turns it off",
           "[nui][nui_flags]") {
   CHECK(cvars::nui_accelerometer);
+}
+
+TEST_CASE("The guide gesture's cvars default to the shared defaults",
+          "[nui][nui_flags]") {
+  CHECK(kGuideAngleMinDefault == 30);
+  CHECK(kGuideAngleMaxDefault == 60);
+  CHECK(kGuideHoldMsDefault == 1000);
+  CHECK(kGuideGapMsDefault == 200);
+  CHECK(cvars::nui_guide_angle_min == kGuideAngleMinDefault);
+  CHECK(cvars::nui_guide_angle_max == kGuideAngleMaxDefault);
+  CHECK(cvars::nui_guide_hold_ms == kGuideHoldMsDefault);
+  CHECK(cvars::nui_guide_gap_ms == kGuideGapMsDefault);
 }
 
 }  // namespace test

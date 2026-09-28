@@ -38,7 +38,8 @@ TEST_CASE("A repeat of the last target is dropped while the motor settles",
   // The guest's auto-tilt driver asks again whenever the measured angle is
   // more than two degrees from its target. A head that cannot get there,
   // because its base stands at a slant, would otherwise have the motor
-  // commanded, and the depth pump stalled for up to a second, every time.
+  // commanded, and the tilt thread blocked for about a second with the
+  // accelerometer unread, every time.
   TiltRequestGate gate;
   gate.OnSetAngleReturned(27, kStart);
   CHECK(TiltRequestGate::kSettleWindow == 3000ms);

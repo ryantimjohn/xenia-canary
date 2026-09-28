@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <span>
 
+#include "xenia/nui/nui_guide_defaults.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -41,17 +43,17 @@ enum class NuiGuideArm : uint8_t {
 };
 
 // The settings hold the gesture's thresholds. Their defaults are those of the
-// cvars that set them: nui_guide_angle_min, nui_guide_angle_max,
-// nui_guide_hold_ms and nui_guide_gap_ms.
+// cvars that set them, nui_guide_angle_min, nui_guide_angle_max,
+// nui_guide_hold_ms and nui_guide_gap_ms, taken from the same constants.
 struct NuiGuideGestureSettings {
   // The arm's angle from straight down must lie in this band, ends included.
-  float angle_min_degrees = 30.0f;
-  float angle_max_degrees = 60.0f;
+  float angle_min_degrees = static_cast<float>(xe::nui::kGuideAngleMinDefault);
+  float angle_max_degrees = static_cast<float>(xe::nui::kGuideAngleMaxDefault);
   // The pose must be held this long.
-  uint64_t hold_us = 1000000;
+  uint64_t hold_us = uint64_t(xe::nui::kGuideHoldMsDefault) * 1000;
   // A hold survives a stretch of missing or non-qualifying frames up to this
   // long.
-  uint64_t gap_us = 200000;
+  uint64_t gap_us = uint64_t(xe::nui::kGuideGapMsDefault) * 1000;
 };
 
 // Builds the settings from values in the cvars' units: angles in whole degrees

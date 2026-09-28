@@ -30,9 +30,16 @@ DECLARE_int32(nui_guide_gap_ms);
 namespace xe {
 namespace nui {
 
+// How far the Kinect's tilt motor can move the sensor head, in degrees from
+// level: every backend clamps a title's tilt request to this range, a replay
+// included, and it is the range nui_tilt_override may name.
+inline constexpr int32_t kTiltMinimumDegrees = -27;
+inline constexpr int32_t kTiltMaximumDegrees = 27;
+
 // Writes the angle nui_tilt_override fixes and returns true when it is set to
-// one the motor can reach, [-27, 27]; anything else, the default of 1000
-// included, means the override is off and leaves out_degrees alone. Every
+// one the motor can reach, [kTiltMinimumDegrees, kTiltMaximumDegrees];
+// anything else, the default of 1000 included, means the override is off and
+// leaves out_degrees alone. Every
 // backend that reports a tilt asks this first: the override outranks the
 // sensor, measured or not.
 bool GetTiltOverrideDegrees(int32_t* out_degrees);

@@ -22,11 +22,6 @@ namespace xe {
 namespace nui {
 namespace replay {
 
-// The angles the sensor's tilt motor can reach. A recording has no motor, but
-// a title's request has to be answered the way the hardware would answer it.
-static constexpr int32_t kTiltMinimumDegrees = -27;
-static constexpr int32_t kTiltMaximumDegrees = 27;
-
 // How long to wait between frames whose recorded timestamps say nothing: the
 // sensor's own 30 Hz.
 static constexpr std::chrono::milliseconds kDefaultFrameInterval{33};
@@ -328,7 +323,8 @@ bool ReplayNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
 
 bool ReplayNuiSystem::SetTiltDegrees(int32_t degrees) {
   // A recording has no motor of its own, but nui_allow_tilt is still the
-  // user's answer to whether a title may move one at all.
+  // user's answer to whether a title may move one at all, and the request is
+  // answered the way the hardware would answer it.
   if (!IsDevicePresent() || !cvars::nui_allow_tilt) {
     return false;
   }

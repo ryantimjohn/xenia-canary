@@ -41,10 +41,6 @@ inline constexpr int kResolution320x240 = 1;
 inline constexpr int kResolution640x480 = 2;
 inline constexpr int kResolution1280x960 = 3;
 
-// How far the tilt motor can move the sensor head, in degrees.
-inline constexpr int32_t kElevationMinimumDegrees = -27;
-inline constexpr int32_t kElevationMaximumDegrees = 27;
-
 // Number of frames the runtime may buffer for us before it drops one.
 inline constexpr DWORD kDepthFrameLimit = 2;
 

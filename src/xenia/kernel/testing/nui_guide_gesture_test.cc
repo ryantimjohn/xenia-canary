@@ -18,6 +18,8 @@
 #include <numbers>
 #include <vector>
 
+#include "xenia/nui/nui_guide_defaults.h"
+
 #include "third_party/catch/include/catch.hpp"
 
 namespace xe {
@@ -741,12 +743,17 @@ TEST_CASE("The settings are built from the cvars' degrees and milliseconds",
   CHECK(settings.hold_us == kHoldUs);
   CHECK(settings.gap_us == kGapUs);
 
-  // The defaults are the cvars' defaults.
+  // The defaults are what the cvars' defaults, which the kernel suite does not
+  // link, build.
+  const NuiGuideGestureSettings from_cvar_defaults =
+      MakeNuiGuideGestureSettings(
+          xe::nui::kGuideAngleMinDefault, xe::nui::kGuideAngleMaxDefault,
+          xe::nui::kGuideHoldMsDefault, xe::nui::kGuideGapMsDefault);
   const NuiGuideGestureSettings defaults;
-  CHECK(defaults.angle_min_degrees == settings.angle_min_degrees);
-  CHECK(defaults.angle_max_degrees == settings.angle_max_degrees);
-  CHECK(defaults.hold_us == settings.hold_us);
-  CHECK(defaults.gap_us == settings.gap_us);
+  CHECK(defaults.angle_min_degrees == from_cvar_defaults.angle_min_degrees);
+  CHECK(defaults.angle_max_degrees == from_cvar_defaults.angle_max_degrees);
+  CHECK(defaults.hold_us == from_cvar_defaults.hold_us);
+  CHECK(defaults.gap_us == from_cvar_defaults.gap_us);
 
   // A negative hold counts as none. A gap tolerance below 50 ms, shorter than
   // two frames apart, counts as 50 ms.

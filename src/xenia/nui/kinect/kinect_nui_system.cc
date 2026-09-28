@@ -1020,8 +1020,7 @@ bool KinectNuiSystem::SetTiltDegrees(int32_t degrees) {
       tilt_motor_unavailable_.load(std::memory_order_acquire)) {
     return false;
   }
-  degrees = std::clamp(degrees, api::kElevationMinimumDegrees,
-                       api::kElevationMaximumDegrees);
+  degrees = std::clamp(degrees, kTiltMinimumDegrees, kTiltMaximumDegrees);
   // Only recorded here; the tilt thread hands it to the motor.
   tilt_requests_.Post(degrees);
   return true;

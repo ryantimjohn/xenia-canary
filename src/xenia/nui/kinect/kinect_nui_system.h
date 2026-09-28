@@ -122,11 +122,12 @@ class KinectNuiSystem : public NuiSystem {
   // reads the accelerometer, then applies tilt requests as they come and
   // reads the accelerometer every interval until it is asked to stop.
   // ApplyPendingTilt hands the latest request to the motor unless it repeats
-  // the target the motor was just given (TiltRequestGate). Every call into
-  // the sensor sits between BeginTiltCall and EndTiltCall, which is what the
-  // pump watches; each call gives its own time limit and a name for the
-  // Warning. BeginTiltCall returns false, and the call is not made, once the
-  // pump has taken the thread over; EndTiltCall returns false when that
+  // the target the motor was just given (TiltRequestGate), and with the
+  // sensor's interface open takes a fresh reading before it finishes. Every
+  // call into the sensor sits between BeginTiltCall and EndTiltCall, which is
+  // what the pump watches; each call gives its own time limit and a name for
+  // the Warning. BeginTiltCall returns false, and the call is not made, once
+  // the pump has taken the thread over; EndTiltCall returns false when that
   // happened during the call. In both cases the thread leaves at once without
   // touching anything else - but the log, if the call it was given up in
   // comes back after all - and every function below that makes a call
@@ -134,7 +135,7 @@ class KinectNuiSystem : public NuiSystem {
   // an interface: a sensor without a usable one still has a motor.
   void TiltThreadMain();
   bool OpenSensorInterface(api::ISensor** out_sensor);
-  bool ApplyPendingTilt();
+  bool ApplyPendingTilt(api::ISensor* sensor);
   bool ReadAccelerometer(api::ISensor* sensor);
   bool ReleaseSensorInterface(api::ISensor* sensor);
   bool BeginTiltCall(const char* call, std::chrono::milliseconds timeout);

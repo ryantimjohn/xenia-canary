@@ -9,7 +9,9 @@
 
 #include "xenia/nui/nui_tilt_request_slot.h"
 
+#include <atomic>
 #include <cstdint>
+#include <thread>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -83,6 +85,42 @@ TEST_CASE("A cleared tilt request slot drops what it held", "[nui][tilt]") {
   slot.Clear();
   CHECK_FALSE(slot.IsMoving());
   CHECK_FALSE(slot.Take(&degrees));
+}
+
+TEST_CASE("A tilt request posted while another is being taken is never lost",
+          "[nui][tilt]") {
+  // Posts race takes from another thread. Whatever interleaving the two
+  // threads fall into, the last angle posted has to be applied in the end:
+  // a take that clears "waiting" after a newer post has set it would drop
+  // that post for good. The race is nanoseconds wide, so this guards the
+  // property rather than reliably catching its loss.
+  constexpr int32_t kLast = 100000;
+  TiltRequestSlot slot;
+  std::atomic<bool> done = {false};
+  std::thread poster([&slot, &done]() {
+    for (int32_t degrees = 1; degrees <= kLast; ++degrees) {
+      slot.Post(degrees);
+    }
+    done.store(true, std::memory_order_release);
+  });
+  // Nothing below may throw before the join, so the checks wait until then.
+  int32_t last_taken = 0;
+  bool in_order = true;
+  while (true) {
+    int32_t degrees = 0;
+    if (slot.Take(&degrees)) {
+      in_order = in_order && degrees >= last_taken;
+      last_taken = degrees;
+      slot.Finish();
+      continue;
+    }
+    if (done.load(std::memory_order_acquire) && !slot.IsMoving()) {
+      break;
+    }
+  }
+  poster.join();
+  CHECK(in_order);
+  CHECK(last_taken == kLast);
 }
 
 }  // namespace test

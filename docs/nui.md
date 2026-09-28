@@ -390,9 +390,9 @@ elevation the title sets, rather than where it was last told to go.
   requests as they come -- it looks every 50 ms, and a command blocks it, not
   the depth frames, for the second or so the motor takes -- and reads the
   accelerometer every 250 ms. A reading points at the floor in g on the
-  sensor's axes -- y up, z
-  the way it looks, so level is (0, -1, 0) -- and the elevation is
-  `atan2(-z, -y)`, positive for "look up" (`kAccelerometerElevationSign` in
+  sensor's axes -- y up, z the way it looks, so level is (0, -1, 0) -- and the
+  elevation is `atan2(-z, -y)`, positive for "look up"
+  (`kAccelerometerElevationSign` in
   `src/xenia/nui/nui_accelerometer.h` is the one sign). A reading that is not
   about one gravity pulling toward the sensor's underside is ignored. The
   whole-degree angle reported is held until the measurement is 0.75 degrees
@@ -401,7 +401,7 @@ elevation the title sets, rather than where it was last told to go.
   (`NUI: the Kinect accelerometer reads (x, y, z) g, an elevation of N ...`),
   and every whole degree of travel after it at Debug.
 * **What wins.** `--nui_tilt_override` first, then the measured angle, then the
-  angle last asked of the motor (or the one `NuiCameraElevationGetAngle`
+  angle the motor last accepted (or the one `NuiCameraElevationGetAngle`
   returned when the sensor opened). The block follows the same order: the
   measured vector, else the angle. The replay backend has no accelerometer and
   keeps answering with the angle the title asked for.
@@ -422,14 +422,19 @@ elevation the title sets, rather than where it was last told to go.
   sensor session ends the runtime is neither shut down nor initialised again
   and the device goes to error, so the sensor stays claimed until it is
   unplugged and plugged back in; and `Kinect10.dll`, the backend's events and
-  the backend object itself are all kept alive.
+  the backend object itself are all kept alive. Closing the sensor gives up on
+  the tilt thread the same way, with the same consequences, when a call is
+  still in flight 3 s after the close asked it to stop
+  (`NUI: <call> did not return within 3000 ms of the sensor closing. ...`) or
+  when a thread taken over between calls still has not left a second later
+  (`NUI: the Kinect tilt thread would not stop. ...`).
 * **The switch.** `--nui_accelerometer=false` means no accelerometer, not no
   tilt thread: the thread still runs and applies tilt requests, but never asks
   for the sensor's interface -- no `NuiCreateSensorByIndex` -- and leaves the
-  requested-angle model: every question is answered with the angle last asked
-  for, and the block is synthesised from it. It is read each time the sensor
-  opens, and is the thing to reach for if an accelerometer read is the call the
-  Warning above names.
+  requested-angle model: every question is answered with the angle the motor
+  last accepted, and the block is synthesised from it. It is read each time
+  the sensor opens, and is the thing to reach for if an accelerometer read is
+  the call the Warning above names.
 * **The tilt loop.** A measured block settles the runtime's auto-tilt driver
   only when the head really is within 2 degrees of its target. The block's
   moving bits keep the driver waiting while a move is in progress, and the
@@ -458,14 +463,22 @@ each with nobody in view, 2026-09-27):
   +27): the requested-angle model reported angles the head never reached, and
   the measured one does not.
 * **No call hung**, including reads made while a `SetAngle` was in flight.
-* **Moving the motor commands off the depth pump removed the stall** (runs
-  `t9elive2` and `t9elive2off`, same setup; the host's audio had failed by then,
-  so the title stopped after its first two commands). The two commands, -25 and
-  0, took 1417 and 906 ms on the tilt thread, and the depth feed ran at 30.2
-  frames per second through the ten seconds after each, never below 29 in any
-  second of the run -- against a second of 3-7 frames after nearly every
-  command when the pump made them. With `--nui_accelerometer=false` the same
-  two commands were applied from the tilt thread, and no interface was opened.
+* **Moving the motor commands off the depth pump removed the stall.** When the
+  pump made them, nearly every command cost a second of 2-7 frames. From the
+  tilt thread:
+  * `t9elive2` and `t9elive2off` (the host's audio had failed, so the title
+    stopped after its first two commands): -25 and 0 took 1417 and 906 ms,
+    the depth feed ran at 30.2 frames per second through the ten seconds after
+    each and never below 29 in any second, and with `--nui_accelerometer=false`
+    the same two commands were applied with no interface opened.
+  * `t9elive3`: the first command, -25, had not returned after 3 s, the due
+    time a command had then, and the tilt thread was given up on. The depth
+    feed never dropped below 29 frames in any second even so; the command was
+    given 10 s from then on.
+  * `t9elive4`, the full sweep with the 10 s due time: 35 commands, every one
+    applied from the tilt thread in 805-1008 ms, none slow, none given up on,
+    and 30.1-30.3 frames per second in the ten seconds after each of them
+    against 30.1 in a quiet ten.
 
 ## Block decompression: the `LDI*` exports
 
@@ -1403,9 +1416,10 @@ the title; each is a place where the evidence runs out.
 * **The tilt is measured only with the Kinect backend and a 1.8 runtime.**
   xenia reads the sensor's real accelerometer through the per-sensor interface,
   on a thread of its own (see "Where the angle comes from"). When the interface
-  is missing or fails its check, after a read has hung, or with
+  is missing or fails its check, after any call of the tilt thread has hung
+  (a motor command included), or with
   `--nui_accelerometer=false`, it falls back to the requested-angle model: the
-  angle last asked of the motor, and a block synthesised from it, which the
+  angle the motor last accepted, and a block synthesised from it, which the
   runtime's driver sees "arrive" one poll after every command -- so a motor that
   stalls, is blocked or is rate-limited is then invisible to both xenia and the
   title. The symptom in a live log is the floor plane's pitch disagreeing with
@@ -1416,11 +1430,13 @@ the title; each is a place where the evidence runs out.
   accelerometer off. Each command blocks the tilt thread for about a second,
   whether or not the head moves; that used to stall the depth pump too (about
   26 of that second's 30 frames, 26.7 frames per second over the sweep), and
-  since the commands moved to the tilt thread it costs the depth feed nothing.
-  What remains is that the accelerometer is not read while a command is in
-  flight, which the block's moving bits cover, and the settle window only
-  stops a repeat of the same target inside 3 s, while the title changes
-  target on every step.
+  since the commands moved to the tilt thread it costs the depth feed nothing
+  (`t9elive2`, `t9elive2off`, `t9elive3` and the full sweep in `t9elive4`: 35
+  commands, 30.1-30.3 frames per second after each). What remains is that the
+  accelerometer is not read while a command is in flight, which the block's
+  moving bits cover, and the settle window only stops a repeat of the same
+  target inside 3 s, while the title changes target on most steps and repeats
+  one only about 7 s later.
 * **Closing the sensor can wait for the tilt thread**: up to 3 s when a motor
   command is in flight, and up to 1 s more if the thread then fails to leave,
   inside the pump's own 5 s bound. After a hang the sensor is not shut down at
@@ -1540,7 +1556,11 @@ the title; each is a place where the evidence runs out.
     `NuiCameraElevationSetAngle` and never moves. Through 26 commands from -25
     to +23 the head stayed at about -20 degrees by both the accelerometer and
     the tracker's floor fit (`t9elive`), and the earlier live sessions' floor
-    fit sat still in the same way. Whether that unit's motor is blocked or
-    faulty, or the runtime needs something xenia does not do, would take a
-    sensor whose motor is known to work; until then the tilt loop's settling
-    has only been seen on the replay.
+    fit sat still in the same way. The head's rest angle did change between
+    those sessions, though: 8.2-8.8 degrees down with the floor 1.26-1.27 m
+    below in the 2026-09-18 sessions, 16.8-20.7 degrees down with it
+    1.31-1.43 m below now, so the sensor was re-placed or its head moved in
+    between. Whether that unit's motor is blocked or faulty, or the runtime
+    needs something xenia does not do, would take a sensor whose motor is
+    known to work; until then the tilt loop's settling has only been seen on
+    the replay.

@@ -610,8 +610,9 @@ void KinectNuiSystem::WatchTiltThread() {
 void KinectNuiSystem::AbandonTiltThread(const std::string& reason) {
   // Called only once the pump has won the take-over (TiltCallWatch), so from
   // here on the tilt thread makes no other call into the sensor: if its call
-  // ever returns, it sees the take-over and leaves without touching anything.
-  // It is never joined, and the interface it holds is never released.
+  // ever returns, it sees the take-over and leaves, touching nothing on the
+  // way but the log and its request's finish in the slot cleared below. It is
+  // never joined, and the interface it holds is never released.
   //
   // The call it is stuck in is inside the same sensor the pump drives, so the
   // sensor session is treated exactly like one under a stuck pump. The depth
@@ -656,9 +657,10 @@ bool KinectNuiSystem::EndTiltCall() {
   }
   // The pump gave this thread up while the call was in flight, and the call
   // has come back after all. Said once, because the thread leaves now and
-  // makes no other call; it touches nothing but the log on the way out. Only
-  // a call the pump took over ends up here: a thread taken over between
-  // calls is stopped by BeginTiltCall instead.
+  // makes no other call; on the way out it touches nothing but the log and,
+  // for a motor command, its request's finish. Only a call the pump took over
+  // ends up here: a thread taken over between calls is stopped by
+  // BeginTiltCall instead.
   XELOGW(
       "NUI: {} returned after {} ms, after the Kinect tilt thread had been "
       "given up on; the thread leaves without touching the sensor again.",
@@ -679,10 +681,16 @@ void KinectNuiSystem::TiltThreadMain() {
   // Tilt requests are looked for every poll and applied at once; the
   // accelerometer is read every interval, the first time straight away. A
   // motor command in progress holds the next reading back, which is harmless:
-  // the block says the motor is moving until the command returns.
+  // the block says the motor is moving until the command returns. A stop is
+  // looked for before each command as well as after the wait, so that a close
+  // is never held up by a command started after it was asked for.
   auto next_read = std::chrono::steady_clock::now();
   while (true) {
-    if (!ApplyPendingTilt()) {
+    if (WaitForSingleObject(static_cast<HANDLE>(tilt_stop_event_), 0) !=
+        WAIT_TIMEOUT) {
+      break;
+    }
+    if (!ApplyPendingTilt(sensor)) {
       return;
     }
     if (sensor && std::chrono::steady_clock::now() >= next_read) {
@@ -763,7 +771,7 @@ bool KinectNuiSystem::ReleaseSensorInterface(api::ISensor* sensor) {
   return EndTiltCall();
 }
 
-bool KinectNuiSystem::ApplyPendingTilt() {
+bool KinectNuiSystem::ApplyPendingTilt(api::ISensor* sensor) {
   int32_t degrees = 0;
   if (!tilt_requests_.Take(&degrees)) {
     return true;
@@ -776,12 +784,18 @@ bool KinectNuiSystem::ApplyPendingTilt() {
     tilt_requests_.Finish();
     return true;
   }
+  // Every way out below finishes the request, the two early ones included:
+  // a request left taken would read as moving until the next one completed.
+  // After a take-over the pump has already cleared the slot, so the finish
+  // is the one store the thread makes there, and nothing reads it.
   if (!BeginTiltCall("NuiCameraElevationSetAngle", kTiltCommandDue)) {
+    tilt_requests_.Finish();
     return false;
   }
   const auto started = TiltRequestGate::Clock::now();
   const HRESULT result = exports_->NuiCameraElevationSetAngle(degrees);
   if (!EndTiltCall()) {
+    tilt_requests_.Finish();
     return false;
   }
   const auto returned = TiltRequestGate::Clock::now();
@@ -810,10 +824,16 @@ bool KinectNuiSystem::ApplyPendingTilt() {
   // Report the angle we asked for instead of reading it back. Do not put a
   // NuiCameraElevationGetAngle call here: the second and later calls of a
   // session have been seen to block inside the motor driver and never return.
-  // The angle is stored before the request is finished, so that a guest that
-  // sees the motor stop also sees where it was sent.
+  // The angle is stored, and with the accelerometer open a fresh reading
+  // taken, before the request is finished, so that a guest that sees the
+  // motor stop also sees where it ended up rather than where it was before
+  // the command.
   tilt_degrees_.store(degrees, std::memory_order_release);
   has_tilt_degrees_.store(true, std::memory_order_release);
+  if (sensor && !ReadAccelerometer(sensor)) {
+    tilt_requests_.Finish();
+    return false;
+  }
   tilt_requests_.Finish();
   return true;
 }

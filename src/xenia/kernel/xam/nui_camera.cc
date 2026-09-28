@@ -821,9 +821,14 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
     return;
   }
 
+  // The host frame keeps the orientation the Kinect for Windows runtime
+  // delivers, and the title's runtime expects each row the other way round
+  // (see DepthFrame). This conversion is the one place the guest gets its
+  // depth from, so the rows are reversed here and nowhere else.
   staging_.resize(pixel_count);
   xe::nui::ConvertDepthFrame(frame, xe::nui::GuestDepthFormat::kLutIndex,
-                             nullptr, staging_.data());
+                             nullptr, staging_.data(),
+                             /*mirror_columns=*/true);
   auto* memory = kernel_state_->memory();
   auto* slot = memory->TranslateVirtual<uint16_t*>(request.buffer);
   if constexpr (kRingIsBigEndian) {

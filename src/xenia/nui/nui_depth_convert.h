@@ -188,8 +188,15 @@ void BuildMmToShiftTable(const uint16_t* shift_to_mm, size_t shift_count,
 // Converts frame.width * frame.height pixels of frame.depth_mm into out,
 // according to format. mm_to_shift may be null, in which case
 // MmToShiftApprox is used to convert each sample for kShift11.
+//
+// With mirror_columns set every row is written in reverse: out receives the
+// conversion of the pixel at (row, column) at (row, width - 1 - column), for
+// every format. A frame keeps the orientation its backend gave it (see
+// DepthFrame), and this is how the guest gets the other one. It defaults to
+// off, so that a caller that has no reason to flip the image gets it as it is.
 void ConvertDepthFrame(const DepthFrame& frame, GuestDepthFormat format,
-                       const std::vector<uint16_t>* mm_to_shift, uint16_t* out);
+                       const std::vector<uint16_t>* mm_to_shift, uint16_t* out,
+                       bool mirror_columns = false);
 
 }  // namespace nui
 }  // namespace xe

@@ -32,6 +32,15 @@ struct DepthFrame {
   uint32_t height = kHeight;
   // width * height samples in millimetres, host endian, row-major. A sample of
   // 0 means the sensor had no reading for that pixel.
+  //
+  // Each row runs in the orientation the Kinect for Windows runtime delivers
+  // its 640x480 depth in, which is what the recordings hold and what the depth
+  // preview draws. It is not the orientation the guest wants: the title's
+  // runtime expects each row reversed, so the guest feed writes the rows
+  // mirrored (ConvertDepthFrame's mirror_columns) and this frame stays as it
+  // is. Session play_6, on a live sensor, is what showed it: fed the rows as
+  // they are here, the title's hand cursor moved against the hand and its raft
+  // game did not answer a sideways lean.
   std::vector<uint16_t> depth_mm;
 };
 

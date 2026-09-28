@@ -198,46 +198,55 @@ void BuildMmToShiftTable(const uint16_t* shift_to_mm, size_t shift_count,
   }
 }
 
+namespace {
+
+// The guest's word for one depth sample, in the given format.
+uint16_t ConvertDepthSample(uint16_t mm, GuestDepthFormat format,
+                            const std::vector<uint16_t>* mm_to_shift) {
+  switch (format) {
+    case GuestDepthFormat::kMm: {
+      return mm;
+    }
+    case GuestDepthFormat::kMmShift3: {
+      if (mm == 0 || mm > kMmShift3Max) {
+        return 0;
+      }
+      return static_cast<uint16_t>(mm << 3);
+    }
+    case GuestDepthFormat::kLutIndex: {
+      return LutIndexFromDepthMm(mm);
+    }
+    case GuestDepthFormat::kShift11: {
+      if (mm_to_shift) {
+        return mm < mm_to_shift->size() ? (*mm_to_shift)[mm] : kShiftNoReading;
+      }
+      return MmToShiftApprox(mm);
+    }
+    default:
+      assert_unhandled_case(format);
+      return 0;
+  }
+}
+
+}  // namespace
+
 void ConvertDepthFrame(const DepthFrame& frame, GuestDepthFormat format,
-                       const std::vector<uint16_t>* mm_to_shift,
-                       uint16_t* out) {
+                       const std::vector<uint16_t>* mm_to_shift, uint16_t* out,
+                       bool mirror_columns) {
   assert_not_null(out);
   if (!out) {
     return;
   }
-  const size_t pixel_count = static_cast<size_t>(frame.width) * frame.height;
+  const size_t width = frame.width;
+  const size_t pixel_count = width * frame.height;
   assert_true(frame.depth_mm.size() == pixel_count);
-  for (size_t i = 0; i < pixel_count; ++i) {
-    const uint16_t mm = frame.depth_mm[i];
-    switch (format) {
-      case GuestDepthFormat::kMm: {
-        out[i] = mm;
-        break;
-      }
-      case GuestDepthFormat::kMmShift3: {
-        if (mm == 0 || mm > kMmShift3Max) {
-          out[i] = 0;
-        } else {
-          out[i] = static_cast<uint16_t>(mm << 3);
-        }
-        break;
-      }
-      case GuestDepthFormat::kLutIndex: {
-        out[i] = LutIndexFromDepthMm(mm);
-        break;
-      }
-      case GuestDepthFormat::kShift11: {
-        if (mm_to_shift) {
-          out[i] =
-              mm < mm_to_shift->size() ? (*mm_to_shift)[mm] : kShiftNoReading;
-        } else {
-          out[i] = MmToShiftApprox(mm);
-        }
-        break;
-      }
-      default:
-        assert_unhandled_case(format);
-        break;
+  for (size_t row_start = 0; row_start < pixel_count; row_start += width) {
+    for (size_t column = 0; column < width; ++column) {
+      // Where the sample lands in its row: its own column, or the one at the
+      // other end of the row.
+      const size_t out_column = mirror_columns ? width - 1 - column : column;
+      out[row_start + out_column] = ConvertDepthSample(
+          frame.depth_mm[row_start + column], format, mm_to_shift);
     }
   }
 }

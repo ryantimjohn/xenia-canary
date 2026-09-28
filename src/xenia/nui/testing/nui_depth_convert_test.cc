@@ -345,6 +345,103 @@ TEST_CASE("ConvertDepthFrame converts a 4x2 frame", "[nui][depth_convert]") {
   }
 }
 
+TEST_CASE("ConvertDepthFrame mirrors each row when asked to",
+          "[nui][depth_convert]") {
+  // Distinct values on every pixel, all of them depths every format encodes,
+  // so that a row written in the wrong order cannot pass by accident.
+  DepthFrame frame;
+  frame.width = 4;
+  frame.height = 2;
+  frame.depth_mm = {500, 1000, 2000, 3000, 800, 1500, 2500, 3500};
+
+  const GuestDepthFormat formats[] = {
+      GuestDepthFormat::kMm, GuestDepthFormat::kMmShift3,
+      GuestDepthFormat::kShift11, GuestDepthFormat::kLutIndex};
+  for (const GuestDepthFormat format : formats) {
+    CAPTURE(static_cast<uint32_t>(format));
+    std::array<uint16_t, 8> plain{};
+    std::array<uint16_t, 8> mirrored{};
+    ConvertDepthFrame(frame, format, nullptr, plain.data(), false);
+    ConvertDepthFrame(frame, format, nullptr, mirrored.data(), true);
+
+    // Every pixel of the mirrored image is the conversion of the pixel in the
+    // opposite column of the same row; nothing crosses from one row to the
+    // other.
+    for (size_t row = 0; row < frame.height; ++row) {
+      for (size_t column = 0; column < frame.width; ++column) {
+        CAPTURE(row, column);
+        CHECK(mirrored[row * frame.width + (frame.width - 1 - column)] ==
+              plain[row * frame.width + column]);
+      }
+    }
+    // The conversion itself is untouched, and the two images do differ, so
+    // the check above is not satisfied by a row that reads the same either
+    // way round.
+    CHECK(plain[0] != plain[3]);
+    CHECK(mirrored[0] == plain[3]);
+    CHECK(mirrored[3] == plain[0]);
+    CHECK(mirrored[4] == plain[7]);
+    CHECK(mirrored[7] == plain[4]);
+  }
+}
+
+TEST_CASE("ConvertDepthFrame writes the reversed rows a title expects",
+          "[nui][depth_convert]") {
+  DepthFrame frame;
+  frame.width = 4;
+  frame.height = 2;
+  frame.depth_mm = {100, 200, 300, 400, 500, 600, 700, 800};
+  std::array<uint16_t, 8> out{};
+
+  SECTION("kMm reverses each row and nothing else") {
+    ConvertDepthFrame(frame, GuestDepthFormat::kMm, nullptr, out.data(), true);
+    const std::array<uint16_t, 8> expected = {400, 300, 200, 100,
+                                              800, 700, 600, 500};
+    CHECK(out == expected);
+  }
+
+  SECTION("kMm without mirroring leaves the rows as they were") {
+    ConvertDepthFrame(frame, GuestDepthFormat::kMm, nullptr, out.data(), false);
+    const std::array<uint16_t, 8> expected = {100, 200, 300, 400,
+                                              500, 600, 700, 800};
+    CHECK(out == expected);
+  }
+
+  SECTION("kLutIndex reverses each row of encoded values") {
+    frame.depth_mm = {500, 1000, 2000, 3000, 4000, 0, 2500, 3500};
+    ConvertDepthFrame(frame, GuestDepthFormat::kLutIndex, nullptr, out.data(),
+                      true);
+    const std::array<uint16_t, 8> expected = {
+        LutIndexFromDepthMm(3000), LutIndexFromDepthMm(2000),
+        LutIndexFromDepthMm(1000), LutIndexFromDepthMm(500),
+        LutIndexFromDepthMm(3500), LutIndexFromDepthMm(2500),
+        kLutIndexNoReading,        LutIndexFromDepthMm(4000)};
+    CHECK(out == expected);
+  }
+
+  SECTION("a single column is its own mirror image") {
+    frame.width = 1;
+    frame.height = 4;
+    frame.depth_mm = {100, 200, 300, 400};
+    std::array<uint16_t, 4> column_out{};
+    ConvertDepthFrame(frame, GuestDepthFormat::kMm, nullptr, column_out.data(),
+                      true);
+    const std::array<uint16_t, 4> expected = {100, 200, 300, 400};
+    CHECK(column_out == expected);
+  }
+
+  SECTION("an odd width keeps its middle column in place") {
+    frame.width = 3;
+    frame.height = 1;
+    frame.depth_mm = {100, 200, 300};
+    std::array<uint16_t, 3> row_out{};
+    ConvertDepthFrame(frame, GuestDepthFormat::kMm, nullptr, row_out.data(),
+                      true);
+    const std::array<uint16_t, 3> expected = {300, 200, 100};
+    CHECK(row_out == expected);
+  }
+}
+
 }  // namespace test
 }  // namespace nui
 }  // namespace xe

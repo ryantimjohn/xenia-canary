@@ -171,7 +171,7 @@ never again, because the answer marks all four values valid.
 | id | direction / call | buffer | meaning | xenia |
 |---|---|---|---|---|
 | 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
-| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, and returns **`X_E_SUCCESS`** — never 0x8301000B, see below |
+| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, feeds the tracked skeletons to the Kinect Guide's gesture recogniser, and returns **`X_E_SUCCESS`** -- or, while the Kinect Guide is up and the frame holds the player who opened it, **0x8301000B** with that player's id written to `+2764` and 0 to `+2768` (see "The engagement chain" and "The Kinect Guide") |
 | 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back |
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
 | 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
@@ -968,14 +968,16 @@ Adventures runs a chain of its own on top of them, and three of its links pass
 through xam. They are worth knowing because each of them can silently stop the
 title on its attract page with nothing wrong in the log.
 
-**1. 0x2B002 must be answered `X_E_SUCCESS`, never `0x8301000B`.** The runtime
-reads the return of the HUD skeleton-frame message as "has the system HUD taken
-this skeleton?": `0x8301000B` sets `[g+96] = 1` (0x82d35ad8) and the title's own
-skeleton processing stops for as long as it is set, because a console in that
-state has the guide open over the game. xenia answers `X_E_SUCCESS`, which is
-what a console with the guide closed behaves like, and the title keeps its
-skeletons. This is not an open question; it is a decision, and the wrong answer
-costs the entire tracker.
+**1. 0x2B002 must be answered `X_E_SUCCESS` while the guide is closed.** The
+runtime reads the return of the HUD skeleton-frame message as "has the system
+HUD taken this skeleton?": `0x8301000B` sets `[g+96] = 1` (0x82d35ad8) and the
+title's own skeleton processing stops for as long as it is set, because a
+console in that state has the guide open over the game. xenia answers
+`X_E_SUCCESS`, which is what a console with the guide closed behaves like, and
+the title keeps its skeletons. The one exception is xenia's own Kinect Guide:
+while it is up, frames that hold the player who opened it are answered
+`0x8301000B`, exactly as a console's guide takes that player's skeleton (see
+"The Kinect Guide"). Any other `0x8301000B` would cost the entire tracker.
 
 **2. `XamNuiCameraElevationGetAngle`'s two outputs must not be swapped.** The
 first is the angle, the second a tilt status bitfield (see "The tilt status
@@ -1016,8 +1018,9 @@ result, a message answer, a notification or the tilt. A feed binds when
   feed's smoothed distance curve, followed by the disengagement classifier
   `0x82b716b0` whose cues are described under "Playing".
 
-So xam's contribution is exactly these three: answer 0x2B002 with success, keep
-the tilt status word's bits clear, and report a tilt the runtime can settle on.
+So xam's contribution is exactly these three: answer 0x2B002 with success while
+the guide is closed, keep the tilt status word's bits clear, and report a tilt
+the runtime can settle on.
 Everything after that is the title's own arithmetic over the skeletons its
 tracker fits out of the depth frames.
 
@@ -1055,6 +1058,8 @@ depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt (a replay and
 diagnostic tool -- see "The tilt status block"), `--nui_allow_tilt=false`
 ignores tilt requests and `--nui_accelerometer=false` stops the Kinect backend
 reading the sensor's accelerometer (see "Where the angle comes from").
+`--nui_guide_gesture=false` stops xam watching for the Kinect Guide gesture
+(see "The Kinect Guide").
 
 The depth preview overlay also carries two status lines read out of the kernel
 state: a camera line with the frame and request counters, and a `Tracker:` line
@@ -1141,6 +1146,119 @@ hint is a **periodic hint box**, not an indicator that the auto-tilt driver is
 looping. It appears and disappears on its own schedule in runs made both before
 and after the tilt-status work, so do not read its presence or its absence as
 evidence of anything.
+
+#### The Kinect Guide
+
+On a console, the Kinect Guide is the system's own HUD over a Kinect title,
+and a player brings it up with the **guide gesture**: one arm held straight out
+to the side and down at about 45 degrees, the other hand at the side, for about
+a second. Kinect Adventures teaches it on its "GUIDE GESTURE ... TRY IT NOW!"
+page. xenia's xam watches for the gesture in the skeleton frames the title
+hands over with 0x2B002, and a completed gesture opens a minimal guide.
+
+**The gesture.** `NuiGuideGesture` (`src/xenia/kernel/xam/nui_guide_gesture.h`)
+checks each tracked skeleton of each frame, and either arm can make the
+gesture. An arm counts on a frame when all of these hold:
+
+* The shoulder-to-hand vector lies between `nui_guide_angle_min` and
+  `nui_guide_angle_max` degrees from straight down. Down is the frame's
+  gravity axis: the reverse of the floor plane's normal when the tracker has
+  found the floor, and the camera's down axis when it has not.
+* The hand is at least 0.9 of the arm's length from the shoulder, so the arm
+  is straight.
+* The arm points out to its own side. Seen from above, its heading lies within
+  60 degrees of the body's outward axis, so a hand pointed at the sensor does
+  not count.
+* The arm's shoulder, elbow and hand are tracked, not just inferred.
+* The other arm is not in the band itself, and the other hand is below the hip
+  centre. So both arms held out together do not count, and neither does a hand
+  raised to steer the cursor.
+
+The pose has to be held for `nui_guide_hold_ms`, and a stretch of missed or
+off-pose frames longer than `nui_guide_gap_ms` starts the hold again. An arm
+that has completed the gesture counts again only after it has been *seen* out
+of the band for longer than the gap tolerance. A tracking flicker or a pause in
+the frame feed does not count as leaving.
+
+**The cvars** are all in the Kinect category:
+
+| cvar | default | what it does |
+|---|---|---|
+| `nui_guide_gesture` | true | false means xam never looks for the gesture |
+| `nui_guide_angle_min` | 30 | the lowest angle from straight down, in degrees |
+| `nui_guide_angle_max` | 60 | the highest angle from straight down, in degrees |
+| `nui_guide_hold_ms` | 1000 | how long the pose must be held |
+| `nui_guide_gap_ms` | 200 | the gap tolerance; values below 50 count as 50 |
+
+**Opening.** When a player completes the gesture while the guide is closed,
+the guide opens for that player:
+
+* xam records the player's tracking id as the HUD's engaged id, which
+  `XamNuiHudGetEngagedTrackingID` answers.
+* It broadcasts `kXNotificationSystemNUIPause` (0x0006001A) with 1, which the
+  title handles as a pause (0x82aaa9c4).
+* It logs `NUI: Kinect Guide opened by tracking id N`.
+* The overlay appears.
+
+**While the guide is up**, xam answers every 0x2B002 frame that holds the
+engaged player with `0x8301000B`, the console's "the system HUD has taken this
+skeleton". It also writes the player's id into the frame's first engaged-id
+field (`+2764`) and 0 into the second, because the runtime reads both back
+after that answer. Frames without that player are answered `X_E_SUCCESS`. With
+`--nui_log_messages=true`, the log says when the guide takes the frames and
+when it gives them back.
+
+**The overlay** is a centred window titled "Kinect Guide". It shows:
+
+* the sensor's backend and status;
+* the engaged tracking id;
+* a cursor where the engaged player's higher hand points, with a box 0.5 m wide
+  and 0.4 m high, centred on the shoulders, mapped onto the overlay;
+* one action, "Return to game";
+* the line "Hold your hand over Return to game, press Escape, or repeat the
+  gesture".
+
+The overlay exists only while the guide is up, so a title that never opens the
+guide runs exactly as before.
+
+**Three ways to close.** Each one broadcasts the notification with 0, clears
+the engaged id and logs `NUI: Kinect Guide closed by <reason> (tracking id N)`:
+
+1. `gesture`: the same player makes the gesture again, after lowering the arm.
+   A gesture by anybody else is ignored, and that includes a player the tracker
+   lost and found again under a new id.
+2. `escape`: the player presses Escape while the overlay is up. The key still
+   reaches the emulator as well, so in fullscreen it also leaves fullscreen.
+3. `hover`: the player holds the cursor over "Return to game" for two seconds.
+   A bar fills as they do.
+
+Nothing else closes the guide, apart from the title ending.
+
+**Limits.**
+
+* The guide has no dashboard, settings, sign-in or any other console guide
+  function. The overlay's one action is "Return to game".
+* The two textures in 0x2B002 are not drawn.
+* If the engaged player leaves the sensor's view while the guide is up, neither
+  the gesture nor the hover can close it any more, because a player who comes
+  back gets a new id. Press Escape.
+* The recogniser times the hold with the host's clock, not with the frame's own
+  timestamp (`+2736`), whose unit has not been measured.
+* `XamShowNuiGuideUI` is still a stub. Kinect Adventures would reach it only
+  from its own script, and no run has called it.
+
+**What a replay shows.** Take `user_record_1.xdepth`, the recording of the live
+session, with `--nui_tilt_override=-9`:
+
+* At about 109 s the player holds the gesture on the title's GUIDE GESTURE
+  page, and the guide opens over it.
+* At about 113 s the same player's gesture closes it.
+* The title goes on to its START page, and its own hand cursor comes back.
+* At about 166 s the player makes the gesture again, and the guide opens a
+  second time.
+
+With `--nui_guide_gesture=false` the same replay never opens the guide, and the
+title passes the GUIDE GESTURE page on its own.
 
 ### GPU read-back
 
@@ -1299,6 +1417,11 @@ of them is a committed log line or the screen:
    it, and the second launch reaches the same screen as the first: the camera
    is probed at state 4 again rather than at 2, so the runtime runs its
    configuration and builds its depth table a second time.
+
+The investigations behind this document used an uncommitted,
+environment-gated probe in `nui_state.cc`. That probe has been retired and is
+gone from the tree, so where this document quotes what it measured, that is
+history, and no line number here points into it.
 
 Errors and warnings are compared against a baseline run of the same recipe, not
 against zero. xenia prefixes error lines with `!>` (not `e>`), and the criterion
@@ -1518,14 +1641,23 @@ the title; each is a place where the evidence runs out.
 3. What the code-25 timing values other than `+36` mean, and the thirteen
    code-11 doubles; the frame feed answers one frame period and zeros for the
    rest of the timing, and uses the parameter path (code 14) for depth.
-4. What a system HUD would do with the two textures 0x2B002 hands over. Half
-   answered: the message's fields are decoded and its return value is settled
-   (0x8301000B means "the system HUD has taken this skeleton" and would stop
-   the title's own processing, so xenia answers `X_E_SUCCESS`, which is what a
-   console with the guide closed behaves like). What a real xam would *draw*
-   with the locked depth and player-index textures, and what it would write
-   back into the two engaged-tracking-id fields, is still unknown; xenia
-   records the ids the guest sends and writes nothing back.
+4. What a console's Kinect Guide does with the rest of 0x2B002. Mostly
+   answered: the message's fields are decoded, and xenia now has a minimal
+   guide (see "The Kinect Guide").
+   - It answers `X_E_SUCCESS` while the guide is closed.
+   - For the guide's lifetime it answers `0x8301000B`, "the system HUD has
+     taken this skeleton", on the frames that hold the player who opened it.
+   - In that case it writes that player's id into the first engaged-id field
+     and 0 into the second.
+
+   Three things are still unknown:
+   - What a real xam draws with the locked depth and player-index textures.
+     They are presumably the silhouette its guide shows; xenia draws neither.
+   - Whether a console fills the second engaged-id field. The runtime keeps
+     both in globals that no code in this title was found to read.
+   - What the title's own path to the guide expects of xam. That path is its
+     script's `ShowSystemGuide`, which ends in `XamShowNuiGuideUI` and is
+     still a stub; no run has called it.
 5. Message 0x2B00A's three floats, and the tilt status block's unmeasured
    parts: the values 3/5/6/7 the title reports through
    `XamNuiCameraTiltReportStatus`, the meaning of `status_flags & 4` and `& 8`,

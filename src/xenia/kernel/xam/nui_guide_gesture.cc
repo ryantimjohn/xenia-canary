@@ -19,7 +19,7 @@ namespace xam {
 
 namespace {
 
-// The joints the gesture reads, in the public NUI skeleton layout.
+// These are the joints the gesture reads, in the public NUI skeleton layout.
 constexpr size_t kHipCenter = 0;
 constexpr size_t kShoulderLeft = 4;
 constexpr size_t kElbowLeft = 5;
@@ -28,7 +28,7 @@ constexpr size_t kShoulderRight = 8;
 constexpr size_t kElbowRight = 9;
 constexpr size_t kHandRight = 11;
 
-// NUI_SKELETON_POSITION_TRACKING_STATE values.
+// These are the NUI_SKELETON_POSITION_TRACKING_STATE values the rules test for.
 constexpr uint32_t kJointNotTracked = 0;
 constexpr uint32_t kJointTracked = 2;
 
@@ -39,8 +39,12 @@ constexpr float kDegreesPerRadian = 180.0f / std::numbers::pi_v<float>;
 
 constexpr uint64_t kMicrosecondsPerMillisecond = 1000;
 
-// One arm's joints, and the joints of the other side that the gesture checks
-// it against.
+// A gap tolerance shorter than this would be broken by the ordinary interval
+// between two frames, 33 ms at 30 frames a second, and no hold could complete.
+constexpr int32_t kMinimumGapMs = 50;
+
+// An ArmJoints names one arm's joints and the joints of the other side that the
+// gesture checks the arm against.
 struct ArmJoints {
   NuiGuideArm arm;
   size_t shoulder;
@@ -50,7 +54,7 @@ struct ArmJoints {
   size_t other_hand;
 };
 
-// In the order of NuiGuideGesture's per-skeleton arm states.
+// The arms are listed in the order SkeletonState keeps their states.
 constexpr std::array<ArmJoints, 2> kArms = {{
     {NuiGuideArm::kLeft, kShoulderLeft, kElbowLeft, kHandLeft, kShoulderRight,
      kHandRight},
@@ -65,64 +69,35 @@ NuiGuideVector Subtract(const NuiGuideVector& a, const NuiGuideVector& b) {
   return {a.x - b.x, a.y - b.y, a.z - b.z};
 }
 
+NuiGuideVector Scale(const NuiGuideVector& v, float factor) {
+  return {v.x * factor, v.y * factor, v.z * factor};
+}
+
 float Dot(const NuiGuideVector& a, const NuiGuideVector& b) {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
 float Length(const NuiGuideVector& v) { return std::sqrt(Dot(v, v)); }
 
-// Every check below passes only when its condition holds, so a position that is
-// not a number fails the check instead of slipping through it.
-
-// Whether the arm is in the gesture's band. down is the gravity axis of unit
-// length.
-bool IsArmInBand(const ArmJoints& arm, Joints joints,
-                 TrackingStates tracking_states, const NuiGuideVector& down,
-                 const NuiGuideGestureSettings& settings) {
-  if (tracking_states[arm.shoulder] != kJointTracked ||
-      tracking_states[arm.elbow] != kJointTracked ||
-      tracking_states[arm.hand] != kJointTracked ||
-      tracking_states[arm.other_shoulder] == kJointNotTracked) {
-    return false;
-  }
-  const NuiGuideVector& shoulder = joints[arm.shoulder];
-  const NuiGuideVector& elbow = joints[arm.elbow];
-  const NuiGuideVector& hand = joints[arm.hand];
-
-  const NuiGuideVector reach = Subtract(hand, shoulder);
-  const float reach_length = Length(reach);
-  if (!(reach_length >= kMinimumLength)) {
-    return false;
-  }
-
-  // Out and down: the angle from straight down.
-  const float cosine = std::clamp(Dot(reach, down) / reach_length, -1.0f, 1.0f);
-  const float angle_degrees = std::acos(cosine) * kDegreesPerRadian;
-  if (!(angle_degrees >= settings.angle_min_degrees &&
-        angle_degrees <= settings.angle_max_degrees)) {
-    return false;
-  }
-
-  // Straight: the hand almost as far from the shoulder as the arm is long.
-  const float arm_length =
-      Length(Subtract(elbow, shoulder)) + Length(Subtract(hand, elbow));
-  if (!(reach_length >= NuiGuideGesture::kMinimumExtension * arm_length)) {
-    return false;
-  }
-
-  // Out to the arm's own side: from the other shoulder to this one is the
-  // body's left-right axis pointing this arm's way.
-  const NuiGuideVector outward = Subtract(shoulder, joints[arm.other_shoulder]);
-  const float outward_length = Length(outward);
-  if (!(outward_length >= kMinimumLength)) {
-    return false;
-  }
-  const float sideways_length = Dot(reach, outward) / outward_length;
-  return sideways_length >=
-         NuiGuideGesture::kMinimumSidewaysFraction * reach_length;
+bool IsFinite(const NuiGuideVector& v) {
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-// Whether the other hand is lower than the hip centre along the gravity axis.
+// Returns the part of v across the unit vector down, the part seen from above.
+NuiGuideVector Horizontal(const NuiGuideVector& v, const NuiGuideVector& down) {
+  return Subtract(v, Scale(down, Dot(v, down)));
+}
+
+// Returns whether the arm's own shoulder, elbow and hand are tracked rather
+// than inferred.
+bool IsArmTracked(const ArmJoints& arm, TrackingStates tracking_states) {
+  return tracking_states[arm.shoulder] == kJointTracked &&
+         tracking_states[arm.elbow] == kJointTracked &&
+         tracking_states[arm.hand] == kJointTracked;
+}
+
+// Returns whether the other hand is lower than the hip centre along the unit
+// gravity axis down.
 bool IsOtherHandLowered(const ArmJoints& arm, Joints joints,
                         TrackingStates tracking_states,
                         const NuiGuideVector& down) {
@@ -130,6 +105,7 @@ bool IsOtherHandLowered(const ArmJoints& arm, Joints joints,
       tracking_states[kHipCenter] == kJointNotTracked) {
     return false;
   }
+  // The comparison fails for a position that is not a number.
   return Dot(Subtract(joints[arm.other_hand], joints[kHipCenter]), down) > 0.0f;
 }
 
@@ -145,10 +121,12 @@ NuiGuideGestureSettings MakeNuiGuideGestureSettings(int32_t angle_min_degrees,
                                                     int32_t hold_ms,
                                                     int32_t gap_ms) {
   NuiGuideGestureSettings settings;
-  settings.angle_min_degrees = static_cast<float>(angle_min_degrees);
-  settings.angle_max_degrees = static_cast<float>(angle_max_degrees);
+  settings.angle_min_degrees =
+      static_cast<float>(std::min(angle_min_degrees, angle_max_degrees));
+  settings.angle_max_degrees =
+      static_cast<float>(std::max(angle_min_degrees, angle_max_degrees));
   settings.hold_us = MillisecondsToMicroseconds(hold_ms);
-  settings.gap_us = MillisecondsToMicroseconds(gap_ms);
+  settings.gap_us = MillisecondsToMicroseconds(std::max(gap_ms, kMinimumGapMs));
   return settings;
 }
 
@@ -163,24 +141,23 @@ bool NuiGuideGesture::Update(
   SkeletonState& skeleton = StateFor(tracking_id);
 
   const float gravity_length = Length(gravity_axis);
-  const bool has_gravity = gravity_length >= kMinimumLength;
-  NuiGuideVector down = {};
-  if (has_gravity) {
-    down = {gravity_axis.x / gravity_length, gravity_axis.y / gravity_length,
-            gravity_axis.z / gravity_length};
-  }
+  const bool has_gravity =
+      std::isfinite(gravity_length) && gravity_length >= kMinimumLength;
+  const NuiGuideVector down = has_gravity
+                                  ? Scale(gravity_axis, 1.0f / gravity_length)
+                                  : NuiGuideVector{};
 
   NuiGuideArm fired_arm = NuiGuideArm::kNone;
   for (size_t i = 0; i < kArms.size(); ++i) {
     const ArmJoints& arm = kArms[i];
-    const bool in_band =
-        has_gravity &&
-        IsArmInBand(arm, joints, tracking_states, down, settings_);
+    const ArmView view = has_gravity ? ViewArm(i, joints, tracking_states, down)
+                                     : ArmView::kUnseen;
     const bool qualifies =
-        in_band && IsOtherHandLowered(arm, joints, tracking_states, down);
+        view == ArmView::kInBand && IsArmTracked(arm, tracking_states) &&
+        IsOtherHandLowered(arm, joints, tracking_states, down);
     // Both arms advance on every frame, so a completion of one does not stall
     // the other's hold.
-    if (AdvanceArm(skeleton.arms[i], in_band, qualifies, timestamp_us) &&
+    if (AdvanceArm(skeleton.arms[i], view, qualifies, timestamp_us) &&
         fired_arm == NuiGuideArm::kNone) {
       fired_arm = arm.arm;
     }
@@ -221,15 +198,89 @@ NuiGuideGesture::SkeletonState& NuiGuideGesture::StateFor(
   return *claim;
 }
 
-bool NuiGuideGesture::AdvanceArm(ArmState& arm, bool in_band, bool qualifies,
-                                 uint64_t timestamp_us) const {
-  // A completed arm re-arms once it has been out of the band, or unseen, for
-  // longer than the gap tolerance. The other hand plays no part in this.
-  if (!arm.armed && GapExceeded(arm.last_in_band_us, timestamp_us)) {
-    arm.armed = true;
+NuiGuideGesture::ArmView NuiGuideGesture::ViewArm(
+    size_t arm_index,
+    std::span<const NuiGuideVector, kNuiGuideJointCount> joints,
+    std::span<const uint32_t, kNuiGuideJointCount> tracking_states,
+    const NuiGuideVector& down) const {
+  const ArmJoints& arm = kArms[arm_index];
+  if (tracking_states[arm.shoulder] == kJointNotTracked ||
+      tracking_states[arm.elbow] == kJointNotTracked ||
+      tracking_states[arm.hand] == kJointNotTracked ||
+      tracking_states[arm.other_shoulder] == kJointNotTracked) {
+    return ArmView::kUnseen;
   }
-  if (in_band) {
-    arm.last_in_band_us = timestamp_us;
+  const NuiGuideVector& shoulder = joints[arm.shoulder];
+  const NuiGuideVector& elbow = joints[arm.elbow];
+  const NuiGuideVector& hand = joints[arm.hand];
+  const NuiGuideVector& other_shoulder = joints[arm.other_shoulder];
+  if (!IsFinite(shoulder) || !IsFinite(elbow) || !IsFinite(hand) ||
+      !IsFinite(other_shoulder)) {
+    return ArmView::kUnseen;
+  }
+
+  // Without a direction for the arm or an axis across the body there is
+  // nothing to measure.
+  const NuiGuideVector reach = Subtract(hand, shoulder);
+  const float reach_length = Length(reach);
+  const NuiGuideVector outward =
+      Horizontal(Subtract(shoulder, other_shoulder), down);
+  const float outward_length = Length(outward);
+  if (!(reach_length >= kMinimumLength && outward_length >= kMinimumLength)) {
+    return ArmView::kUnseen;
+  }
+
+  // Every check below passes only when its condition holds, so a value that is
+  // not a number fails the check instead of slipping through it.
+
+  // The arm must point out and down: its angle from straight down must lie in
+  // the band.
+  const float cosine = std::clamp(Dot(reach, down) / reach_length, -1.0f, 1.0f);
+  const float angle_degrees = std::acos(cosine) * kDegreesPerRadian;
+  if (!(angle_degrees >= settings_.angle_min_degrees &&
+        angle_degrees <= settings_.angle_max_degrees)) {
+    return ArmView::kOutOfBand;
+  }
+
+  // The arm must be straight, with the hand almost as far from the shoulder
+  // as the arm is long.
+  const float arm_length =
+      Length(Subtract(elbow, shoulder)) + Length(Subtract(hand, elbow));
+  if (!(reach_length >= kMinimumExtension * arm_length)) {
+    return ArmView::kOutOfBand;
+  }
+
+  // The arm must be out to its own side. Seen from above, its heading must lie
+  // within 60 degrees of the outward axis; an arm that points straight down
+  // has no heading and is not out to the side.
+  const NuiGuideVector reach_across = Horizontal(reach, down);
+  const float reach_across_length = Length(reach_across);
+  if (!(reach_across_length >= kMinimumLength &&
+        Dot(reach_across, outward) >=
+            kMinimumSidewaysFraction * reach_across_length * outward_length)) {
+    return ArmView::kOutOfBand;
+  }
+  return ArmView::kInBand;
+}
+
+bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
+                                 uint64_t timestamp_us) const {
+  // A completed arm re-arms once it has been seen out of the band for longer
+  // than the gap tolerance, counted from the first frame that showed it out.
+  // A frame that shows it in the band ends the count; a frame that does not
+  // show it, or no frame at all, leaves the count as it is.
+  if (!arm.armed) {
+    if (view == ArmView::kInBand) {
+      arm.leaving = false;
+    } else if (view == ArmView::kOutOfBand) {
+      if (!arm.leaving || timestamp_us < arm.leaving_since_us) {
+        arm.leaving = true;
+        arm.leaving_since_us = timestamp_us;
+      } else if (timestamp_us - arm.leaving_since_us > settings_.gap_us) {
+        arm.armed = true;
+        arm.leaving = false;
+      }
+    }
   }
 
   if (!qualifies) {
@@ -247,6 +298,7 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, bool in_band, bool qualifies,
     return false;
   }
   arm.armed = false;
+  arm.leaving = false;
   return true;
 }
 

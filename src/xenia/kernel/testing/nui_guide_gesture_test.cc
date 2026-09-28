@@ -26,8 +26,8 @@ namespace xam {
 namespace test {
 namespace {
 
-// The public NUI skeleton layout, written out here rather than taken from the
-// recogniser so that a wrong index there shows up as a failing test.
+// This is the public NUI skeleton layout, written out here rather than taken
+// from the recogniser so that a wrong index there shows up as a failing test.
 enum Joint : size_t {
   kHipCenter = 0,
   kSpine = 1,
@@ -55,7 +55,7 @@ constexpr uint32_t kNotTracked = 0;
 constexpr uint32_t kInferred = 1;
 constexpr uint32_t kTracked = 2;
 
-// The brief's defaults for the gesture's cvars.
+// These are the defaults of the gesture's cvars.
 constexpr float kAngleMinDegrees = 30.0f;
 constexpr float kAngleMaxDegrees = 60.0f;
 constexpr uint64_t kHoldUs = 1000000;
@@ -67,17 +67,17 @@ constexpr uint64_t kFrameUs = 33333;
 constexpr uint32_t kPlayerId = 1;
 constexpr uint32_t kOtherPlayerId = 2;
 
-// Straight down in the sensor's camera space: y grows upwards.
+// Straight down in the sensor's camera space is -y, since y grows upwards.
 constexpr NuiGuideVector kCameraDown = {0.0f, -1.0f, 0.0f};
 
-// The player's body, in metres. Both arm segments are the same length so that
-// a bent arm can be built from an isosceles triangle.
+// These are the player's measurements, in metres. Both arm segments are the
+// same length so that a bent arm can be built from an isosceles triangle.
 constexpr float kBodyDepth = 2.5f;
 constexpr float kShoulderHeight = 0.45f;
 constexpr float kShoulderHalfWidth = 0.2f;
 constexpr float kArmSegmentLength = 0.275f;
 constexpr float kArmLength = 2.0f * kArmSegmentLength;
-// Where the wrist sits between the elbow and the hand.
+// The wrist sits this far along the way from the elbow to the hand.
 constexpr float kWristAlongForearm = 0.8f;
 
 enum class Side { kLeft, kRight };
@@ -103,7 +103,7 @@ float Radians(float degrees) {
   return degrees * std::numbers::pi_v<float> / 180.0f;
 }
 
-NuiGuideGestureSettings BriefSettings() {
+NuiGuideGestureSettings DefaultSettings() {
   NuiGuideGestureSettings settings;
   settings.angle_min_degrees = kAngleMinDegrees;
   settings.angle_max_degrees = kAngleMaxDegrees;
@@ -133,8 +133,8 @@ void PlaceArm(TestSkeleton& skeleton, Side side, float angle_degrees,
       outward * std::sin(angle) * std::cos(forward), -std::cos(angle),
       -std::sin(angle) * std::sin(forward)};
 
-  // The unit vector perpendicular to the arm that points most towards the
-  // sensor, for the elbow to bend along.
+  // The elbow bends along the unit vector perpendicular to the arm that
+  // points most towards the sensor.
   const NuiGuideVector towards_sensor = {0.0f, 0.0f, -1.0f};
   NuiGuideVector bend =
       Add(towards_sensor, Scale(direction, -Dot(towards_sensor, direction)));
@@ -159,9 +159,9 @@ void PlaceArm(TestSkeleton& skeleton, Side side, float angle_degrees,
                             kWristAlongForearm));
 }
 
-// A player standing 2.5 m in front of the sensor, facing it, every joint
-// tracked, with both arms hanging straight down. The hanging hands are below
-// the hip centre.
+// Returns a player standing 2.5 m in front of the sensor, facing it, every
+// joint tracked, with both arms hanging straight down. The hanging hands are
+// below the hip centre.
 TestSkeleton StandingSkeleton() {
   TestSkeleton skeleton;
   auto place = [&skeleton](size_t joint, float x, float y) {
@@ -187,7 +187,8 @@ TestSkeleton StandingSkeleton() {
   return skeleton;
 }
 
-// The standing player with one arm held out and down at angle_degrees.
+// Returns the standing player with one arm held out and down at
+// angle_degrees.
 TestSkeleton ArmOut(Side side, float angle_degrees,
                     float forward_degrees = 0.0f, float reach = 1.0f) {
   TestSkeleton skeleton = StandingSkeleton();
@@ -236,17 +237,52 @@ std::vector<uint64_t> FireTimes(
   return fire_times;
 }
 
-// Whether a fresh recogniser with the brief's settings completes the gesture
+// Returns whether a fresh recogniser with the settings completes the gesture
 // on the skeleton held for three hold times.
-bool Fires(const TestSkeleton& skeleton,
-           const NuiGuideVector& gravity_axis = kCameraDown) {
-  NuiGuideGesture gesture(BriefSettings());
+bool FiresWith(const NuiGuideGestureSettings& settings,
+               const TestSkeleton& skeleton,
+               const NuiGuideVector& gravity_axis = kCameraDown) {
+  NuiGuideGesture gesture(settings);
   return !FireTimes(gesture, skeleton, 0, 3 * kHoldUs, kPlayerId, gravity_axis)
               .empty();
 }
 
-// Whether the gesture completed on the first frame at or after the hold time
-// counted from hold_start_us.
+// Fires does the same with the default settings.
+bool Fires(const TestSkeleton& skeleton,
+           const NuiGuideVector& gravity_axis = kCameraDown) {
+  return FiresWith(DefaultSettings(), skeleton, gravity_axis);
+}
+
+// A fired arm is taken away at kAwayStartUs, after the gesture has completed
+// once, and brought back at kBackUs, twice the gap tolerance later.
+constexpr uint64_t kAwayStartUs = 3 * kHoldUs;
+constexpr uint64_t kBackUs = kAwayStartUs + 2 * kGapUs;
+
+// Holds the left arm out until kAwayStartUs, which completes the gesture once,
+// feeds away from then until kBackUs, and holds the arm out again for three
+// hold times. A null away feeds nothing in between, as when the skeleton drops
+// out of the feed. Returns the timestamps of every completion.
+std::vector<uint64_t> FireTimesAcrossAway(
+    const TestSkeleton* away,
+    const NuiGuideVector& away_gravity_axis = kCameraDown) {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  std::vector<uint64_t> fire_times = FireTimes(gesture, held, 0, kAwayStartUs);
+  if (away) {
+    const std::vector<uint64_t> away_fire_times = FireTimes(
+        gesture, *away, kAwayStartUs, kBackUs, kPlayerId, away_gravity_axis);
+    fire_times.insert(fire_times.end(), away_fire_times.begin(),
+                      away_fire_times.end());
+  }
+  const std::vector<uint64_t> back_fire_times =
+      FireTimes(gesture, held, kBackUs, kBackUs + 3 * kHoldUs);
+  fire_times.insert(fire_times.end(), back_fire_times.begin(),
+                    back_fire_times.end());
+  return fire_times;
+}
+
+// Returns whether the gesture completed on the first frame at or after the
+// hold time counted from hold_start_us.
 bool FiredOnTime(uint64_t fire_time_us, uint64_t hold_start_us) {
   return fire_time_us >= hold_start_us + kHoldUs &&
          fire_time_us < hold_start_us + kHoldUs + kFrameUs;
@@ -256,7 +292,7 @@ bool FiredOnTime(uint64_t fire_time_us, uint64_t hold_start_us) {
 
 TEST_CASE("An arm held out and down at 45 degrees fires after the hold time",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   CHECK(gesture.last_fired_arm() == NuiGuideArm::kNone);
 
   const std::vector<uint64_t> fire_times =
@@ -269,7 +305,7 @@ TEST_CASE("An arm held out and down at 45 degrees fires after the hold time",
 
 TEST_CASE("The hold completes on the first frame at or after the hold time",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton skeleton = ArmOut(Side::kLeft, 45.0f);
   constexpr uint64_t kStepUs = 100000;
   for (uint64_t t = 0; t < kHoldUs; t += kStepUs) {
@@ -298,21 +334,29 @@ TEST_CASE("Only arms inside the angle band fire", "[nui][guide_gesture]") {
 }
 
 TEST_CASE("The angle band comes from the settings", "[nui][guide_gesture]") {
-  NuiGuideGestureSettings settings = BriefSettings();
+  NuiGuideGestureSettings settings = DefaultSettings();
   settings.angle_min_degrees = 40.0f;
   settings.angle_max_degrees = 50.0f;
-  auto fires_at = [&settings](float angle) {
-    NuiGuideGesture gesture(settings);
-    return !FireTimes(gesture, ArmOut(Side::kLeft, angle), 0, 3 * kHoldUs)
-                .empty();
-  };
-  CHECK_FALSE(fires_at(35.0f));
-  CHECK(fires_at(45.0f));
-  CHECK_FALSE(fires_at(55.0f));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kLeft, 35.0f)));
+  CHECK(FiresWith(settings, ArmOut(Side::kLeft, 45.0f)));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kLeft, 55.0f)));
+}
+
+TEST_CASE("An uneven band is measured from straight down",
+          "[nui][guide_gesture]") {
+  // A band that is not centred on 45 degrees tells an angle measured from
+  // straight down apart from one measured from the horizontal.
+  NuiGuideGestureSettings settings = DefaultSettings();
+  settings.angle_min_degrees = 35.0f;
+  settings.angle_max_degrees = 50.0f;
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kLeft, 33.0f)));
+  CHECK(FiresWith(settings, ArmOut(Side::kLeft, 37.0f)));
+  CHECK(FiresWith(settings, ArmOut(Side::kLeft, 48.0f)));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kLeft, 52.0f)));
 }
 
 TEST_CASE("The hold time comes from the settings", "[nui][guide_gesture]") {
-  NuiGuideGestureSettings settings = BriefSettings();
+  NuiGuideGestureSettings settings = DefaultSettings();
   settings.hold_us = 2 * kHoldUs;
   NuiGuideGesture gesture(settings);
   const std::vector<uint64_t> fire_times =
@@ -324,14 +368,28 @@ TEST_CASE("The hold time comes from the settings", "[nui][guide_gesture]") {
 
 TEST_CASE("An arm pointed at the sensor does not fire",
           "[nui][guide_gesture]") {
-  // Swung fully forward the arm points at the sensor; swung 60 degrees its
-  // sideways part is about a third of its length.
+  // Seen from above, an arm swung fully forward points at the sensor, and one
+  // swung 70 degrees forward points closer to the sensor than to the side.
   CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 90.0f)));
-  CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 60.0f)));
+  CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 70.0f)));
   CHECK_FALSE(Fires(ArmOut(Side::kRight, 45.0f, 90.0f)));
-  // Swung 30 degrees forward the arm is still more out to the side than not.
+  CHECK_FALSE(Fires(ArmOut(Side::kRight, 45.0f, 70.0f)));
+  // An arm swung 30 degrees forward is still out to the side.
   CHECK(Fires(ArmOut(Side::kLeft, 45.0f, 30.0f)));
   CHECK(Fires(ArmOut(Side::kRight, 45.0f, 30.0f)));
+}
+
+TEST_CASE("The side rule leaves the angle band alone", "[nui][guide_gesture]") {
+  // An arm low in the band and swung a little forward, the way many people
+  // raise an arm to the side, counts.
+  CHECK(Fires(ArmOut(Side::kLeft, 32.0f, 25.0f)));
+  CHECK(Fires(ArmOut(Side::kRight, 32.0f, 25.0f)));
+
+  // A band that reaches below 30 degrees is not cut short by the side rule.
+  NuiGuideGestureSettings settings = DefaultSettings();
+  settings.angle_min_degrees = 20.0f;
+  CHECK(FiresWith(settings, ArmOut(Side::kLeft, 25.0f)));
+  CHECK_FALSE(Fires(ArmOut(Side::kLeft, 25.0f)));
 }
 
 TEST_CASE("A bent arm does not fire", "[nui][guide_gesture]") {
@@ -341,7 +399,7 @@ TEST_CASE("A bent arm does not fire", "[nui][guide_gesture]") {
 
 TEST_CASE("A gap longer than the tolerance resets the hold",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   constexpr uint64_t kGapStartUs = 600000;
   // The last frame before the gap is at 566661 us, so resuming at 900000 us
@@ -368,7 +426,7 @@ TEST_CASE("A gap longer than the tolerance resets the hold",
 }
 
 TEST_CASE("A gap within the tolerance keeps the hold", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   constexpr uint64_t kGapStartUs = 600000;
   // The last frame before the gap is at 566661 us, so resuming at 750000 us
@@ -423,7 +481,7 @@ TEST_CASE(
 
 TEST_CASE("After firing, the pose does not fire again until the arm leaves",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   const TestSkeleton lowered = StandingSkeleton();
 
@@ -445,7 +503,7 @@ TEST_CASE("After firing, the pose does not fire again until the arm leaves",
 
 TEST_CASE("Raising the other hand does not re-arm a fired arm",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   TestSkeleton other_hand_raised = held;
   PlaceArm(other_hand_raised, Side::kRight, 90.0f, 90.0f);
@@ -456,8 +514,69 @@ TEST_CASE("Raising the other hand does not re-arm a fired arm",
   CHECK(FireTimes(gesture, held, 4 * kHoldUs, 7 * kHoldUs).empty());
 }
 
+TEST_CASE("A held pose does not re-arm while a joint is only inferred",
+          "[nui][guide_gesture]") {
+  TestSkeleton hand_inferred = ArmOut(Side::kLeft, 45.0f);
+  hand_inferred.states[kHandLeft] = kInferred;
+  const std::vector<uint64_t> fire_times = FireTimesAcrossAway(&hand_inferred);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
+}
+
+TEST_CASE("A held pose does not re-arm while the skeleton is missing",
+          "[nui][guide_gesture]") {
+  const std::vector<uint64_t> fire_times = FireTimesAcrossAway(nullptr);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
+}
+
+TEST_CASE("A lowered arm re-arms with its hand inferred",
+          "[nui][guide_gesture]") {
+  TestSkeleton lowered = StandingSkeleton();
+  lowered.states[kHandLeft] = kInferred;
+  const std::vector<uint64_t> fire_times = FireTimesAcrossAway(&lowered);
+  REQUIRE(fire_times.size() == 2);
+  CHECK(FiredOnTime(fire_times[1], kBackUs));
+}
+
+TEST_CASE("A lowered arm that cannot be seen does not re-arm",
+          "[nui][guide_gesture]") {
+  for (size_t joint : {kShoulderLeft, kElbowLeft, kHandLeft, kShoulderRight}) {
+    INFO("joint " << joint);
+    TestSkeleton lowered = StandingSkeleton();
+    lowered.states[joint] = kNotTracked;
+    CHECK(FireTimesAcrossAway(&lowered).size() == 1);
+  }
+  const TestSkeleton lowered = StandingSkeleton();
+  CHECK(
+      FireTimesAcrossAway(&lowered, NuiGuideVector{0.0f, 0.0f, 0.0f}).size() ==
+      1);
+  // Seen, the same lowered arm re-arms.
+  CHECK(FireTimesAcrossAway(&lowered).size() == 2);
+}
+
+TEST_CASE("Short drops with the pose between them do not add up",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  const TestSkeleton lowered = StandingSkeleton();
+  // Each drop is shorter than the gap tolerance; the two together are longer.
+  constexpr uint64_t kFirstDropEndUs = kAwayStartUs + 150000;
+  constexpr uint64_t kSecondDropStartUs = kAwayStartUs + 250000;
+  constexpr uint64_t kSecondDropEndUs = kAwayStartUs + 400000;
+
+  REQUIRE(FireTimes(gesture, held, 0, kAwayStartUs).size() == 1);
+  CHECK(FireTimes(gesture, lowered, kAwayStartUs, kFirstDropEndUs).empty());
+  CHECK(FireTimes(gesture, held, kFirstDropEndUs, kSecondDropStartUs).empty());
+  CHECK(FireTimes(gesture, lowered, kSecondDropStartUs, kSecondDropEndUs)
+            .empty());
+  CHECK(
+      FireTimes(gesture, held, kSecondDropEndUs, kSecondDropEndUs + 3 * kHoldUs)
+          .empty());
+}
+
 TEST_CASE("The right arm works like the left", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const std::vector<uint64_t> fire_times =
       FireTimes(gesture, ArmOut(Side::kRight, 45.0f), 0, 3 * kHoldUs);
   REQUIRE(fire_times.size() == 1);
@@ -472,7 +591,7 @@ TEST_CASE("The right arm works like the left", "[nui][guide_gesture]") {
 }
 
 TEST_CASE("A raised other hand blocks the gesture", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   // The other hand raised in front of the shoulder, the way a player steers
   // the cursor.
@@ -487,7 +606,7 @@ TEST_CASE("A raised other hand blocks the gesture", "[nui][guide_gesture]") {
 }
 
 TEST_CASE("Skeletons keep separate holds", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   const TestSkeleton lowered = StandingSkeleton();
   // The first player holds the pose until 600 ms; the second starts at
@@ -518,7 +637,7 @@ TEST_CASE("Skeletons keep separate holds", "[nui][guide_gesture]") {
 
 TEST_CASE("A skeleton keeps its hold while others come and go",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   const TestSkeleton lowered = StandingSkeleton();
 
@@ -537,7 +656,7 @@ TEST_CASE("A skeleton keeps its hold while others come and go",
 }
 
 TEST_CASE("Reset forgets holds and re-arms", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
 
   SECTION("A hold in progress starts again") {
@@ -614,16 +733,28 @@ TEST_CASE("The settings are built from the cvars' degrees and milliseconds",
   CHECK(defaults.hold_us == settings.hold_us);
   CHECK(defaults.gap_us == settings.gap_us);
 
-  // A negative time counts as none.
-  const NuiGuideGestureSettings negative =
-      MakeNuiGuideGestureSettings(30, 60, -1, -200);
-  CHECK(negative.hold_us == 0);
-  CHECK(negative.gap_us == 0);
+  // A negative hold counts as none. A gap tolerance below 50 ms, shorter than
+  // two frames apart, counts as 50 ms.
+  constexpr uint64_t kMinimumGapUs = 50000;
+  const NuiGuideGestureSettings short_times =
+      MakeNuiGuideGestureSettings(30, 60, -1, 10);
+  CHECK(short_times.hold_us == 0);
+  CHECK(short_times.gap_us == kMinimumGapUs);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, -200).gap_us ==
+        kMinimumGapUs);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 50).gap_us == kMinimumGapUs);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 51).gap_us == 51000);
+
+  // A band given the wrong way round is turned the right way round.
+  const NuiGuideGestureSettings inverted =
+      MakeNuiGuideGestureSettings(60, 30, 1000, 200);
+  CHECK(inverted.angle_min_degrees == kAngleMinDegrees);
+  CHECK(inverted.angle_max_degrees == kAngleMaxDegrees);
 }
 
 TEST_CASE("A timestamp that goes backwards starts a new hold",
           "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(BriefSettings());
+  NuiGuideGesture gesture(DefaultSettings());
   const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
   constexpr uint64_t kRestartUs = 100000;
 

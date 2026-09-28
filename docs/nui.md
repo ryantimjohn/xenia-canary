@@ -191,7 +191,7 @@ never again, because the answer marks all four values valid.
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); every failure is `X_ERROR_FILE_NOT_FOUND` -- a path that does not resolve, a root that is already in use, a missing root name or path, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a directory, or a copy that could not be staged (`xam_content.cc:554-617`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, keeps it in `NuiState` (`tilt_callback()`) and logs it under `nui_log_messages`, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
-| `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with an accelerometer that reads back as the host sensor's tilt angle, keeping the caller's size and signature (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
+| `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with the host sensor's own accelerometer reading when the Kinect backend has one, and otherwise with an accelerometer synthesised from the reported tilt angle; the flags word says the motor is moving while a tilt is in progress; the caller's size and signature are kept (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
 | `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
 | `XamNuiCameraElevationSetAngle/StopMovement/RememberFloor` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
@@ -237,11 +237,14 @@ title tests are named in `src/xenia/kernel/xam/nui_tilt_status.h`:
 | 0x1 | `kNuiTiltStatusBusy` | 0x82a596bc: the tilt driver gives up for this frame |
 | 0x2 | `kNuiTiltStatusNeedsAttention` | 0x82a5f864: the engagement state machine is forced into state 4 ("check the sensor") and the timer that would let it decay back to 0 is reset every frame, so a tracked skeleton is discarded at 0x82a5f6f0 for as long as the bit is set |
 
-xenia reports `kNuiTiltStatusOk` (0), because neither backend has a notion of a
-tilt motor that is still moving or one that has run out of travel: a sensor
-whose angle can be read at all is a sensor that is where it was asked to be.
-Without a sensor the status is not written, so the guest reads back whatever it
-put there, which is the zero it cleared the stack slot to (0x82a5f850).
+xenia reports `kNuiTiltStatusOk` (0). The Kinect backend does know when a tilt
+is in progress, and says so in the tilt status block's own flags word (see
+below), but not here: bit 0x1 would make the title give up for the frame on
+every poll of a move, and nothing in xenia knows when the motor has run out of
+travel, which is all 0x2 could honestly say -- and 0x2 parks the engagement
+machine in "check the sensor". Without a sensor the status is not written, so
+the guest reads back whatever it put there, which is the zero it cleared the
+stack slot to (0x82a5f850).
 
 ### The tilt status block
 
@@ -269,15 +272,37 @@ stops moving the motor when the difference is at most the 2.0 it keeps at
 re-issues `XamNuiCameraElevationSetAngle` through the wrapper at 0x82d2c668,
 which clamps the angle to +-27.
 
-xenia therefore synthesizes an accelerometer rather than blanking the block
-(`FillNuiTiltStatus` in `src/xenia/kernel/xam/nui_tilt_status.h`):
-`accel_x = 0`, `accel_y = round(981 * cos(angle))`,
-`accel_z = round(981 * sin(angle))` for the angle the host sensor reports, with
-the caller's size and signature kept and `status_flags = 0`. Only the ratio of
+xenia therefore never blanks the block. It fills it one of two ways
+(`src/xenia/kernel/xam/nui_tilt_status.h`), always keeping the caller's size
+and signature:
+
+* **From the sensor's measured accelerometer** (`FillNuiTiltStatusFromGravity`)
+  whenever the Kinect backend has a reading (see "Where the angle comes from"
+  below): `accel_y = round(981 * -y)` and
+  `accel_z = round(981 * kAccelerometerElevationSign * z)` for the host
+  reading `(x, y, z)` in g, which points at the floor. The driver's `atan2`
+  then yields the elevation xenia reports, to a fraction of a degree.
+* **From the reported angle** (`FillNuiTiltStatus`) otherwise -- no
+  accelerometer, `--nui_accelerometer=false`, `--nui_tilt_override` set, or a
+  replay: `accel_y = round(981 * cos(angle))`,
+  `accel_z = round(981 * sin(angle))`.
+
+Either way `accel_x = 0`: the gravity axis the title builds from the block
+(below) does use it, but which way the guest counts a sideways roll is not
+known, and zero leaves the axis upright across the sensor. Only the ratio of
 the two legs reaches the driver's `atan2`, so the 981 is arbitrary: it is one
-gravity in milli-g, large enough that rounding costs under a tenth of a degree.
+gravity in milli-g, large enough that rounding costs under a tenth of a degree,
+and a level reading gives a block byte-identical to the one for an angle of 0.
 The one thing that could be wrong is a sign, which the unit tests pin by
-running the driver's own `atan2` over every angle in [-27, 27].
+running the driver's own `atan2` over every angle in [-27, 27] for both fills,
+and which the live run described below confirms against the depth image.
+
+`status_flags` is `kNuiTiltBlockMoving` (`& 3`) while the Kinect backend has a
+tilt request waiting for its pump or a `NuiCameraElevationSetAngle` in flight,
+and 0 otherwise, so the driver waits for a move instead of judging an angle the
+head has not reached yet. The `& 4` and `& 8` bits are never set: they make the
+driver return 25 and 31, and what those mean is not known, so nothing in the
+block can tell the driver "cannot get there, stop asking".
 
 **[inference]** Which leg is which, and what a non-zero `status_flags` means,
 are read out of the driver's arithmetic rather than measured on a console:
@@ -285,9 +310,11 @@ are read out of the driver's arithmetic rather than measured on a console:
 because that is what the driver's `atan2(block[+0x28], block[+0x24])` needs to
 yield the elevation it then compares with its own command, and the flag values
 above come from the constants the driver returns, not from a sensor that was
-ever seen to set them. xenia reports 0 for all of them. A real-sensor run
-logged with `--nui_log_messages=true` -- the `SetAngle` census and whether the
-title's hint box appears -- is the check that would confirm both.
+ever seen to set them. xenia sets only the `& 3` moving bits. The legs and
+their sign were confirmed on the replay -- at the recording's own pitch the
+join cues collapse and the player binds, at +27 it refuses every time (see
+"Playing" and "Recording and replaying a session") -- and agree live with the
+tracker's floor fit (below); the flag values remain inferred.
 
 Blanking the block was worth a round of its own: it made the measured angle
 `atan2(0, 0) = 0` whatever the sensor did, so the driver could never settle at
@@ -313,8 +340,11 @@ measures its body- and head-offset cues *perpendicular to that vector* (see
 runtime where to stop the motor: it defines which way is down for the title's
 skeleton geometry.
 
-For a real sensor that is exactly right -- the motor moves, the depth image
-moves with it, and the angle xenia reports is the angle it was driven to. For a
+For a real sensor that is exactly right once the angle is the measured one: the
+gravity vector then comes from the sensor's own accelerometer, so it matches the
+depth image whether or not the motor went where it was told -- and on the
+development sensor it never did (see "Where the angle comes from"). With the
+requested-angle model it is right only while the motor obeys. For a
 **replay** it is a trap: the recorded depth frames carry the pitch the sensor
 physically had when they were recorded and cannot follow a motor, while the
 replay backend answers "where are you?" with the angle the title last commanded
@@ -330,6 +360,91 @@ sees its command obeyed, so it keeps re-issuing
 no override). That is harmless on a replay, where the backend only records the
 requests. The override is a replay and diagnostic tool and should never be set
 for a live sensor, where it would pin the axis while the motor moves.
+
+#### Where the angle comes from: the sensor's accelerometer
+
+With a real sensor, the angle xenia reports and the block's accelerometer come
+from the sensor's own accelerometer, which sits in the head the motor moves.
+They say where the head really points, measured against gravity like the
+elevation the title sets, rather than where it was last told to go.
+
+* **The source.** `Kinect10.dll` has no flat entry point for the
+  accelerometer; the 1.8 runtime offers it only as a method of the per-sensor
+  interface. The Kinect backend resolves `NuiCreateSensorByIndex` as an
+  optional ninth export, declares the interface's table up to the
+  accelerometer's slot (`ISensor` in `src/xenia/nui/kinect/kinect_api.h`, slot
+  33), and uses it only when the runtime also exports `NuiCreateDepthFilter`,
+  whose methods the interface lays out after the accelerometer, so the table
+  is known to reach that far. Before the first read it asks two questions with
+  known answers, the instance index (0) and the flags the flat `NuiInitialize`
+  gave the sensor (0x20), which catch a separate, uninitialised instance and a
+  table whose slot 27 answers something else. The accelerometer's neighbour is
+  the slot that switches the infrared emitter off. Without the export, or when
+  either answer is wrong, one line says so and the requested-angle model below
+  stays for the session.
+* **Its own thread.** The reads run on `NUI Kinect Tilt`, which the depth pump
+  starts once the sensor is ready and depth is flowing, and which reads every
+  250 ms. A reading points at the floor in g on the sensor's axes -- y up, z
+  the way it looks, so level is (0, -1, 0) -- and the elevation is
+  `atan2(-z, -y)`, positive for "look up" (`kAccelerometerElevationSign` in
+  `src/xenia/nui/nui_accelerometer.h` is the one sign). A reading that is not
+  about one gravity pulling toward the sensor's underside is ignored. The
+  whole-degree angle reported is held until the measurement is 0.75 degrees
+  away from it, so a head resting near a half degree does not flicker. The
+  first reading is logged at Info
+  (`NUI: the Kinect accelerometer reads (x, y, z) g, an elevation of N ...`),
+  and every whole degree of travel after it at Debug.
+* **What wins.** `--nui_tilt_override` first, then the measured angle, then the
+  angle last asked of the motor (or the one `NuiCameraElevationGetAngle`
+  returned when the sensor opened). The block follows the same order: the
+  measured vector, else the angle. The replay backend has no accelerometer and
+  keeps answering with the angle the title asked for.
+* **The hang guard.** The one `NuiCameraElevationGetAngle` per session stays,
+  because a second has been seen to block in the motor driver for good, and an
+  accelerometer read goes to the same device. So every call the tilt thread
+  makes into the sensor is stamped, and the pump -- which never waits for it --
+  takes over a call that has not returned within 2 s. The Warning
+  `a call into the Kinect sensor's interface has not returned within 2000 ms`
+  means: the tilt thread is left inside the driver and makes no other call;
+  the angle falls back to the requested one for the rest of the process; the
+  depth stream keeps running while it can, but when the sensor session ends
+  the runtime is neither shut down nor initialised again and the device goes
+  to error, so the sensor stays claimed until it is unplugged and plugged back
+  in; and `Kinect10.dll`, the backend's events and the backend object itself
+  are all kept alive (the Warning names only the DLL).
+* **The switch.** `--nui_accelerometer=false` never asks for the interface at
+  all -- no `NuiCreateSensorByIndex`, no tilt thread -- and leaves the
+  requested-angle model: every question is answered with the angle last asked
+  for, and the block is synthesised from it. It is read each time the sensor
+  opens, and is the thing to reach for if the Warning above ever appears.
+* **The tilt loop.** A measured block settles the runtime's auto-tilt driver
+  only when the head really is within 2 degrees of its target. The block's
+  moving bits keep the driver waiting while a move is in progress, and the
+  backend drops a repeat of the target it last gave the motor for 3 s after
+  that command returned (`TiltRequestGate`), reporting a refused command at
+  most once in that window.
+
+**Live, on the development sensor** (runs `t9elive` and `t9eliveoff`, 150 s
+each with nobody in view, 2026-09-27):
+
+* **The sign is right.** The first reading was (-0.027, -0.943, 0.343) g, an
+  elevation of -20.0 degrees, and in the run with the accelerometer off the
+  runtime's own `NuiCameraElevationGetAngle` said -20 at open.
+* **The measured angle agrees with the depth image.** The tracker fitted the
+  floor six times (it had locked on to something in the room), putting the head
+  16.8-20.7 degrees down, mean 18.9. Against the reported -20 that is within 3
+  degrees in five fits and 3.2 in the sixth; the elevation of a fitted floor
+  `(a, b, c, d)` is `atan2(c, b)`. With `--nui_accelerometer=false` the one fit,
+  -20.2, sat 13.2 degrees from the reported -7.
+* **The motor never moved.** The title swept it through -25, -17, -7, +3, +13,
+  +23 and back again -- 26 commands with the accelerometer read, 13 without it,
+  every one accepted -- yet the accelerometer never moved by a degree and the
+  floor fit stayed 16.8-20.7 degrees down throughout, including after the +23.
+  The earlier live sessions' floor fit showed the same thing (it sat
+  at about 8.5 degrees down while the reported angle followed the commands up to
+  +27): the requested-angle model reported angles the head never reached, and
+  the measured one does not.
+* **No call hung**, including reads made while a `SetAngle` was in flight.
 
 ## Block decompression: the `LDI*` exports
 
@@ -842,7 +957,10 @@ the first and `kNuiTiltStatusOk` (0) to the second.
 not the title's, and it closes its loop on the tilt status **block**, not on
 the reported angle -- see "The tilt status block". A block xenia leaves blank
 makes the measured angle `atan2(0, 0) = 0` forever, so the driver re-commands
-the motor without end. Nothing on the bind path reads the driver's state
+the motor without end. A block made from the sensor's measured accelerometer
+settles it only when the head really gets within 2 degrees; one that cannot
+get there leaves the driver asking again, which the Kinect backend bounds (see
+"Where the angle comes from"). Nothing on the bind path reads the driver's state
 directly, but the same block feeds the skeleton frame's gravity vector, which
 the join classifier does read.
 
@@ -896,8 +1014,9 @@ run meant to exercise hardware cannot quietly become one that does not.
 and every camera request (code 0 only when its answer changes, because the
 runtime polls it every 30 ms). `--nui_show_depth_preview=true` shows the host
 depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt (a replay and
-diagnostic tool -- see "The tilt status block") and `--nui_allow_tilt=false`
-ignores tilt requests.
+diagnostic tool -- see "The tilt status block"), `--nui_allow_tilt=false`
+ignores tilt requests and `--nui_accelerometer=false` stops the Kinect backend
+reading the sensor's accelerometer (see "Where the angle comes from").
 
 The depth preview overlay also carries two status lines read out of the kernel
 state: a camera line with the frame and request counters, and a `Tracker:` line
@@ -942,8 +1061,9 @@ behind the torso reads high.
 wrong**, and that is the whole reason this belongs in the run instructions. The
 axis is the skeleton frame's normal-to-gravity vector, which the NUI runtime
 derives at `0x82d2d460` from the tilt status block's accelerometer -- that is,
-from the angle xenia reports. On a live sensor that angle is where the motor
-actually went, so the axis and the depth image agree. On a **replay** it is the
+from the angle xenia reports. On a live sensor that angle is the one the
+sensor's accelerometer measures, so the axis and the depth image agree whether
+or not the motor went where it was told. On a **replay** it is the
 angle the title commanded, while the recording carries whatever pitch its
 sensor physically had; for `person_walk.xdepth` that is about -12 degrees, and
 every degree of disagreement tips the whole body sideways in the cue's eyes.
@@ -1252,18 +1372,31 @@ the title; each is a place where the evidence runs out.
 * **The tilt status block's axes and non-zero flag values are inferred.** Which
   accelerometer leg sits at +0x24 and +0x28, and what a non-zero `status_flags`
   means, come from the driver's arithmetic rather than from a console. xenia
-  reports `status_flags = 0` and an angle that is always "arrived".
-* **xenia never reads the sensor's real accelerometer.** `ApplyPendingTilt`
-  stores the **requested** angle and deliberately does not read it back
-  (`kinect_nui_system.cc:438-441`: a second `NuiCameraElevationGetAngle` in a
-  session was seen to block inside the motor driver and never return), and the
-  tilt status block is synthesised from that same requested angle. So the
-  runtime's auto-tilt driver sees "arrived" one poll after every command and
-  never re-issues it, and **a motor that stalls, is blocked or is rate-limited
-  is invisible** to both xenia and the title. The follow-up is to bind the
-  sensor's real accelerometer and report that instead. The symptom to watch for
-  in a live log is the floor plane's pitch disagreeing with the reported angle
-  by more than a few degrees.
+  sets only the `& 3` moving bits; no known bit says "cannot get there".
+* **The tilt is measured only with the Kinect backend and a 1.8 runtime.**
+  xenia reads the sensor's real accelerometer through the per-sensor interface,
+  on a thread of its own (see "Where the angle comes from"). When the interface
+  is missing or fails its check, after a read has hung, or with
+  `--nui_accelerometer=false`, it falls back to the requested-angle model: the
+  angle last asked of the motor, and a block synthesised from it, which the
+  runtime's driver sees "arrive" one poll after every command -- so a motor that
+  stalls, is blocked or is rate-limited is then invisible to both xenia and the
+  title. The symptom in a live log is the floor plane's pitch disagreeing with
+  the reported angle by more than a few degrees.
+* **Every `NuiCameraElevationSetAngle` stalls the depth pump for about a
+  second**, whether or not the head moves: in `t9elive` each command cost about
+  26 of that second's 30 frames. When the head cannot reach the title's
+  targets -- on the development sensor it reaches none -- the auto-tilt driver
+  keeps sweeping, and with the measured angle it sweeps further: 26 commands in
+  150 s against 13 with the accelerometer off, and 26.7 depth frames per second
+  over the sweep against 29-30 before it. The settle window only stops a repeat
+  of the same target inside 3 s, and the title changes target on every step.
+  A longer window or moving `SetAngle` off the pump are the levers if this
+  matters in play.
+* **Closing the sensor can wait for the tilt thread**: up to 2 s when a read is
+  in flight, and up to 2 s more if the thread then fails to leave, inside the
+  pump's own 5 s bound. After a hang the sensor is not shut down at all (see the
+  hang guard).
 * **On a replay, whether and when the player binds depends on the tilt.**
   Without `--nui_tilt_override`, the reported angle follows the title's own
   commands while the recording's pitch is fixed, so the bind comes and goes:
@@ -1311,7 +1444,7 @@ the title; each is a place where the evidence runs out.
    records the ids the guest sends and writes nothing back.
 5. Message 0x2B00A's three floats, and the tilt status block's unmeasured
    parts: the values 3/5/6/7 the title reports through
-   `XamNuiCameraTiltReportStatus`, the meaning of a non-zero `status_flags`,
+   `XamNuiCameraTiltReportStatus`, the meaning of `status_flags & 4` and `& 8`,
    and the accelerometer axis assignment at +0x24/+0x28, all of which are read
    off the driver's arithmetic rather than a console (see "Known
    limitations").
@@ -1374,3 +1507,11 @@ the title; each is a place where the evidence runs out.
     Count). Either the user's own console's packages or clean-room assets in
     that format would do; both are a project of their own and are not
     attempted here.
+12. Why the development sensor's motor accepts every
+    `NuiCameraElevationSetAngle` and never moves. Through 26 commands from -25
+    to +23 the head stayed at about -20 degrees by both the accelerometer and
+    the tracker's floor fit (`t9elive`), and the earlier live sessions' floor
+    fit sat still in the same way. Whether that unit's motor is blocked or
+    faulty, or the runtime needs something xenia does not do, would take a
+    sensor whose motor is known to work; until then the tilt loop's settling
+    has only been seen on the replay.

@@ -19,62 +19,74 @@ namespace test {
 
 namespace {
 
-// The pump's patience with one call into the sensor, as the backend uses it.
-constexpr int64_t kTimeoutMs = 2000;
+// How long the backend gives an accelerometer read and a motor command.
+constexpr int64_t kReadTimeoutMs = 2000;
+constexpr int64_t kSetAngleTimeoutMs = 3000;
 
 }  // namespace
 
 TEST_CASE("A call that returns in time is never taken over", "[nui][tilt]") {
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
-  CHECK(watch.CallStartedAt() == 1000);
-  CHECK_FALSE(watch.TakeOverIfStuck(2999, kTimeoutMs));
+  REQUIRE(watch.BeginCall(1000 + kReadTimeoutMs));
+  CHECK(watch.CallDueBy() == 3000);
+  CHECK_FALSE(watch.TakeOverIfOverdue(2999));
   CHECK(watch.EndCall());
-  CHECK(watch.CallStartedAt() == TiltCallWatch::kIdle);
-  // Idle is never stuck, however long it lasts.
-  CHECK_FALSE(watch.TakeOverIfStuck(100000, kTimeoutMs));
+  CHECK(watch.CallDueBy() == TiltCallWatch::kIdle);
+  // Idle is never overdue, however long it lasts.
+  CHECK_FALSE(watch.TakeOverIfOverdue(100000));
   CHECK_FALSE(watch.IsTakenOver());
-  CHECK(watch.BeginCall(100001));
+  CHECK(watch.BeginCall(100001 + kReadTimeoutMs));
 }
 
-TEST_CASE("A call still in flight past the timeout is taken over",
+TEST_CASE("A call still in flight past its due time is taken over",
           "[nui][tilt]") {
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
-  CHECK(watch.TakeOverIfStuck(3000, kTimeoutMs));
+  REQUIRE(watch.BeginCall(1000 + kReadTimeoutMs));
+  CHECK(watch.TakeOverIfOverdue(3000));
   CHECK(watch.IsTakenOver());
   // When the stuck call does return, the thread learns it has been given up
   // on, and may make no other call.
   CHECK_FALSE(watch.EndCall());
-  CHECK_FALSE(watch.BeginCall(3500));
+  CHECK_FALSE(watch.BeginCall(3500 + kReadTimeoutMs));
   CHECK(watch.IsTakenOver());
+}
+
+TEST_CASE("Each call into the sensor carries its own due time", "[nui][tilt]") {
+  // A motor command blocks for about a second by design, so it is given
+  // longer than a read; a watcher that only knew one timeout would give up
+  // on a command that was merely doing its job.
+  TiltCallWatch watch;
+  REQUIRE(watch.BeginCall(1000 + kSetAngleTimeoutMs));
+  CHECK_FALSE(watch.TakeOverIfOverdue(1000 + kReadTimeoutMs));
+  CHECK_FALSE(watch.TakeOverIfOverdue(3999));
+  CHECK(watch.TakeOverIfOverdue(4000));
 }
 
 TEST_CASE("A call that returns as the pump gives up keeps its thread",
           "[nui][tilt]") {
-  // The pump reads the stamp of a call that is two seconds old...
+  // The pump reads the due time of a call that is overdue...
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
-  const int64_t observed = watch.CallStartedAt();
-  REQUIRE(observed == 1000);
+  REQUIRE(watch.BeginCall(1000 + kReadTimeoutMs));
+  const int64_t observed = watch.CallDueBy();
+  REQUIRE(observed == 3000);
   // ...the call returns before the pump acts on what it read...
   REQUIRE(watch.EndCall());
   // ...so the take-over fails, and the thread goes on as if nothing had
   // happened. This is the race a bare flag set after the fact lost.
   CHECK_FALSE(watch.TryTakeOver(observed));
   CHECK_FALSE(watch.IsTakenOver());
-  CHECK(watch.BeginCall(3250));
+  CHECK(watch.BeginCall(3250 + kReadTimeoutMs));
 }
 
 TEST_CASE("A stale observation cannot take over the thread's next call",
           "[nui][tilt]") {
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
-  const int64_t observed = watch.CallStartedAt();
+  REQUIRE(watch.BeginCall(1000 + kReadTimeoutMs));
+  const int64_t observed = watch.CallDueBy();
   REQUIRE(watch.EndCall());
   // The thread has already started its next call when the pump acts on the
-  // stamp of the one before.
-  REQUIRE(watch.BeginCall(3250));
+  // due time of the one before.
+  REQUIRE(watch.BeginCall(3250 + kReadTimeoutMs));
   CHECK_FALSE(watch.TryTakeOver(observed));
   CHECK_FALSE(watch.IsTakenOver());
   CHECK(watch.EndCall());
@@ -87,25 +99,25 @@ TEST_CASE("Taking over a thread between calls stops its next call",
   // refused before it reaches the sensor.
   CHECK_FALSE(watch.TakeOver());
   CHECK(watch.IsTakenOver());
-  CHECK_FALSE(watch.BeginCall(1000));
+  CHECK_FALSE(watch.BeginCall(1000 + kReadTimeoutMs));
 }
 
 TEST_CASE("Taking over a thread inside a call reports the call in flight",
           "[nui][tilt]") {
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
+  REQUIRE(watch.BeginCall(1000 + kSetAngleTimeoutMs));
   CHECK(watch.TakeOver());
   CHECK_FALSE(watch.EndCall());
-  CHECK_FALSE(watch.BeginCall(1500));
+  CHECK_FALSE(watch.BeginCall(1500 + kReadTimeoutMs));
 }
 
 TEST_CASE("A reset watch is ready for a new thread", "[nui][tilt]") {
   TiltCallWatch watch;
-  REQUIRE(watch.BeginCall(1000));
+  REQUIRE(watch.BeginCall(1000 + kReadTimeoutMs));
   REQUIRE(watch.EndCall());
   watch.Reset();
-  CHECK(watch.CallStartedAt() == TiltCallWatch::kIdle);
-  CHECK(watch.BeginCall(2000));
+  CHECK(watch.CallDueBy() == TiltCallWatch::kIdle);
+  CHECK(watch.BeginCall(2000 + kReadTimeoutMs));
   CHECK(watch.EndCall());
 }
 

@@ -132,6 +132,7 @@ void NuiState::OnTitleTerminated() {
   identity_callback_.store(0, std::memory_order_relaxed);
   tilt_callback_.store(0, std::memory_order_relaxed);
   hud_initialized_.store(false, std::memory_order_relaxed);
+  SetRememberedFloor({}, 0);
   {
     std::lock_guard<std::mutex> lock(keep_alive_mutex_);
     keep_alive_ = NuiKeepAlive();
@@ -721,6 +722,23 @@ NuiCameraStats NuiState::GetCameraStats() const { return camera_->GetStats(); }
 NuiHudSkeletonFrame NuiState::GetHudSkeletonFrame() const {
   std::lock_guard<std::mutex> lock(hud_skeleton_frame_mutex_);
   return hud_skeleton_frame_;
+}
+
+std::array<float, 4> NuiState::remembered_floor() const {
+  std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
+  return remembered_floor_;
+}
+
+uint32_t NuiState::remembered_floor_flag() const {
+  std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
+  return remembered_floor_flag_;
+}
+
+void NuiState::SetRememberedFloor(const std::array<float, 4>& plane,
+                                  uint32_t flag) {
+  std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
+  remembered_floor_ = plane;
+  remembered_floor_flag_ = flag;
 }
 
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {

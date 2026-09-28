@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XAM_NUI_MESSAGES_H_
 #define XENIA_KERNEL_XAM_NUI_MESSAGES_H_
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -211,6 +212,25 @@ struct NuiMsg2C00C {
   xe::be<uint32_t> unk28;
 };
 static_assert(sizeof(NuiMsg2C00C) == 32, "Size matters");
+
+// The floor plane the title hands XamNuiCameraRememberFloor. The title builds
+// the call at 0x82d2cc1c and 0x82d2cc84 with `ld r3, 0(r30); ld r4, 8(r30)`:
+// its plane is four big-endian floats in guest memory, in the order of the
+// HUD skeleton frame's floor_clip_plane (the three components of the unit
+// normal, then the sensor's distance from the floor), and each ld loads two of
+// them into one register with the earlier float in the high half. plane_ab and
+// plane_cd are those two registers as the export receives them, so a is the
+// high half of the first, b its low half, c the high half of the second and d
+// its low half. The floats are decoded as they are: d arrives in millimetres,
+// where the HUD frame's own plane carries metres (the runtime converts it for
+// the frame), so a replay's 1262.906 here is the 1.262906 there.
+inline void DecodeNuiFloorPlane(uint64_t plane_ab, uint64_t plane_cd,
+                                float out[4]) {
+  out[0] = std::bit_cast<float>(static_cast<uint32_t>(plane_ab >> 32));
+  out[1] = std::bit_cast<float>(static_cast<uint32_t>(plane_ab));
+  out[2] = std::bit_cast<float>(static_cast<uint32_t>(plane_cd >> 32));
+  out[3] = std::bit_cast<float>(static_cast<uint32_t>(plane_cd));
+}
 
 // Returns true when a message buffer of the given length is large enough to
 // hold a payload of the given size. XMsgInProcessCall passes a length of zero

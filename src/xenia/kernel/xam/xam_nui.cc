@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -314,10 +315,30 @@ dword_result_t XamNuiCameraAdjustTilt_entry() {
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraAdjustTilt, kNone, kStub);
 
-dword_result_t XamNuiCameraRememberFloor_entry() {
-  LogNuiCall("NUI: XamNuiCameraRememberFloor()");
-  return nui_state()->IsDevicePresent() ? X_ERROR_SUCCESS
-                                        : X_E_DEVICE_NOT_CONNECTED;
+// XamNuiCameraRememberFloor(uint64_t plane_ab, uint64_t plane_cd,
+// uint32_t flag). The runtime's tilt driver calls it 700-2,500 times a session
+// from 0x82d2cc1c and 0x82d2cc84, both as `lwz r5, 48(r31); ld r3, 0(r30);
+// ld r4, 8(r30); bl`, and stores 0 to 48(r31) afterwards, so the export takes
+// two 8-byte words and a word: the two loads read the 16 bytes at r30, which
+// hold the floor plane as four big-endian floats (see DecodeNuiFloorPlane), and
+// the third argument is the word at r31+48 that the driver clears once it has
+// made the call. Taking none, as this stub did, ignored all three. What the
+// word means is not known; xenia records it and the plane, logs them, and
+// answers as it did, because handing the floor back to the tilt driver needs
+// the driver's reads of the tilt status block's tail understood first.
+dword_result_t XamNuiCameraRememberFloor_entry(qword_t plane_ab,
+                                               qword_t plane_cd, dword_t flag) {
+  std::array<float, 4> plane;
+  DecodeNuiFloorPlane(plane_ab, plane_cd, plane.data());
+  LogNuiCall(
+      "NUI: XamNuiCameraRememberFloor({:.3f}, {:.3f}, {:.3f}, {:.3f}; flag {})",
+      plane[0], plane[1], plane[2], plane[3], flag.value());
+
+  if (!nui_state()->IsDevicePresent()) {
+    return X_E_DEVICE_NOT_CONNECTED;
+  }
+  nui_state()->SetRememberedFloor(plane, flag);
+  return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraRememberFloor, kNone, kStub);
 

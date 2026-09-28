@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/nui_messages.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -193,6 +194,62 @@ TEST_CASE("NuiMessageBufferFits treats a zero length as unknown",
   CHECK(NuiMessageBufferFits(24, sizeof(NuiMsg2B003)));
   CHECK(NuiMessageBufferFits(32, sizeof(NuiMsg2B003)));
   CHECK(NuiMessageBufferFits(4, sizeof(NuiMsg2B001)));
+}
+
+TEST_CASE("DecodeNuiFloorPlane splits the two qwords into four floats",
+          "[nui][messages]") {
+  // 0.05, 0.99, -0.07 and 1.31 as IEEE 754 single-precision bit patterns: the
+  // shape of a plane the title's tracker fits, a near-vertical normal and an
+  // offset.
+  const uint64_t plane_ab = 0x3D4CCCCD3F7D70A4ull;
+  const uint64_t plane_cd = 0xBD8F5C293FA7AE14ull;
+
+  float plane[4] = {};
+  DecodeNuiFloorPlane(plane_ab, plane_cd, plane);
+  // The bit patterns are exactly the floats the literals round to, so the
+  // comparison is exact.
+  CHECK(plane[0] == 0.05f);
+  CHECK(plane[1] == 0.99f);
+  CHECK(plane[2] == -0.07f);
+  CHECK(plane[3] == 1.31f);
+}
+
+TEST_CASE("DecodeNuiFloorPlane reads the plane as the title's ld loads it",
+          "[nui][messages]") {
+  // The title does `ld r3, 0(r30); ld r4, 8(r30)` on a plane held as four
+  // big-endian floats in guest memory, so the register the export sees holds
+  // the first float in its high half and the second in its low half. Here the
+  // same sixteen bytes are read back as the two big-endian qwords the export
+  // arguments are.
+  const uint8_t guest_bytes[16] = {
+      0x3D, 0x4C, 0xCC, 0xCD,  // a = 0.05
+      0x3F, 0x7D, 0x70, 0xA4,  // b = 0.99
+      0xBD, 0x8F, 0x5C, 0x29,  // c = -0.07
+      0x3F, 0xA7, 0xAE, 0x14,  // d = 1.31
+  };
+  xe::be<uint64_t> words[2];
+  std::memcpy(words, guest_bytes, sizeof(words));
+
+  float plane[4] = {};
+  DecodeNuiFloorPlane(words[0], words[1], plane);
+  CHECK(plane[0] == 0.05f);
+  CHECK(plane[1] == 0.99f);
+  CHECK(plane[2] == -0.07f);
+  CHECK(plane[3] == 1.31f);
+}
+
+TEST_CASE("DecodeNuiFloorPlane keeps a zero plane and the sign of a zero",
+          "[nui][messages]") {
+  // Before the tracker has fitted a floor the title hands over zeros, and a
+  // negative zero must not turn into a positive one on the way.
+  float plane[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+  DecodeNuiFloorPlane(0x0000000080000000ull, 0, plane);
+  CHECK(plane[0] == 0.0f);
+  CHECK_FALSE(std::signbit(plane[0]));
+  CHECK(plane[1] == 0.0f);
+  CHECK(std::signbit(plane[1]));
+  CHECK(plane[2] == 0.0f);
+  CHECK(plane[3] == 0.0f);
 }
 
 }  // namespace test

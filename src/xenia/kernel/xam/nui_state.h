@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XAM_NUI_STATE_H_
 #define XENIA_KERNEL_XAM_NUI_STATE_H_
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -176,6 +177,18 @@ class NuiState {
     tilt_callback_.store(callback, std::memory_order_relaxed);
   }
 
+  // The floor plane the title last handed XamNuiCameraRememberFloor while a
+  // sensor was present, as it handed it (see DecodeNuiFloorPlane): the unit
+  // normal's three components, then the sensor's distance from the floor in
+  // millimetres, where the HUD skeleton frame carries metres. And the flag
+  // word that came with it. All zeros until the title has done so. The title
+  // calls it 700-2,500 times a session and nothing reads the answer back yet:
+  // handing the floor to the tilt driver is a separate investigation, and
+  // these are what it will start from.
+  std::array<float, 4> remembered_floor() const;
+  uint32_t remembered_floor_flag() const;
+  void SetRememberedFloor(const std::array<float, 4>& plane, uint32_t flag);
+
   uint32_t engaged_tracking_id() const {
     return engaged_tracking_id_.load(std::memory_order_relaxed);
   }
@@ -322,6 +335,12 @@ class NuiState {
   // that the title's end puts back those and only those.
   std::atomic<bool> readback_raised_resolve_ = {false};
   std::atomic<bool> readback_raised_memexport_ = {false};
+
+  // Guards remembered_floor_ and remembered_floor_flag_, which are one call's
+  // worth of state and are written together.
+  mutable std::mutex remembered_floor_mutex_;
+  std::array<float, 4> remembered_floor_ = {};
+  uint32_t remembered_floor_flag_ = 0;
 
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;

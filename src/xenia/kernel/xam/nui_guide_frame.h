@@ -30,6 +30,16 @@ static_assert(kNuiGuideJointCount == kNuiSkeletonPositionCount,
 // NUI_SKELETON_TRACKED is the only slot state whose joints are filled in.
 constexpr uint32_t kNuiSkeletonTracked = 2;
 
+// These are the joints of a skeleton that the guide and the play-frame log
+// read, by their index in the public NUI skeleton layout.
+constexpr size_t kHipCenter = 0;
+constexpr size_t kShoulderCenter = 2;
+constexpr size_t kHead = 3;
+constexpr size_t kHandLeft = 7;
+constexpr size_t kHandRight = 11;
+constexpr size_t kFootLeft = 15;
+constexpr size_t kFootRight = 19;
+
 // A NuiGuideSkeleton holds a skeleton slot's joints and their tracking states
 // as host values. The positions are in metres in the sensor's camera space.
 struct NuiGuideSkeleton {

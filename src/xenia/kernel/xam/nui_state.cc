@@ -20,7 +20,9 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/nui_camera.h"
+#include "xenia/kernel/xam/nui_guide_frame.h"
 #include "xenia/kernel/xam/nui_messages.h"
+#include "xenia/kernel/xam/nui_player_mask.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/nui/nui_flags.h"
 #include "xenia/nui/nui_gpu_readback.h"
@@ -55,6 +57,12 @@ uint64_t NowUs() {
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
+}
+
+// Formats a point in the sensor's camera space, in metres to the millimetre,
+// for the play-frame log.
+std::string FormatNuiPoint(const NuiGuideVector& point) {
+  return fmt::format("({:.3f}, {:.3f}, {:.3f})", point.x, point.y, point.z);
 }
 
 const char* DeviceStatusName(xe::nui::NuiSystem::DeviceStatus status) {
@@ -491,6 +499,15 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
         frame.floor_clip_plane[3]);
   }
 
+  // The play-frame log is a diagnostic that changes nothing the title or the
+  // guide sees, so it comes before the guide has its say and reads nothing at
+  // all while nui_log_play_frames is off.
+  const int32_t play_log_interval = cvars::nui_log_play_frames;
+  if (play_log_interval > 0 &&
+      frame.frames % static_cast<uint64_t>(play_log_interval) == 0) {
+    LogPlayFrame(*args, frame.frames);
+  }
+
   uint32_t taken_id = 0;
   if (!UpdateGuideFromFrame(*args, &taken_id)) {
     return X_E_SUCCESS;
@@ -511,6 +528,137 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
     xe::store_and_swap<uint32_t>(engaged_ids + sizeof(uint32_t), 0);
   }
   return kNuiHudTookSkeleton;
+}
+
+void NuiState::LogPlayFrame(const NuiMsg2B002& guest_frame,
+                            uint64_t frame_number) {
+  for (const X_NUI_SKELETON_DATA& slot : guest_frame.skeletons) {
+    if (slot.tracking_state != kNuiSkeletonTracked) {
+      continue;
+    }
+    const uint32_t tracking_id = slot.tracking_id;
+    const NuiGuideVector position = {slot.position.x, slot.position.y,
+                                     slot.position.z};
+    const NuiGuideSkeleton skeleton = ReadNuiGuideSkeleton(slot);
+    XELOGI(
+        "NUI: play frame {}: id {} position {} hip {} head {} hand L {} R {} "
+        "foot L {} R {}",
+        frame_number, tracking_id, FormatNuiPoint(position),
+        FormatNuiPoint(skeleton.joints[kHipCenter]),
+        FormatNuiPoint(skeleton.joints[kHead]),
+        FormatNuiPoint(skeleton.joints[kHandLeft]),
+        FormatNuiPoint(skeleton.joints[kHandRight]),
+        FormatNuiPoint(skeleton.joints[kFootLeft]),
+        FormatNuiPoint(skeleton.joints[kFootRight]));
+  }
+
+  int32_t tilt_degrees = 0;
+  const std::string tilt = GetTiltDegrees(&tilt_degrees) == X_ERROR_SUCCESS
+                               ? std::to_string(tilt_degrees)
+                               : "unavailable";
+  const X_NUI_VECTOR4& floor = guest_frame.floor_clip_plane;
+  const X_NUI_VECTOR4& gravity = guest_frame.normal_to_gravity;
+  XELOGI(
+      "NUI: play frame {}: floor ({:.3f}, {:.3f}, {:.3f}, {:.3f}) gravity "
+      "({:.3f}, {:.3f}, {:.3f}, {:.3f}) tilt {}",
+      frame_number, static_cast<float>(floor.x), static_cast<float>(floor.y),
+      static_cast<float>(floor.z), static_cast<float>(floor.w),
+      static_cast<float>(gravity.x), static_cast<float>(gravity.y),
+      static_cast<float>(gravity.z), static_cast<float>(gravity.w), tilt);
+
+  LogPlayTexture(frame_number, true, guest_frame.player_index_bits,
+                 guest_frame.player_index_pitch);
+  LogPlayTexture(frame_number, false, guest_frame.depth_bits,
+                 guest_frame.depth_pitch);
+}
+
+void NuiState::LogPlayTexture(uint64_t frame_number, bool player_mask,
+                              uint32_t bits_ptr, uint32_t pitch) {
+  const char* name = player_mask ? "mask" : "depth";
+  if (!bits_ptr) {
+    XELOGI("NUI: play frame {}: {} texture has no bits", frame_number, name);
+    return;
+  }
+  const NuiHudTextureShape shape = NuiHudTextureShapeForPitch(pitch);
+  if (!shape.valid()) {
+    XELOGI(
+        "NUI: play frame {}: {} bits {:08X} pitch {} is too narrow for either "
+        "stream",
+        frame_number, name, bits_ptr, pitch);
+    return;
+  }
+  const char* shape_name = NuiHudTextureShapeName(shape);
+  const uint8_t* bits = TranslateReadableGuestRange(
+      bits_ptr, NuiHudTextureBytesRead(pitch, shape));
+  if (!bits) {
+    XELOGI("NUI: play frame {}: {} bits {:08X} pitch {} cannot be read",
+           frame_number, name, bits_ptr, pitch);
+    return;
+  }
+
+  NuiPlayerMaskSummary mask;
+  SummariseNuiPlayerMask(bits, pitch, shape, &mask);
+  if (player_mask) {
+    if (!mask.pixel_count) {
+      XELOGI("NUI: play frame {}: mask {} pitch {}: 0 pixels, no centroid",
+             frame_number, shape_name, pitch);
+      return;
+    }
+    XELOGI(
+        "NUI: play frame {}: mask {} pitch {}: {} pixels, centroid ({:.1f}, "
+        "{:.1f}), indices {} {} {} {} {} {} {}",
+        frame_number, shape_name, pitch, mask.pixel_count, mask.centroid_column,
+        mask.centroid_row, mask.histogram[0], mask.histogram[1],
+        mask.histogram[2], mask.histogram[3], mask.histogram[4],
+        mask.histogram[5], mask.histogram[6]);
+    return;
+  }
+
+  // The depth texture's words are the depth, and may carry an index in their
+  // low three bits as well, so its line shows the histogram of those too.
+  NuiDepthSummary depth;
+  SummariseNuiDepthTexture(bits, pitch, shape, &depth);
+  XELOGI(
+      "NUI: play frame {}: depth {} pitch {}: {} non-zero pixels, mean {:.1f}, "
+      "indices {} {} {} {} {} {} {}",
+      frame_number, shape_name, pitch, depth.pixel_count, depth.mean,
+      mask.histogram[0], mask.histogram[1], mask.histogram[2],
+      mask.histogram[3], mask.histogram[4], mask.histogram[5],
+      mask.histogram[6]);
+}
+
+const uint8_t* NuiState::TranslateReadableGuestRange(uint32_t address,
+                                                     uint64_t length) const {
+  auto* memory = kernel_state_->memory();
+  // The title chose the address and the length, and a range that runs off the
+  // end of the address space would wrap in the 32-bit arithmetic below.
+  if (!address || !length || uint64_t(address) + length > (uint64_t(1) << 32)) {
+    return nullptr;
+  }
+  const uint32_t last_address = static_cast<uint32_t>(address + length - 1);
+  const BaseHeap* heap = memory->LookupHeap(address);
+  if (!heap || heap != memory->LookupHeap(last_address)) {
+    return nullptr;
+  }
+  if (heap->heap_type() != HeapType::kGuestPhysical) {
+    return IsGuestRangeReadable(address, static_cast<uint32_t>(length))
+               ? memory->TranslateVirtual<const uint8_t*>(address)
+               : nullptr;
+  }
+  // The graphics memory a title locks a texture in is a view of the physical
+  // memory, and the heap of such an address does not always report the pages
+  // of an allocation as readable: Kinect Adventures' HUD textures, at
+  // 0xD44C0000, are not. The physical heap is where every allocation is
+  // recorded, so the range is asked of that, and read where it lies in
+  // physical memory.
+  const uint32_t physical = memory->GetPhysicalAddress(address);
+  if (physical == UINT32_MAX ||
+      memory->GetPhysicalHeap()->QueryRangeAccess(
+          physical, static_cast<uint32_t>(physical + length - 1)) ==
+          xe::memory::PageAccess::kNoAccess) {
+    return nullptr;
+  }
+  return memory->TranslatePhysical<const uint8_t*>(physical);
 }
 
 bool NuiState::UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,

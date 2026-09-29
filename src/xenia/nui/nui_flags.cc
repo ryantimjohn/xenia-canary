@@ -19,6 +19,12 @@ DEFINE_bool(nui_log_messages, false,
             "dump of its buffer.",
             "Kinect");
 
+DEFINE_int32(nui_log_play_frames, 0,
+             "Every N-th NUI skeleton frame, log each tracked skeleton's "
+             "position and key joints, the floor plane, and a summary of the "
+             "player mask; 0 is off.",
+             "Kinect");
+
 DEFINE_int32(nui_tilt_override, 1000,
              "If between -27 and 27, report this tilt angle to titles instead "
              "of the sensor's.",

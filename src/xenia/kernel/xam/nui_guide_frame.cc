@@ -18,11 +18,6 @@ namespace xam {
 
 namespace {
 
-// These are the joints the guide reads, in the public NUI skeleton layout.
-constexpr size_t kShoulderCenter = 2;
-constexpr size_t kHandLeft = 7;
-constexpr size_t kHandRight = 11;
-
 // NUI_SKELETON_NOT_TRACKED and NUI_SKELETON_POSITION_NOT_TRACKED are both 0.
 constexpr uint32_t kNotTracked = 0;
 

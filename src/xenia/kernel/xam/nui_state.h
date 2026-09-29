@@ -282,6 +282,27 @@ class NuiState {
   // the frame, and then writes the tracking id it has taken to taken_id.
   bool UpdateGuideFromFrame(const NuiMsg2B002& guest_frame, uint32_t* taken_id);
 
+  // Logs what the title's own tracker found in a HUD skeleton frame, for
+  // nui_log_play_frames: a line for each tracked skeleton, one for the floor
+  // and the tilt, and one each for the player-index and depth textures, all
+  // for frame number frame_number. The frame is the guest's own buffer, and
+  // the textures are read out of the guest as they are at that moment.
+  void LogPlayFrame(const NuiMsg2B002& guest_frame, uint64_t frame_number);
+
+  // Logs one line summarising a HUD texture, which is one of two streams of
+  // 16-bit words that its pitch tells apart (nui_player_mask.h). It is the
+  // player-index texture when player_mask is set and the depth texture
+  // otherwise. Says so instead when the texture cannot be read.
+  void LogPlayTexture(uint64_t frame_number, bool player_mask,
+                      uint32_t bits_ptr, uint32_t pitch);
+
+  // Returns where length bytes at a guest address the title chose lie in host
+  // memory, or null when they cannot all be read. Unlike IsGuestRangeReadable
+  // it also sees pages of graphics memory that were allocated through another
+  // view of the physical memory than the one the address is in.
+  const uint8_t* TranslateReadableGuestRange(uint32_t address,
+                                             uint64_t length) const;
+
   // Does what opening or closing the guide entails beyond the state: the
   // engaged tracking id, the log line, kXNotificationSystemNUIPause when
   // broadcast is set, and the observer. Called with guide_transition_mutex_

@@ -1548,8 +1548,10 @@ NUI: play frame 2730: depth 80x60 pitch 256: 4340 non-zero pixels, mean 23736.3,
   is not the pitch the sensor had (see "A recording carries no tilt").
 * **The mask line** counts the pixels of the player-index texture that hold a
   player, gives the mean column and row of those pixels, and counts how many
-  pixels hold each index from 1 to 7. With nobody tracked it reads
-  `0 pixels, no centroid`.
+  pixels hold each index from 1 to 7. With nobody in view it reads
+  `0 pixels, no centroid`. A player the tracker only has a position for is
+  in the mask too, so a mask line can count pixels in a frame that prints no
+  skeleton line.
 * **The depth line** does the same for the depth texture, but counts the
   pixels that are not zero, gives the mean of those pixels' words, and counts
   the pixels whose low three bits hold each index.
@@ -1611,8 +1613,9 @@ half written, and one count that is off means nothing; look at a run of lines.
 The textures are in graphics memory, at addresses such as `0xD44C0000`, a view
 of the physical memory whose heap does not report those pages as readable, so
 xenia asks the physical heap whether they can be read and reads them from
-physical memory. `NuiState::IsGuestRangeReadable`, which the camera transport
-uses, is not asked and is unchanged.
+physical memory. For those views `NuiState::IsGuestRangeReadable`, which the
+camera transport uses, is not asked; an address in any other heap falls back
+to it. It is unchanged.
 
 ### Running without host audio
 

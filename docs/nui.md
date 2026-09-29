@@ -429,17 +429,19 @@ tail's `d` (0x82d2c71c):
   to +-27. That puts the top of the view -- 22.3654 degrees above the axis
   (0x82018064), the runtime's half vertical field of view, `atan(240 / 583.3)`
   -- on the head of a player `H` = 1800 mm tall (0x82018070) standing 2200 mm
-  away (0x82018060), with `margin` millimetres to spare above the head. `H`
-  can come from the console's `XCONFIG_CONSOLE_NUI` setting, which xenia does
-  not have (its xconfig has no such field, so the read leaves the runtime's
-  zeroed buffer as it was), so it is always 1800. The margin comes from the
-  title's request: 0 for the start-up target, and 150 mm for every request
-  seen on the replays after the change -- each command from the title's own
-  thread, the one after the Kinect Guide included, equals the 150 mm column
-  at the tail's `d` (-6 and -5 at `d` = 1271-1287 mm, where 300 mm would give
-  -2). 0, 150 and 300 mm are the three entries of the runtime's margin table
-  at 0x8381e324; no request was seen to use 300. The search is skipped
-  (0x82d2ca9c) and a request goes straight to its framing (0x82d2ce9c).
+  away (1/2200 at 0x8201806c), with `margin` millimetres to spare above the
+  head. `H` can come from the console's `XCONFIG_CONSOLE_NUI` setting, which
+  xenia does not have (its xconfig has no such field, so the read leaves the
+  runtime's zeroed buffer as it was), so it is always 1800. The margin comes
+  from the title's request: 0 for the start-up target, and 150 mm for every
+  request seen on the replays after the change -- each command from the
+  title's own thread, the one after the Kinect Guide included, equals the
+  150 mm column at the tail's `d` (-6 and -5 at `d` = 1271-1287 mm, where
+  300 mm would give -2). 0, 150 and 300 mm are the three entries of the
+  runtime's margin table at 0x8381e324; no request was seen to use 300. The
+  search is skipped (0x82d2ca9c): a request with flag 8 is aimed by the
+  formula at once (0x82d2ce30-0x82d2ce80) and then goes to state 6, and any
+  other goes straight to its framing (0x82d2ce9c).
 * **Without a floor** (`d` = 0), the driver searches blind -- -25 (0x82d2cac8),
   then steps of +10 to -17, -7, +3, +13 and +23 for as long as the measured
   angle is below 0 -- and then adds a **relative** offset,
@@ -462,7 +464,11 @@ and run the driver's formula over them (`nui_tilt_status_test.cc`).
 Not every command is a target from 0x82d2c6f8. With a player in view the
 framing aims the tracked head about 22.8 degrees above the axis
 (0x82d2e300-0x82d2e518), and a head cut off at the top of the view makes it
-command the measured angle plus 34.2, at most 27 (0x82d2e284-0x82d2e2fc).
+command the measured angle plus 34.2, truncated (`fctiwz`) and at most 27
+(0x82d2e284-0x82d2e2fc). That rule acts only while the measured angle is below
+27 (0x82d2e290), and at most five times per request: the request's start sets
+a step counter at T+0x58 to 5 (0x82d2cef0), and the rule tests it (0x82d2e2a0)
+and takes one off each time (0x82d2e2f0).
 
 The replays show the change (2026-09-29, `person_walk.xdepth` with
 `--nui_tilt_override=-12` for 180 s and `user_record_1.xdepth` with `-9` for
@@ -485,7 +491,8 @@ commanded. On the user's recording every later command equals the formula's
 made. On `person_walk.xdepth` the -5 and -7 are the framing's aim at the
 head. The +22 there and that +25 are the cut-at-top rule, -12 + 34.2 and
 -9 + 34.2: they repeat because the pinned angle never lets the head arrive,
-and they appear before the change too (+22 x5, and +25 x5 in an earlier run).
+up to the rule's five steps per request, and they appear before the change
+too (+22 x5, and +25 x5 in an earlier run, the five steps each time).
 
 The tail feeds three more things. The frame path, when the tracker has no
 floor in view and `NuiInitialize` was given flag 0x800 (this title passes
@@ -505,7 +512,7 @@ floor was in view, the tail would go on describing the old place until the
 tracker fitted a floor again: the driver would aim for a floor at the old
 height and the frame path would publish a floor where there is none. A
 console presumably makes the driver search again after such a move (the
-`& 0x10` bit of the flags word); xenia has nothing that notices one.
+`& 0x10` bit of `status_flags`, +0x2C); xenia has nothing that notices one.
 
 #### The block's second consumer: the skeleton frame's gravity vector
 
@@ -538,8 +545,9 @@ replaying a session".
 One consequence of setting the override, worth knowing before it surprises
 anybody: with the reported angle pinned, the runtime's auto-tilt driver never
 sees its command obeyed, so it keeps re-issuing
-`XamNuiCameraElevationSetAngle` (8 commands in 180 s at -12, 5 at +27, 6 with
-no override, measured before xenia handed the remembered floor back; with it,
+`XamNuiCameraElevationSetAngle` (8-9 commands in 180 s at -12, 9 on
+2026-09-29, 5 at +27, 6 with no override, measured before xenia handed the
+remembered floor back; with it,
 6 in 180 s at -12, three of them the framing's repeated +22; see "The block's
 tail: the remembered floor"). That is harmless on a replay, where the backend
 only records the requests. The override is a replay and diagnostic tool and
@@ -1275,10 +1283,13 @@ depth stream, `--nui_tilt_override=<deg>` fixes the reported tilt (a replay and
 diagnostic tool -- see "The tilt status block"), `--nui_allow_tilt=false`
 ignores tilt requests and `--nui_accelerometer=false` stops the Kinect backend
 reading the sensor's accelerometer (see "Where the angle comes from").
-`--nui_guide_gesture=false` stops xam watching for the Kinect Guide gesture
+`--nui_guide_gesture=false` stops xam watching for the Kinect Guide gesture,
+and `--nui_guide_arm=either` lets the right arm make it as well as the left
 (see "The Kinect Guide"). `--nui_log_play_frames=<N>` logs what the title's own
 tracker finds during play, every N-th skeleton frame (see "Logging what the
-title sees during play").
+title sees during play"). `--allow_avatar_initialization=true`, xam's avatar
+flag rather than a Kinect one, is what lets the games follow the body (see
+"Playing").
 
 The depth preview overlay also carries two status lines read out of the kernel
 state: a camera line with the frame and request counters, and a `Tracker:` line
@@ -1363,6 +1374,20 @@ What to tell a user setting one up, then:
   dead, and (Y) at the title's auto-tilt hint turns its searches off.
 * **No gesture is needed and no prompt is waited for.** The play-space page
   advances on its own dwell timer once the feed is bound.
+* **Turn the avatar system on to play the games:
+  `--allow_avatar_initialization=true`.** Without it `XamAvatarInitialize`
+  fails and the title shuts its avatar system straight down (open question
+  11). In session 10 (2026-09-29, the head at -7, the flag off) the runtime
+  saw every sideways step -- the play frames' hip moved between -1.07 and
+  +0.24 m -- yet the raft in River Rush did not steer, and a blank figure
+  stood where the player's avatar should be. In session 12 (the head at about
+  -10, the flag on) the user reported that the blank, semi-transparent avatar
+  on the raft moved with them, that the raft steered with sideways steps and
+  that everything went well; the game saved too. Rally Ball was not reached:
+  the session ended early because the Kinect Guide opened by accident (see
+  "The Kinect Guide"). Why the flag matters is **[inference]**: the title's
+  player pawn is built on an avatar skeletal mesh, whose bones exist only
+  once the avatar system has started.
 * **Sign a profile in if you want to save.** The title saves only to a
   signed-in profile: create or pick one in xenia's Profiles menu, and the game
   then picks the hard drive by itself (`XamShowNuiDeviceSelectorUI`, which
@@ -1393,16 +1418,22 @@ row mirror (see "Pixel format").
 #### The Kinect Guide
 
 On a console, the Kinect Guide is the system's own HUD over a Kinect title,
-and a player brings it up with the **guide gesture**: one arm held straight out
-to the side and down at about 45 degrees, the other hand at the side, for about
-a second. Kinect Adventures teaches it on its "GUIDE GESTURE ... TRY IT NOW!"
-page. xenia's xam watches for the gesture in the skeleton frames the title
-hands over with 0x2B002, and a completed gesture opens a minimal guide.
+and a player brings it up with the **guide gesture**: the **left** arm held
+straight out to the side and down at about 45 degrees, the right arm hanging
+at the side, held still for about a second **[from public Xbox 360
+documentation; the user confirms the one-arm form]**. Kinect Adventures teaches
+it on its "GUIDE GESTURE ... TRY IT NOW!" page. xenia's xam watches for the
+gesture in the skeleton frames the title hands over with 0x2B002, and a
+completed gesture opens a minimal guide.
 
 **The gesture.** `NuiGuideGesture` (`src/xenia/kernel/xam/nui_guide_gesture.h`)
-checks each tracked skeleton of each frame, and either arm can make the
-gesture. An arm counts on a frame when all of these hold:
+checks each tracked skeleton of each frame. With the guest's depth rows
+mirrored as the runtime expects (see "Pixel format"), the skeleton's left arm
+is the player's left: every gesture the user meant since session 7 was logged
+as the left arm. An arm counts on a frame when all of these hold:
 
+* It is the arm `nui_guide_arm` names: the left, as on the console, unless
+  that is set to `right` or `either`.
 * The shoulder-to-hand vector lies between `nui_guide_angle_min` and
   `nui_guide_angle_max` degrees from straight down. Down is the frame's
   gravity axis: the reverse of the floor plane's normal when the tracker has
@@ -1413,25 +1444,129 @@ gesture. An arm counts on a frame when all of these hold:
   60 degrees of the body's outward axis, so a hand pointed at the sensor does
   not count.
 * The arm's shoulder, elbow and hand are tracked, not just inferred.
-* The other arm is not in the band itself, and the other hand is below the hip
-  centre. So both arms held out together do not count, and neither does a hand
-  raised to steer the cursor.
+* The other arm hangs at the side: its shoulder-to-hand vector is at most
+  `nui_guide_rest_angle_max` degrees from straight down, it is not in the band
+  itself, and its hand is below the hip centre. So both arms held out together
+  do not count, whatever the band makes of the second one, and neither does a
+  hand raised to steer the cursor.
+* While a hold is under way, the body is still: the hand, measured from its
+  shoulder, stays within **0.10 m** of where it was when the hold began, and
+  the hip centre within **0.15 m** of where it was. A frame that has moved
+  further counts as off-pose. So a player who steps, leans into a turn or
+  swings an arm through the band during a game does not hold the gesture,
+  however like it the pose looks for a moment.
 
 The pose has to be held for `nui_guide_hold_ms`, and a stretch of missed or
-off-pose frames longer than `nui_guide_gap_ms` starts the hold again. An arm
+off-pose frames longer than `nui_guide_gap_ms` ends the hold; the next frame in
+the pose starts a new one, from wherever the hand and the hip then are. An arm
 that has completed the gesture counts again only after it has been *seen* out
 of the band for longer than the gap tolerance. A tracking flicker or a pause in
 the frame feed does not count as leaving.
+
+**Why the gesture is this strict.** Until 2026-09-29 either arm could make it,
+the other arm only had to be out of the band, and nothing looked at movement.
+That opened the guide by accident in the middle of the games: five times in
+session 7 (three left arm, two right) and twice in River Rush in session 12
+(`play_12`, both left arm), where the user confirmed that neither was meant.
+The user saw it open with both hands out at about 45 degrees; the one play
+frame logged before the second opening (frame 3750) has the left hand about
+45 degrees out and the right hanging about 9 degrees from vertical, with the
+player leaning, so the pose alone, caught for a second in a game, can look
+like the gesture. Every gesture on record that was meant, from
+`user_record_1`'s tutorial page on, was made with the left arm.
+
+The limits come from the trace (below), recorded on 2026-09-29 by replaying
+both recordings on the build that added it, which still had the old rules:
+`play_12.xdepth` twice (`--nui_tilt_override=-11`, the avatar flag on) and
+`user_record_1.xdepth` once (`-9`).
+
+| | accidental (`play_12`, 5 completions) | deliberate (`user_record_1`, 3) |
+|---|---|---|
+| arm | left 4, right 1 | left 3 |
+| other arm, degrees from straight down | 22.4-36.8 (left-arm holds, first second) | 6.7-13.6 (16.6 at most while the arm was held on afterwards) |
+| hip centre moved in the first second | 0.20-0.30 m, past 0.15 m after 0.34-0.61 s | 0.02-0.08 m |
+| trunk lean | 4-22 degrees | 6-9 degrees |
+| arm angle, held | 30-45 degrees, 1.0-2.6 s | 30-59 degrees, 1.3-6.4 s |
+
+The other arm's angle is what tells the two apart, so
+`nui_guide_rest_angle_max` defaults to 20, between them: 6 degrees above the
+deliberate gestures (3 above the arm held on afterwards), and below every
+frame of the first second of the accidental left-arm holds. Replaying the
+three logs' traces with only the arm and rest rules, none of the accidental
+holds lasts longer than 0.22 s at 20 (0.58 s at 25), and every deliberate one
+completes. Stillness is the second line: the hip passed 0.15 m in every
+accidental hold. The hand's own limit keeps a hand that sweeps through the
+band from completing, but the accidental holds' hands stayed within 0.07 m in
+two of them, so it is not what stops those. The band and the hold time are
+unchanged: both kinds sit low in the band and last well over a second. The
+lean separates the two as well, but no rule reads it.
 
 **The cvars** are all in the Kinect category:
 
 | cvar | default | what it does |
 |---|---|---|
 | `nui_guide_gesture` | true | false means xam never looks for the gesture |
+| `nui_guide_arm` | left | the arm that makes it: `left`, `right` or `either`; any other value logs one Warning and means `left` |
 | `nui_guide_angle_min` | 30 | the lowest angle from straight down, in degrees |
 | `nui_guide_angle_max` | 60 | the highest angle from straight down, in degrees |
+| `nui_guide_rest_angle_max` | 20 | the other arm's highest angle from straight down, in degrees |
 | `nui_guide_hold_ms` | 1000 | how long the pose must be held |
 | `nui_guide_gap_ms` | 200 | the gap tolerance; values below 50 count as 50 |
+
+The other thresholds are constants of `NuiGuideGesture`: the 0.9 extension
+(`kMinimumExtension`), the 60-degree heading (`kMinimumSidewaysFraction`, its
+cosine) and the stillness limits, 0.10 m for the hand and 0.15 m for the hip
+(`kMaximumHandMovement`, `kMaximumHipMovement`).
+
+**The trace.** With `--nui_log_messages=true` and Debug logging
+(`--log_level=3`), xam logs what the recogniser measured: one line for each
+arm of each tracked skeleton on every frame on which that arm is in the band,
+or its hold starts, breaks or completes. Nothing is logged for an arm that is
+out of the band with nothing happening to its hold, so a run without the
+gesture logs few of these lines.
+
+```
+NUI: guide trace frame 1610: id 70 left arm: angle 30.0 extension 1.00 sideways 0.99 other arm 13.6 other hand -0.284 lean 7.1 hand moved 0.000 hip moved 0.000 held 0 ms; fails none; hold started
+NUI: guide trace frame 1630: id 70 left arm: angle 36.2 extension 1.00 sideways 1.00 other arm 11.5 other hand -0.282 lean 7.6 hand moved 0.072 hip moved 0.041 held 1016 ms; fails none; completed; disarmed
+NUI: guide trace frame 3346: id 15 left arm: angle 31.9 extension 0.97 sideways 0.97 other arm 21.3 other hand -0.352 lean 9.3 hand moved nan hip moved nan held 0 ms; fails other-arm-at-rest
+```
+
+The first two are the deliberate gesture on `user_record_1`'s tutorial page;
+the third is River Rush on `play_12`, four seconds before the moment where
+the old rules opened the guide.
+
+* `frame` is the HUD skeleton frame's number, the one the `HUD skeleton frame`
+  and `play frame` lines count; `id` is the skeleton's tracking id, then the
+  arm the line is about.
+* `angle` is the arm's shoulder-to-hand angle from straight down, in degrees
+  (the band is 30-60); `extension` the hand's distance from the shoulder as a
+  fraction of the arm's length (at least 0.9); `sideways` the cosine of the
+  arm's heading from the body's outward axis, seen from above (at least 0.5,
+  and `nan` for an arm pointing straight down).
+* `other arm` is the other arm's angle from straight down (at most
+  `nui_guide_rest_angle_max`), and `other hand` the other hand's height above
+  the hip centre along gravity, in metres (it must be negative).
+* `lean` is the trunk's lean from vertical, hip centre to shoulder centre, in
+  degrees. No rule reads it; it is there because leaning is what a player in a
+  game does and a player making the gesture does not.
+* `hand moved` and `hip moved` are how far the hand, measured from its
+  shoulder, and the hip centre are from where they were when the hold began,
+  in metres (at most 0.10 and 0.15), and `nan` without a hold. `held` is how
+  long the hold has lasted, in milliseconds.
+* `fails` lists the rules the frame broke for the arm, or says `none` when it
+  qualified: `seen` (the frame does not show the arm), `angle`, `extension`,
+  `sideways`, `tracked` (a joint of the arm is only inferred), `arm` (not the
+  arm `nui_guide_arm` names), `other-arm-out-of-band`, `other-arm-at-rest`,
+  `other-hand-lowered`, `hand-still` and `hip-still`.
+* Last come what happened to the hold: `hold broken` (the gap tolerance went
+  by without a qualifying frame), `hold started`, `completed`, and `disarmed`
+  while an arm that has completed waits to be seen out of the band.
+
+A value the frame does not show reads `nan`. A guide opening shows as about 30
+lines of `fails none` for one arm, from a `hold started` to a `completed`, with
+`held` reaching 1000; a near miss as a run that ends in `hold broken` first.
+The rule that stopped it is in the `fails` of the lines after its last
+`fails none`.
 
 **Opening.** When a player completes the gesture while the guide is closed,
 the guide opens for that player:
@@ -1505,12 +1640,28 @@ Nothing else closes the guide, apart from the title ending.
 * `XamShowNuiGuideUI` is still a stub. Kinect Adventures reaches it only from
   its own script; `play_7` called it once, as `(0, 255)`.
 
-**What a replay shows.** Take `user_record_1.xdepth`, the recording of the live
-session, with `--nui_tilt_override=-9`:
+**What a replay shows.** Take `play_12.xdepth`, session 12's recording, with
+`--nui_tilt_override=-11 --allow_avatar_initialization=true` and a profile
+signed in (without one the title stops at its SIGN IN? prompt, while the
+recorded player goes on moving through the game). On the old rules the guide
+opened in River Rush at 186.9 s and 211.4 s (`t9i-replay12`, at -10), as it
+did live. Now River Rush runs from about 170 s until the recorded player
+leaves the view at about 217 s, where the title pauses itself, and the guide
+never opens: at 182.8-188.1 s and 208.3-213.1 s the trace shows the left arm
+in the band on 116 frames, of which 109 fail `other-arm-at-rest` and the other
+7 start three holds that end in less than 0.3 s. Without a profile, the old
+rules completed one accidental hold in a 240 s run and four in a 320 s run;
+the new ones complete none in 320 s.
+
+Take `user_record_1.xdepth`, the recording of the live session, with
+`--nui_tilt_override=-9`:
 
 * At about 109 s the player holds the gesture on the title's GUIDE GESTURE
   page, and the guide opens over it.
-* At about 113 s the same player's gesture closes it.
+* At about 113-115 s the same player's gesture closes it. The arm is still
+  rising when its hold begins, so the stillness rule starts the hold again
+  once it settles, and the close can come a second or two later than it did
+  before (115.3 s on 2026-09-29).
 * The title goes on to its START page, and its own hand cursor comes back.
 * At about 166 s the player makes the gesture again, and the guide opens a
   second time.
@@ -1676,8 +1827,8 @@ of them is a committed log line or the screen:
    is probed at state 4 again rather than at 2, so the runtime runs its
    configuration and builds its depth table a second time.
 6. **The first `NUI: XamNuiCameraRememberFloor` line follows the start-up
-   `XamNuiCameraElevationSetAngle(-25)`** (`d` about 1430), and after it the
-   driver neither searches nor steps up: the start-up `0` and the `+4` and
+   `XamNuiCameraElevationSetAngle(-25)`** (`d` about 1400-1500), and after it
+   the driver neither searches nor steps up: the start-up `0` and the `+4` and
    `+12` of the no-floor branch are gone (see "The block's tail: the
    remembered floor"). The framing's `+22`, -12 + 34.2 for a head cut off at
    the top, can still repeat, as it did before the floor was handed back.
@@ -1706,7 +1857,9 @@ joints with their depth, the floor plane, and the player mask, the silhouette
 of whoever is tracked. The runtime hands the same things to xam with message
 0x2B002 (see "Message table"), so xenia can show what the title is being given
 without touching the title. When a game does not read a movement, this is the
-log that says whether the runtime saw it.
+log that says whether the runtime saw it. The Kinect Guide's recogniser keeps a
+trace of its own, at Debug with `--nui_log_messages=true` (see "The Kinect
+Guide").
 
 `--nui_log_play_frames=<N>` (default 0, which is off) logs, on every N-th
 0x2B002 frame, at Info, one group of lines; 30 is about one group a second.
@@ -2156,7 +2309,10 @@ the title; each is a place where the evidence runs out.
     avatar, asks for assets (`XamAvatarGetAssetsResultSize` answers 0/0,
     `XamAvatarGetAssets` fails) and carries on without faulting, so the avatar
     is cosmetic for this title's menus: the hand cursor never depended on it
-    (item 10). A real avatar needs the console's asset packages --
+    (item 10). The games are another matter: River Rush steered only with the
+    flag on (sessions 10 and 12, see "Playing"), where a blank avatar stands
+    in, so the flag is needed to play even without assets. A real avatar
+    needs the console's asset packages --
     meshes, textures and animations that are system content xenia does not
     ship -- delivered in the binary format the title's own statically linked
     avatar library parses, through the twelve exports this title imports

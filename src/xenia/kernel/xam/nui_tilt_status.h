@@ -231,8 +231,9 @@ struct NuiRememberedFloor {
 // pair would go on describing the old place until the tracker fitted a floor
 // again: the runtime would aim for a floor at the old height and publish a
 // floor clip plane where the floor no longer is. A console presumably makes
-// the runtime search again after such a move (bit 0x10 of the block's flags
-// word forces a search, 0x82d2cdf0); xenia has nothing that notices one.
+// the runtime search again after such a move (bit 0x10 of the block's
+// status_flags, +0x2C, forces a search, 0x82d2cdf0); xenia has nothing that
+// notices one.
 inline bool FillNuiTiltStatusFloor(const NuiRememberedFloor& floor,
                                    X_NUI_TILT_STATUS* block) {
   const std::array<float, 4>& plane = floor.plane;

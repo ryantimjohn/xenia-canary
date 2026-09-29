@@ -77,6 +77,23 @@ TEST_CASE("The tilt status block is laid out the way the driver reads it",
   CHECK(offsetof(X_NUI_TILT_STATUS, status_flags) == 0x2C);
 }
 
+TEST_CASE("The tilt status block's tail sits where the runtime reads it",
+          "[nui][messages]") {
+  // The runtime reads the tail back as the floor it remembered: the plane's d
+  // at +0x3C (0x82d2c71c, 0x82d2ca9c, 0x82d2ce9c, 0x82d2defc), the whole
+  // plane as two doublewords from +0x30 (0x82d2d584, 0x82d2d588), a flags
+  // word at +0x40 (0x82d2cd20), and the accelerometer of the moment the floor
+  // was remembered from +0x44 (0x82d2c4f4 reads +0x48, 0x82d2c514 +0x4C).
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_plane) == 0x30);
+  CHECK(sizeof(X_NUI_TILT_STATUS::floor_plane) == 16);
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_flags) == 0x40);
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_accel_x) == 0x44);
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_accel_y) == 0x48);
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_accel_z) == 0x4C);
+  CHECK(offsetof(X_NUI_TILT_STATUS, floor_accel_z) + sizeof(int32_t) ==
+        sizeof(X_NUI_TILT_STATUS));
+}
+
 TEST_CASE("NuiMsg2B002 parses the header Kinect Adventures sends",
           "[nui][messages]") {
   // The first 32 bytes of the buffer, byte for byte as the kernel's hex dump

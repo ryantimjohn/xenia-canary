@@ -145,11 +145,16 @@ constexpr uint32_t kNuiTiltStatusSignature = 0x58745373;
 // The tilt-status block, as the runtime's auto-tilt driver at 0x82d2dd3c uses
 // it. The caller fills in the first two fields; xam writes the whole 0x50
 // bytes back and re-stamps those two with the same constants, so the caller
-// sees the values it wrote (FillNuiTiltStatus in nui_tilt_status.h). The three
-// accelerometer longs and the flags word are what the caller reads back for
-// itself. The field names are the driver's own reading of them: it takes
+// sees the values it wrote (FillNuiTiltStatus in nui_tilt_status.h). The
+// runtime reads everything from +0x20 on back out: the three accelerometer
+// longs and the flags word say where the sensor is now, and the tail from
+// +0x30 hands back the floor the title last gave XamNuiCameraRememberFloor,
+// with the accelerometer as it was when it did (FillNuiTiltStatusFloor). The
+// field names are the runtime's own reading of them: it takes
 // atan2(accel_z, accel_y) for the elevation, so +0x24 is the leg that carries
-// the cosine of the tilt and +0x28 the leg that carries the sine.
+// the cosine of the tilt and +0x28 the leg that carries the sine. No console
+// has been seen to fill the tail; its layout is what the runtime's dozen and
+// more reads of it agree on.
 struct X_NUI_TILT_STATUS {
   xe::be<uint32_t> cb_size;    // +0x00, 0x50
   xe::be<uint32_t> signature;  // +0x04, 'XtSs'
@@ -160,7 +165,24 @@ struct X_NUI_TILT_STATUS {
   xe::be<int32_t> accel_y;        // +0x24
   xe::be<int32_t> accel_z;        // +0x28
   xe::be<uint32_t> status_flags;  // +0x2C
-  uint8_t reserved1[0x20];        // +0x30
+  // The remembered floor, exactly as XamNuiCameraRememberFloor received it:
+  // the unit normal's a, b and c, then d, the sensor's height above the floor
+  // in millimetres. The runtime's tilt target (0x82d2c71c), its search
+  // (0x82d2ca9c), its start (0x82d2ce9c) and its poll (0x82d2defc) all branch
+  // on d being zero, which means "no floor"; the frame path publishes the
+  // plane as the frame's floor when the tracker sees none (0x82d2d584), and
+  // the framing hands it to the player-extents routine 0x82d49940.
+  xe::be<float> floor_plane[4];  // +0x30
+  // Bit 0 makes the runtime's tilt call give up with 5 before it does
+  // anything (0x82d2cd20), presumably "auto-tilt is off". xenia writes 0.
+  xe::be<uint32_t> floor_flags;  // +0x40
+  // The accelerometer of the moment the floor was remembered, in the encoding
+  // and scale of +0x20..+0x28: 0x82d2c4f4 and 0x82d2c514 take atan2(+0x4C,
+  // +0x48), and 0x82d2d5ac, 0x82d2e180 and 0x82d2e624 pass all three on by
+  // address.
+  xe::be<int32_t> floor_accel_x;  // +0x44
+  xe::be<int32_t> floor_accel_y;  // +0x48
+  xe::be<int32_t> floor_accel_z;  // +0x4C
 };
 static_assert(sizeof(X_NUI_TILT_STATUS) == 0x50, "Size matters");
 static_assert(offsetof(X_NUI_TILT_STATUS, cb_size) == 0x00,
@@ -175,6 +197,19 @@ static_assert(offsetof(X_NUI_TILT_STATUS, accel_z) == 0x28,
               "accel_z carries the sine leg of the tilt");
 static_assert(offsetof(X_NUI_TILT_STATUS, status_flags) == 0x2C,
               "the flags word follows the three accelerometer legs");
+static_assert(offsetof(X_NUI_TILT_STATUS, floor_plane) == 0x30,
+              "the remembered floor plane follows the flags word");
+static_assert(sizeof(X_NUI_TILT_STATUS::floor_plane) == 0x10,
+              "the remembered floor plane is four floats");
+static_assert(offsetof(X_NUI_TILT_STATUS, floor_flags) == 0x40,
+              "the floor's flags word follows the plane");
+static_assert(offsetof(X_NUI_TILT_STATUS, floor_accel_x) == 0x44,
+              "the remembered accelerometer follows the floor's flags word");
+static_assert(offsetof(X_NUI_TILT_STATUS, floor_accel_y) == 0x48,
+              "floor_accel_y carries the remembered cosine leg");
+static_assert(offsetof(X_NUI_TILT_STATUS, floor_accel_z) == 0x4C,
+              "floor_accel_z carries the remembered sine leg and ends the "
+              "block");
 
 // Payloads of the identity messages, which the NUI runtime sends while it
 // brings up player recognition.

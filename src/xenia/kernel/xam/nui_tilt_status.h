@@ -10,9 +10,11 @@
 #ifndef XENIA_KERNEL_XAM_NUI_TILT_STATUS_H_
 #define XENIA_KERNEL_XAM_NUI_TILT_STATUS_H_
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/nui/nui_accelerometer.h"
@@ -75,10 +77,60 @@ constexpr double kNuiTiltRadiansPerDegree = 3.14159265358979323846 / 180.0;
 // here says "cannot get there, stop asking", and xenia sets neither.
 constexpr uint32_t kNuiTiltBlockMoving = 0x3;
 
-// Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor at the
-// given angle. FillNuiTiltStatusLegs is the part shared with
-// FillNuiTiltStatusFromGravity below: it writes the block for a gravity whose
-// legs along the sensor's up axis and line of sight, in g, are given.
+// The three accelerometer longs of the block, +0x20..+0x28, in its own
+// encoding and scale. They are a type of their own because the block carries
+// them twice: once for where the sensor is now, and once in its tail for
+// where it was when the title last remembered the floor.
+struct NuiTiltStatusLegs {
+  int32_t x = 0;
+  int32_t y = 0;
+  int32_t z = 0;
+};
+
+// The legs for a gravity whose components along the sensor's up axis and its
+// line of sight, in g, are given. The sideways leg stays zero (see
+// NuiTiltStatusLegsFromGravity).
+inline NuiTiltStatusLegs NuiTiltStatusLegsForGravityLegs(double cosine_leg,
+                                                         double sine_leg) {
+  NuiTiltStatusLegs legs;
+  legs.y = static_cast<int32_t>(
+      std::lround(static_cast<double>(kNuiTiltGravity) * cosine_leg));
+  legs.z = static_cast<int32_t>(
+      std::lround(static_cast<double>(kNuiTiltGravity) * sine_leg));
+  return legs;
+}
+
+// The legs of a sensor at the given angle.
+inline NuiTiltStatusLegs NuiTiltStatusLegsForAngle(int32_t degrees) {
+  const double radians =
+      static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
+  return NuiTiltStatusLegsForGravityLegs(std::cos(radians), std::sin(radians));
+}
+
+// The legs of a gravity vector the sensor's accelerometer measured (xyz in g
+// on the host runtime's axes; see nui_accelerometer.h), for a sensor whose
+// real position is known rather than assumed. They are the up-pointing ones
+// NuiTiltStatusLegsForAngle gives, so the host's down-pointing y leg is
+// negated and its z leg takes the same sign the elevation does: the driver's
+// atan2(accel_z, accel_y) is then exactly
+// xe::nui::AccelerometerElevationDegrees of the reading, and the block and
+// the reported angle agree. The reading's own length is kept, as a real
+// sensor's would be; only the ratio of the legs means anything to the
+// driver. The x leg stays zero, as it does for an angle. The tilt driver
+// ignores it, but the gravity axis the title builds from the block,
+// normalize(-x, y, z), does not, and which way the guest counts a sideways
+// roll is not known; a wrong guess would lean every skeleton the wrong way,
+// where zero leaves the axis upright across the sensor.
+inline NuiTiltStatusLegs NuiTiltStatusLegsFromGravity(const float* xyz) {
+  return NuiTiltStatusLegsForGravityLegs(
+      -static_cast<double>(xyz[1]),
+      static_cast<double>(xe::nui::kAccelerometerElevationSign * xyz[2]));
+}
+
+// Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor whose
+// accelerometer legs are given. FillNuiTiltStatus and
+// FillNuiTiltStatusFromGravity below are this for an angle and for a
+// measured reading.
 //
 // The NUI runtime's auto-tilt driver does not believe the angle it is told:
 // it works out where the camera is pointing from the block's accelerometer,
@@ -99,15 +151,16 @@ constexpr uint32_t kNuiTiltBlockMoving = 0x3;
 // block can tell it to stop, because no known flag means that. The Kinect
 // backend is what keeps that bounded: it drops a repeat of the target it
 // last gave the motor until the motor has had a few seconds to get there.
-// Both reserved regions are cleared, because the caller's block is a stack
-// buffer it only fills the first two fields of.
+// The reserved region and the floor tail are cleared, because the caller's
+// block is a stack buffer it only fills the first two fields of; the tail is
+// FillNuiTiltStatusFloor's to write afterwards, when there is a floor.
 //
 // The whole 0x50 bytes are written; the caller's cb_size is not consulted and
 // nothing is left as the caller wrote it. The block must not be null - every
 // caller checks that before it calls, because a null there is a caller that
 // has nothing to fill.
-inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
-                                  double sine_leg, bool moving) {
+inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block,
+                                  const NuiTiltStatusLegs& legs, bool moving) {
   std::memset(block, 0, sizeof(*block));
   // Re-stamped rather than left at the zero the memset just wrote: these are
   // the two constants every observed caller puts in the block before the call
@@ -116,11 +169,9 @@ inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
   block->cb_size = kNuiTiltStatusSize;
   block->signature = kNuiTiltStatusSignature;
 
-  block->accel_x = 0;
-  block->accel_y = static_cast<int32_t>(
-      std::lround(static_cast<double>(kNuiTiltGravity) * cosine_leg));
-  block->accel_z = static_cast<int32_t>(
-      std::lround(static_cast<double>(kNuiTiltGravity) * sine_leg));
+  block->accel_x = legs.x;
+  block->accel_y = legs.y;
+  block->accel_z = legs.z;
   // Not kNuiTiltStatusBusy or kNuiTiltStatusOk: this is the block's own flags
   // word, whose bits are not the ones XamNuiCameraElevationGetAngle reports.
   block->status_flags = moving ? kNuiTiltBlockMoving : 0;
@@ -130,32 +181,74 @@ inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block, double cosine_leg,
 // its motor is still on its way.
 inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees,
                               bool moving = false) {
-  const double radians =
-      static_cast<double>(degrees) * kNuiTiltRadiansPerDegree;
-  FillNuiTiltStatusLegs(block, std::cos(radians), std::sin(radians), moving);
+  FillNuiTiltStatusLegs(block, NuiTiltStatusLegsForAngle(degrees), moving);
 }
 
-// Fills the same block from a gravity vector the sensor's accelerometer
-// measured (xyz in g on the host runtime's axes; see nui_accelerometer.h),
-// for a sensor whose real position is known rather than assumed. The block's
-// legs are the up-pointing ones FillNuiTiltStatus writes, so the host's
-// down-pointing y leg is negated and its z leg takes the same sign the
-// elevation does: the driver's atan2(accel_z, accel_y) is then exactly
-// xe::nui::AccelerometerElevationDegrees of the reading, and the block and
-// the reported angle agree. The reading's own length is kept, as a real
-// sensor's would be; only the ratio of the legs means anything to the driver.
-// The x leg stays zero, as FillNuiTiltStatus leaves it. The tilt driver
-// ignores it, but the gravity axis the title builds from the block,
-// normalize(-x, y, z), does not, and which way the guest counts a sideways
-// roll is not known; a wrong guess would lean every skeleton the wrong way,
-// where zero leaves the axis upright across the sensor.
+// The same block from a gravity vector the sensor's accelerometer measured
+// (see NuiTiltStatusLegsFromGravity).
 inline void FillNuiTiltStatusFromGravity(X_NUI_TILT_STATUS* block,
                                          const float* xyz,
                                          bool moving = false) {
-  FillNuiTiltStatusLegs(
-      block, -static_cast<double>(xyz[1]),
-      static_cast<double>(xe::nui::kAccelerometerElevationSign * xyz[2]),
-      moving);
+  FillNuiTiltStatusLegs(block, NuiTiltStatusLegsFromGravity(xyz), moving);
+}
+
+// A floor the title handed XamNuiCameraRememberFloor, with what the block
+// said about the sensor when it did.
+struct NuiRememberedFloor {
+  // The plane as the export received it (DecodeNuiFloorPlane): the unit
+  // normal's three components, then the sensor's height above the floor in
+  // millimetres, where the HUD skeleton frame carries metres. All zeros
+  // until the title has remembered a floor.
+  std::array<float, 4> plane = {};
+  // The export's third argument, whose meaning is not known.
+  uint32_t flag = 0;
+  // The accelerometer legs the block would have carried at that moment, or
+  // nothing when the sensor's angle could not be read then.
+  std::optional<NuiTiltStatusLegs> legs;
+};
+
+// Writes the tail of the block (+0x30..+0x4C) from a remembered floor, the
+// way the NUI runtime reads it back: the plane as it was received, d in
+// millimetres - the runtime aims from d with millimetre constants, and the
+// same floor in metres would aim it 17-21 degrees above level - then a
+// flags word of zero, then the legs of the moment the floor was remembered.
+// Nothing before +0x30 is touched, so the call goes after one of the fills
+// above. Returns false and writes nothing, which leaves the tail as the fill
+// cleared it, when there is no floor the runtime could aim from: no legs, or
+// a d that is not a finite, positive height, or a plane that is not finite.
+// A d of zero is the runtime's own "no floor", which is what it sees from a
+// block with a clear tail.
+//
+// The tail holds the plane and the legs as one pair, and nothing here checks
+// that they still describe the room. The runtime aims from d as it stands,
+// and by its reading of the two accelerometers it turns the plane through the
+// difference between the tail's legs and the block's before it publishes it
+// (0x82d2d540), which is right for a head that the motor or a hand has
+// tilted. The pair stays fresh only because the title remembers the floor
+// again whenever its tracker has held one steady for a while, and on every
+// poll of a search: 700-2,500 times a session. If the stand were moved -
+// raised, lowered, or set down at a slant - while no floor was in view, the
+// pair would go on describing the old place until the tracker fitted a floor
+// again: the runtime would aim for a floor at the old height and publish a
+// floor clip plane where the floor no longer is. A console presumably makes
+// the runtime search again after such a move (bit 0x10 of the block's flags
+// word forces a search, 0x82d2cdf0); xenia has nothing that notices one.
+inline bool FillNuiTiltStatusFloor(const NuiRememberedFloor& floor,
+                                   X_NUI_TILT_STATUS* block) {
+  const std::array<float, 4>& plane = floor.plane;
+  if (!floor.legs || !std::isfinite(plane[0]) || !std::isfinite(plane[1]) ||
+      !std::isfinite(plane[2]) || !std::isfinite(plane[3]) ||
+      plane[3] <= 0.0f) {
+    return false;
+  }
+  for (size_t i = 0; i < plane.size(); ++i) {
+    block->floor_plane[i] = plane[i];
+  }
+  block->floor_flags = 0u;
+  block->floor_accel_x = floor.legs->x;
+  block->floor_accel_y = floor.legs->y;
+  block->floor_accel_z = floor.legs->z;
+  return true;
 }
 
 }  // namespace xam

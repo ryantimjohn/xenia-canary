@@ -196,6 +196,17 @@ DECLARE_XAM_EXPORT1(XamNuiSkeletonGetBestSkeletonIndex, kNone, kStub);
 // "PRESS (X) ... TO LAUNCH THE KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint.
 // On a console that is the motor being driven into its end stop over and over.
 //
+// The block's tail hands back the floor the title last remembered
+// (XamNuiCameraRememberFloor below), and the driver's targets depend on it.
+// Its target routine (0x82d2c6f8) branches on the tail's d: with a floor it
+// aims absolutely, the top of its view on the head of a 1.8 m player 2.2 m
+// away, and never searches again; with a d of zero it sweeps the motor
+// blind, from -25 up in steps of ten while the head reads below level, and
+// then adds +4 or +8 to a base the moving bits keep resetting to zero. A
+// tail of zeros is what gave Kinect Adventures its endless searches and its
+// +4, +8, +12 and +16 degree targets, which put a standing player's feet out
+// of view.
+//
 /* Notes:
    - Used by XamNuiCameraElevationGetAngle, and XamNuiCameraSetFlags
    - if it returns anything greater than -1 then both above functions continue
@@ -211,8 +222,8 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(
     return X_E_DEVICE_NOT_CONNECTED;
   }
   int32_t degrees = 0;
-  const X_RESULT result = nui_state()->GetTiltDegrees(&degrees);
-  if (!XSUCCEEDED(result)) {
+  NuiTiltStatusLegs legs;
+  if (!nui_state()->GetTiltStatusLegs(&legs, &degrees)) {
     // A sensor whose angle xenia cannot read is, as far as the block goes, a
     // sensor that is not there: nothing is written and the caller keeps what
     // it put in the block itself.
@@ -224,14 +235,11 @@ dword_result_t XamNuiCameraTiltGetStatus_entry(
   // block is made from the angle, as the backend reported it just above.
   // Either way a motor still on its way says so, so that the driver waits
   // for the move instead of judging an angle the head has not reached yet.
+  // Then the tail gets the remembered floor, when there is one the driver
+  // can aim from; otherwise it stays as the fill cleared it.
   if (block_ptr) {
-    const bool moving = nui_state()->IsTiltMotorMoving();
-    float gravity[3];
-    if (nui_state()->GetGravityVector(gravity)) {
-      FillNuiTiltStatusFromGravity(block_ptr, gravity, moving);
-    } else {
-      FillNuiTiltStatus(block_ptr, degrees, moving);
-    }
+    FillNuiTiltStatusLegs(block_ptr, legs, nui_state()->IsTiltMotorMoving());
+    FillNuiTiltStatusFloor(nui_state()->remembered_floor(), block_ptr);
     LogNuiTiltStatus(degrees, block_ptr->accel_y, block_ptr->accel_z);
   }
   return X_ERROR_SUCCESS;
@@ -323,9 +331,10 @@ DECLARE_XAM_EXPORT1(XamNuiCameraAdjustTilt, kNone, kStub);
 // hold the floor plane as four big-endian floats (see DecodeNuiFloorPlane), and
 // the third argument is the word at r31+48 that the driver clears once it has
 // made the call. Taking none, as this stub did, ignored all three. What the
-// word means is not known; xenia records it and the plane, logs them, and
-// answers as it did, because handing the floor back to the tilt driver needs
-// the driver's reads of the tilt status block's tail understood first.
+// word means is not known; xenia logs it with the plane. The plane is kept,
+// with the accelerometer legs the tilt status block carries at this moment,
+// and XamNuiCameraTiltGetStatus hands both back in the block's tail, which
+// is where the runtime's tilt driver looks for the floor it remembered.
 dword_result_t XamNuiCameraRememberFloor_entry(qword_t plane_ab,
                                                qword_t plane_cd, dword_t flag) {
   std::array<float, 4> plane;
@@ -337,7 +346,7 @@ dword_result_t XamNuiCameraRememberFloor_entry(qword_t plane_ab,
   if (!nui_state()->IsDevicePresent()) {
     return X_E_DEVICE_NOT_CONNECTED;
   }
-  nui_state()->SetRememberedFloor(plane, flag);
+  nui_state()->RememberFloor(plane, flag);
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamNuiCameraRememberFloor, kNone, kStub);

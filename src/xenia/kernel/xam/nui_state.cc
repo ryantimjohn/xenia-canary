@@ -140,7 +140,10 @@ void NuiState::OnTitleTerminated() {
   identity_callback_.store(0, std::memory_order_relaxed);
   tilt_callback_.store(0, std::memory_order_relaxed);
   hud_initialized_.store(false, std::memory_order_relaxed);
-  SetRememberedFloor({}, 0);
+  {
+    std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
+    remembered_floor_ = NuiRememberedFloor();
+  }
   {
     std::lock_guard<std::mutex> lock(keep_alive_mutex_);
     keep_alive_ = NuiKeepAlive();
@@ -217,6 +220,16 @@ X_RESULT NuiState::GetTiltDegrees(int32_t* out_degrees) {
     return X_E_DEVICE_NOT_CONNECTED;
   }
   return X_ERROR_SUCCESS;
+}
+
+bool NuiState::GetTiltStatusLegs(NuiTiltStatusLegs* legs, int32_t* degrees) {
+  if (GetTiltDegrees(degrees) != X_ERROR_SUCCESS) {
+    return false;
+  }
+  float gravity[3];
+  *legs = GetGravityVector(gravity) ? NuiTiltStatusLegsFromGravity(gravity)
+                                    : NuiTiltStatusLegsForAngle(*degrees);
+  return true;
 }
 
 X_RESULT NuiState::SetTiltDegrees(int32_t degrees) {
@@ -872,21 +885,26 @@ NuiHudSkeletonFrame NuiState::GetHudSkeletonFrame() const {
   return hud_skeleton_frame_;
 }
 
-std::array<float, 4> NuiState::remembered_floor() const {
+NuiRememberedFloor NuiState::remembered_floor() const {
   std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
   return remembered_floor_;
 }
 
-uint32_t NuiState::remembered_floor_flag() const {
+void NuiState::RememberFloor(const std::array<float, 4>& plane, uint32_t flag) {
+  NuiRememberedFloor floor;
+  floor.plane = plane;
+  floor.flag = flag;
+  // Read outside the lock: the backend has locks of its own. A sensor whose
+  // angle cannot be read leaves the legs empty, and the plane is then kept
+  // but not handed back, since the runtime would pair it with a gravity of
+  // nothing.
+  NuiTiltStatusLegs legs;
+  int32_t degrees = 0;
+  if (GetTiltStatusLegs(&legs, &degrees)) {
+    floor.legs = legs;
+  }
   std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
-  return remembered_floor_flag_;
-}
-
-void NuiState::SetRememberedFloor(const std::array<float, 4>& plane,
-                                  uint32_t flag) {
-  std::lock_guard<std::mutex> lock(remembered_floor_mutex_);
-  remembered_floor_ = plane;
-  remembered_floor_flag_ = flag;
+  remembered_floor_ = floor;
 }
 
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {

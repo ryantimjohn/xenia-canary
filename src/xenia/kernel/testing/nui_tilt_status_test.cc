@@ -9,9 +9,12 @@
 
 #include "xenia/kernel/xam/nui_tilt_status.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <limits>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -43,7 +46,9 @@ void ReadingForElevation(double degrees, float* xyz) {
   xyz[2] = static_cast<float>(-std::sin(radians));
 }
 
-// How many bytes of the block's two reserved regions are not zero.
+// How many bytes of the block's reserved region and of its floor tail are not
+// zero. A fill clears both, and the tail stays clear until a remembered floor
+// is written into it.
 uint32_t ReservedBytesSet(const X_NUI_TILT_STATUS& block) {
   uint8_t bytes[sizeof(X_NUI_TILT_STATUS)];
   std::memcpy(bytes, &block, sizeof(bytes));
@@ -55,6 +60,44 @@ uint32_t ReservedBytesSet(const X_NUI_TILT_STATUS& block) {
     set += bytes[i] ? 1u : 0u;
   }
   return set;
+}
+
+// The elevation the runtime takes from the tail's accelerometer, the one of
+// the moment the floor was remembered: atan2(+0x4C, +0x48) (0x82d2c4f4 and
+// 0x82d2c514 read the two legs), in degrees as DriverMeasuredAngle has it.
+double DriverRememberedAngle(const X_NUI_TILT_STATUS& block) {
+  return std::atan2(static_cast<double>(block.floor_accel_z.get()),
+                    static_cast<double>(block.floor_accel_y.get())) *
+         (180.0 / 3.14159265358979323846);
+}
+
+// The tilt the runtime aims for once the block hands it a floor, its target
+// routine's floor branch (0x82d2c6f8, taken when +0x3C is not zero at
+// 0x82d2c71c): put the top of a 22.3654-degree half view (0x82018064) on
+// the head of a 1800 mm player (0x82018070) standing 2200 mm away (the
+// 1/2200 at 0x8201806c), with margin_mm to spare above the head, for a
+// sensor d millimetres above the floor. The result is rounded down after
+// adding the 0.5 at 0x82001178 and clamped to the motor's 27 degrees.
+int32_t DriverFloorTarget(const X_NUI_TILT_STATUS& block, double margin_mm) {
+  const double d = block.floor_plane[3].get();
+  const double degrees =
+      std::atan((margin_mm + 1800.0 - d) / 2200.0) * 57.2957763671875;
+  const auto target = static_cast<int32_t>(std::floor(degrees - 22.3654 + 0.5));
+  return target > 27 ? 27 : (target < -27 ? -27 : target);
+}
+
+// A floor the title's tracker could have fitted: a near-vertical unit normal
+// and the sensor d millimetres above the floor.
+std::array<float, 4> FloorPlane(float d) { return {0.05f, 0.99f, -0.07f, d}; }
+
+// A floor remembered with the plane given, while the block's accelerometer
+// described a sensor at the given angle.
+NuiRememberedFloor RememberedFloorAt(const std::array<float, 4>& plane,
+                                     int32_t degrees) {
+  NuiRememberedFloor floor;
+  floor.plane = plane;
+  floor.legs = NuiTiltStatusLegsForAngle(degrees);
+  return floor;
 }
 
 }  // namespace
@@ -283,6 +326,183 @@ TEST_CASE("The angle of a settled sensor is not a status word", "[nui][tilt]") {
     }
   }
   CHECK(angles_with_a_status_bit == 42u);
+}
+
+TEST_CASE("A floor is remembered with the legs the block carries",
+          "[nui][tilt]") {
+  // XamNuiCameraRememberFloor keeps the accelerometer legs the block would
+  // carry at that moment, and the runtime compares them with the block's own,
+  // so the two have to be one computation, for an angle and for a reading.
+  for (int32_t degrees = -27; degrees <= 27; ++degrees) {
+    X_NUI_TILT_STATUS block;
+    FillNuiTiltStatus(&block, degrees);
+    const NuiTiltStatusLegs legs = NuiTiltStatusLegsForAngle(degrees);
+    REQUIRE(legs.x == block.accel_x.get());
+    REQUIRE(legs.y == block.accel_y.get());
+    REQUIRE(legs.z == block.accel_z.get());
+
+    float reading[3];
+    ReadingForElevation(degrees + 0.3, reading);
+    FillNuiTiltStatusFromGravity(&block, reading);
+    const NuiTiltStatusLegs measured = NuiTiltStatusLegsFromGravity(reading);
+    REQUIRE(measured.x == block.accel_x.get());
+    REQUIRE(measured.y == block.accel_y.get());
+    REQUIRE(measured.z == block.accel_z.get());
+  }
+}
+
+TEST_CASE("The floor tail reaches the guest big-endian, d in millimetres",
+          "[nui][tilt]") {
+  // A plane exactly as XamNuiCameraRememberFloor decodes it, remembered while
+  // the sensor sat at -12 degrees, whose legs are 0, 960 and -204.
+  X_NUI_TILT_STATUS block;
+  FillNuiTiltStatus(&block, -12);
+  REQUIRE(FillNuiTiltStatusFloor(RememberedFloorAt(FloorPlane(1360.444f), -12),
+                                 &block));
+
+  const uint8_t expected_tail[0x20] = {
+      0x3D, 0x4C, 0xCC, 0xCD,  // +0x30 a = 0.05
+      0x3F, 0x7D, 0x70, 0xA4,  // +0x34 b = 0.99
+      0xBD, 0x8F, 0x5C, 0x29,  // +0x38 c = -0.07
+      0x44, 0xAA, 0x0E, 0x35,  // +0x3C d = 1360.444 mm
+      0x00, 0x00, 0x00, 0x00,  // +0x40 floor_flags = 0
+      0x00, 0x00, 0x00, 0x00,  // +0x44 floor_accel_x = 0
+      0x00, 0x00, 0x03, 0xC0,  // +0x48 floor_accel_y = 960
+      0xFF, 0xFF, 0xFF, 0x34,  // +0x4C floor_accel_z = -204
+  };
+  uint8_t bytes[sizeof(X_NUI_TILT_STATUS)];
+  std::memcpy(bytes, &block, sizeof(bytes));
+  for (size_t i = 0; i < sizeof(expected_tail); ++i) {
+    INFO("byte " << (0x30 + i));
+    CHECK(bytes[0x30 + i] == expected_tail[i]);
+  }
+
+  // The unit trap: the HUD skeleton frame carries the same floor in metres,
+  // 1.360444, and a tail holding that would aim the runtime 19 degrees up.
+  CHECK(block.floor_plane[3].get() == 1360.444f);
+  CHECK(block.floor_plane[3].get() != Approx(1.360444f));
+}
+
+TEST_CASE("The runtime aims from the tail's floor, not above level",
+          "[nui][tilt]") {
+  // With a floor handed back the runtime's target is absolute, for each of
+  // its three margins (the table at 0x8381e324: 0, 150 and 300 mm), where a
+  // tail of zeros made it sweep and then add +4 or +8 to a base of zero.
+  X_NUI_TILT_STATUS block;
+  FillNuiTiltStatus(&block, -12);
+  REQUIRE(FillNuiTiltStatusFloor(RememberedFloorAt(FloorPlane(1400.0f), -12),
+                                 &block));
+  CHECK(DriverFloorTarget(block, 0.0) == -12);
+  CHECK(DriverFloorTarget(block, 150.0) == -8);
+  CHECK(DriverFloorTarget(block, 300.0) == -5);
+
+  REQUIRE(FillNuiTiltStatusFloor(RememberedFloorAt(FloorPlane(1360.444f), -12),
+                                 &block));
+  CHECK(DriverFloorTarget(block, 0.0) == -11);
+  CHECK(DriverFloorTarget(block, 150.0) == -7);
+  CHECK(DriverFloorTarget(block, 300.0) == -4);
+
+  // The same floor in metres, the trap above, puts every target above level.
+  X_NUI_TILT_STATUS metres = block;
+  metres.floor_plane[3] = 1.360444f;
+  CHECK(DriverFloorTarget(metres, 0.0) == 17);
+  CHECK(DriverFloorTarget(metres, 150.0) == 19);
+  CHECK(DriverFloorTarget(metres, 300.0) == 21);
+}
+
+TEST_CASE("Writing the floor tail leaves the rest of the block alone",
+          "[nui][tilt]") {
+  // Everything before +0x30 is the fill's, the moving bits included.
+  X_NUI_TILT_STATUS plain;
+  X_NUI_TILT_STATUS with_floor;
+  FillNuiTiltStatus(&plain, 5, true);
+  FillNuiTiltStatus(&with_floor, 5, true);
+  REQUIRE(FillNuiTiltStatusFloor(RememberedFloorAt(FloorPlane(1450.0f), -12),
+                                 &with_floor));
+  CHECK(std::memcmp(&plain, &with_floor, 0x30) == 0);
+
+  // The helper touches nothing before +0x30 even in a block nobody filled,
+  // and writes every byte from there on, the flags word's zero included.
+  X_NUI_TILT_STATUS scribbled;
+  std::memset(&scribbled, 0xCD, sizeof(scribbled));
+  REQUIRE(FillNuiTiltStatusFloor(RememberedFloorAt(FloorPlane(1450.0f), -12),
+                                 &scribbled));
+  uint8_t bytes[sizeof(X_NUI_TILT_STATUS)];
+  std::memcpy(bytes, &scribbled, sizeof(bytes));
+  for (size_t i = 0; i < 0x30; ++i) {
+    INFO("byte " << i);
+    REQUIRE(bytes[i] == 0xCD);
+  }
+  CHECK(scribbled.floor_plane[3].get() == 1450.0f);
+  CHECK(scribbled.floor_flags.get() == 0u);
+  CHECK(scribbled.floor_accel_x.get() == 0);
+}
+
+TEST_CASE("A block with no floor to hand back keeps its tail zero",
+          "[nui][tilt]") {
+  // Nothing remembered - the empty record, which is also what a title's end
+  // leaves behind - and floors the runtime could not aim from: a d of zero
+  // is its own "no floor", and a negative or non-finite one is no height at
+  // all. A plane whose legs could not be read is not handed back either,
+  // because the runtime would rotate it from a gravity of nothing.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  NuiRememberedFloor no_legs;
+  no_legs.plane = FloorPlane(1360.444f);
+  const NuiRememberedFloor floors[] = {
+      NuiRememberedFloor(),
+      RememberedFloorAt(FloorPlane(0.0f), -12),
+      RememberedFloorAt(FloorPlane(-0.0f), -12),
+      RememberedFloorAt(FloorPlane(-1360.444f), -12),
+      RememberedFloorAt(FloorPlane(nan), -12),
+      RememberedFloorAt(FloorPlane(inf), -12),
+      RememberedFloorAt({nan, 0.99f, -0.07f, 1360.444f}, -12),
+      no_legs,
+  };
+  for (size_t i = 0; i < std::size(floors); ++i) {
+    INFO("floor " << i);
+    X_NUI_TILT_STATUS block;
+    std::memset(&block, 0xCD, sizeof(block));
+    FillNuiTiltStatus(&block, -12);
+    X_NUI_TILT_STATUS filled;
+    std::memcpy(&filled, &block, sizeof(filled));
+
+    REQUIRE_FALSE(FillNuiTiltStatusFloor(floors[i], &block));
+    REQUIRE(ReservedBytesSet(block) == 0u);
+    REQUIRE(std::memcmp(&block, &filled, sizeof(block)) == 0);
+  }
+}
+
+TEST_CASE("The tail keeps the accelerometer of the moment it was remembered",
+          "[nui][tilt]") {
+  // The title remembers the floor right after a poll, and the legs kept with
+  // it are the ones that poll's block carried. When the head then moves, the
+  // block's own legs follow it and the tail's stay: the runtime rotates the
+  // remembered plane by the difference (0x82d2d540).
+  X_NUI_TILT_STATUS block;
+  FillNuiTiltStatus(&block, -20);
+  const NuiRememberedFloor floor = RememberedFloorAt(FloorPlane(1400.0f), -20);
+  FillNuiTiltStatus(&block, 3);
+  REQUIRE(FillNuiTiltStatusFloor(floor, &block));
+  CHECK(DriverMeasuredAngle(block) == Approx(3.0).margin(0.5));
+  CHECK(DriverRememberedAngle(block) == Approx(-20.0).margin(0.5));
+  CHECK(block.floor_accel_y.get() == NuiTiltStatusLegsForAngle(-20).y);
+  CHECK(block.floor_accel_z.get() == NuiTiltStatusLegsForAngle(-20).z);
+  CHECK(block.accel_z.get() == NuiTiltStatusLegsForAngle(3).z);
+
+  // The same with a measured accelerometer, remembered at -17.8 degrees and
+  // read back after the head has come up to -7.
+  float remembered_reading[3];
+  float current_reading[3];
+  ReadingForElevation(-17.8, remembered_reading);
+  ReadingForElevation(-7.0, current_reading);
+  NuiRememberedFloor measured;
+  measured.plane = FloorPlane(1400.0f);
+  measured.legs = NuiTiltStatusLegsFromGravity(remembered_reading);
+  FillNuiTiltStatusFromGravity(&block, current_reading);
+  REQUIRE(FillNuiTiltStatusFloor(measured, &block));
+  CHECK(DriverMeasuredAngle(block) == Approx(-7.0).margin(0.1));
+  CHECK(DriverRememberedAngle(block) == Approx(-17.8).margin(0.1));
 }
 
 }  // namespace test

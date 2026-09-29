@@ -135,6 +135,13 @@ class NuiState {
 
   X_RESULT GetTiltDegrees(int32_t* out_degrees);
   X_RESULT SetTiltDegrees(int32_t degrees);
+  // The accelerometer legs the tilt status block carries for the sensor as it
+  // is now, and the angle it reports: from the gravity its accelerometer
+  // measured when there is a reading, else from the angle, which is
+  // nui_tilt_override's when that is set (the backends hand out no reading
+  // then). False, with nothing written but a zero angle, when the angle
+  // cannot be read, which is when XamNuiCameraTiltGetStatus fills nothing.
+  bool GetTiltStatusLegs(NuiTiltStatusLegs* legs, int32_t* degrees);
   // The gravity vector the sensor's accelerometer last measured, in g on the
   // host runtime's axes (xe::nui::NuiSystem::GetGravityVector). False when
   // there is none to be had, and the tilt angle then stands in for it.
@@ -177,17 +184,16 @@ class NuiState {
     tilt_callback_.store(callback, std::memory_order_relaxed);
   }
 
-  // The floor plane the title last handed XamNuiCameraRememberFloor while a
-  // sensor was present, as it handed it (see DecodeNuiFloorPlane): the unit
-  // normal's three components, then the sensor's distance from the floor in
-  // millimetres, where the HUD skeleton frame carries metres. And the flag
-  // word that came with it. All zeros until the title has done so. The title
-  // calls it 700-2,500 times a session and nothing reads the answer back yet:
-  // handing the floor to the tilt driver is a separate investigation, and
-  // these are what it will start from.
-  std::array<float, 4> remembered_floor() const;
-  uint32_t remembered_floor_flag() const;
-  void SetRememberedFloor(const std::array<float, 4>& plane, uint32_t flag);
+  // The floor the title last handed XamNuiCameraRememberFloor while a sensor
+  // was present (see NuiRememberedFloor), which XamNuiCameraTiltGetStatus
+  // hands back in the tilt status block's tail. Empty until the title has
+  // remembered one, and emptied again when the title ends.
+  NuiRememberedFloor remembered_floor() const;
+  // Remembers the plane and the flag the title handed over, with the legs
+  // GetTiltStatusLegs gives at this moment, so that the tail pairs the plane
+  // with the gravity it was fitted under. The title calls it 700-2,500 times
+  // a session, each time right after a poll of the block.
+  void RememberFloor(const std::array<float, 4>& plane, uint32_t flag);
 
   uint32_t engaged_tracking_id() const {
     return engaged_tracking_id_.load(std::memory_order_relaxed);
@@ -357,11 +363,10 @@ class NuiState {
   std::atomic<bool> readback_raised_resolve_ = {false};
   std::atomic<bool> readback_raised_memexport_ = {false};
 
-  // Guards remembered_floor_ and remembered_floor_flag_, which are one call's
-  // worth of state and are written together.
+  // Guards remembered_floor_, whose plane and legs are one call's worth of
+  // state and are only ever read and written together.
   mutable std::mutex remembered_floor_mutex_;
-  std::array<float, 4> remembered_floor_ = {};
-  uint32_t remembered_floor_flag_ = 0;
+  NuiRememberedFloor remembered_floor_;
 
   // Guards keep_alive_, which guest threads both read and write.
   mutable std::mutex keep_alive_mutex_;

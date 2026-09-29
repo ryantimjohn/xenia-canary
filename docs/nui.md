@@ -204,11 +204,11 @@ never again, because the answer marks all four values valid.
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); every failure is `X_ERROR_FILE_NOT_FOUND` -- a path that does not resolve, a root that is already in use, a missing root name or path, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a directory, or a copy that could not be staged (`xam_content.cc:554-617`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, keeps it in `NuiState` (`tilt_callback()`) and logs it under `nui_log_messages`, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
-| `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with the host sensor's own accelerometer reading when the Kinect backend has one, and otherwise with an accelerometer synthesised from the reported tilt angle; the flags word says the motor is moving while a tilt is in progress; the caller's size and signature are kept (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
+| `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with the host sensor's own accelerometer reading when the Kinect backend has one, and otherwise with an accelerometer synthesised from the reported tilt angle; the flags word says the motor is moving while a tilt is in progress; the tail (`+0x30..+0x4C`) hands back the floor the title last gave `XamNuiCameraRememberFloor`, with the accelerometer legs of that moment, once there is one, and is zero before; the caller's size and signature are kept (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
 | `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
 | `XamNuiCameraElevationSetAngle/StopMovement` | tilt driver (0x82d2c408, ...) | implemented against the host sensor (set angle) or presence stubs |
-| `XamNuiCameraRememberFloor(uint64_t plane_ab, uint64_t plane_cd, uint32_t flag)` | the tilt driver at 0x82d2cc1c and 0x82d2cc84, as `lwz r5, 48(r31); ld r3, 0(r30); ld r4, 8(r30); bl` followed by a store of 0 to `48(r31)`; 700-2,500 calls a session (4,922 in a 200 s replay) | the two 64-bit arguments are the title's floor plane as four big-endian floats: `a` and `b` in the high and low halves of the first, `c` and `d` in the second (`xe::kernel::xam::DecodeNuiFloorPlane`). `a`, `b` and `c` are the unit normal, and `d` is the sensor's distance from the floor in **millimetres**, where the HUD skeleton frame's `floor plane` carries metres (the runtime converts it for the frame): in a replay, 8 of the 10 distinct planes it handed over were, with `d / 1000`, a `HUD skeleton frame` line's plane to six digits (`-0.001, 0.989, -0.145, 1268.476` here against `-0.00094691565 0.9893744 -0.14538665 1.2684758` in the frame 15 and 16 lines), and the other two are fits between the frames that log (those lines appear only when the tracking states change). The flag is 1 on the first call and 0 on every later one in that replay, and its meaning is unknown. xenia logs `NUI: XamNuiCameraRememberFloor(a, b, c, d; flag N)` with three decimals under `nui_log_messages`, keeps the last plane and flag in `NuiState` (`remembered_floor()`, `remembered_floor_flag()`) while a sensor is present, and answers `X_ERROR_SUCCESS` with a sensor and `X_E_DEVICE_NOT_CONNECTED` without one. Nothing is handed back to the tilt driver (open question 13). |
+| `XamNuiCameraRememberFloor(uint64_t plane_ab, uint64_t plane_cd, uint32_t flag)` | the tilt driver at 0x82d2cc1c and 0x82d2cc84, as `lwz r5, 48(r31); ld r3, 0(r30); ld r4, 8(r30); bl` followed by a store of 0 to `48(r31)`; 700-2,500 calls a session (4,922 in a 200 s replay) | the two 64-bit arguments are the title's floor plane as four big-endian floats: `a` and `b` in the high and low halves of the first, `c` and `d` in the second (`xe::kernel::xam::DecodeNuiFloorPlane`). `a`, `b` and `c` are the unit normal, and `d` is the sensor's distance from the floor in **millimetres**, where the HUD skeleton frame's `floor plane` carries metres (the runtime converts it for the frame): in a replay, 8 of the 10 distinct planes it handed over were, with `d / 1000`, a `HUD skeleton frame` line's plane to six digits (`-0.001, 0.989, -0.145, 1268.476` here against `-0.00094691565 0.9893744 -0.14538665 1.2684758` in the frame 15 and 16 lines), and the other two are fits between the frames that log (those lines appear only when the tracking states change). The flag is 1 on the first call and 0 on every later one in that replay, and its meaning is unknown. xenia logs `NUI: XamNuiCameraRememberFloor(a, b, c, d; flag N)` with three decimals under `nui_log_messages`, keeps the last plane and flag in `NuiState` (`remembered_floor()`) while a sensor is present, together with the accelerometer legs the tilt status block carries at that moment (`NuiState::RememberFloor`), and answers `X_ERROR_SUCCESS` with a sensor and `X_E_DEVICE_NOT_CONNECTED` without one. `XamNuiCameraTiltGetStatus` hands the plane and those legs back in the block's tail, which is where the runtime's tilt driver reads the floor it remembered: see "The block's tail: the remembered floor". The store is emptied when the title ends. |
 | `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
 | `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
 | `XamShowNuiDeviceSelectorUI(tracking_id, user_index, content_type, content_flags, total_requested, u32* device_id, XAM_OVERLAPPED*)` | one call site, 0x82aab9a4, through the bare jump 0x831af950: `r3` the tracking id (0 and 11 in `play_10`, 2 in `play_12`, 14 in a replay of it), `r4` the user index (it also indexes the title's per-user record at `base + (user + 50) * 28`), `r5 = 1` (content type 1, saved games), `r6` the content flags (0x100 or 0x300, built from two booleans), `r7` the total bytes requested (a qword the caller stores at sp+88), `r8` that record as the device id pointer, `r9` a 28-byte overlapped the caller zeroes first. The title accepts 0 or `ERROR_IO_PENDING` and treats anything else as failure. The title asked after the profile was signed in (`play_10`, log lines 231490, 359332 and 370389) | logs the seven arguments and forwards the last six to `XamShowDeviceSelectorUI`; with `storage_selection_dialog` off (the default) that completes the overlapped and writes the first storage device (the hard drive) into the device id, and returns `ERROR_IO_PENDING`. Declared without the leading argument it read the tracking id as the user index, the user index as the content type, the flags as the total, the total bytes (0) as the device id pointer and the device id pointer as the overlapped, so it returned `X_ERROR_INVALID_PARAMETER` (a null device id pointer, or a user index of 11) and wrote the extended error into the last dword of the title's per-user record; the title found no storage and could not save. With the arguments right, `play_12` (live, log line 186812) answered `0x3E5`, and the title went on to `XamContentGetDeviceData(1, ...)` and `XamContentCreateEx(savedrive, ...)` and wrote `savedrive:\GameProgress` (an `NtWriteFile` of 0x7E35 bytes); a replay of `play_12.xdepth` did the same and left a 32,309-byte `content\<xuid>\4D5308ED\00000001\GameProgress\GameProgress`. |
@@ -316,9 +316,14 @@ stack slot to (0x82a5f850).
 The 0x50 bytes `XamNuiCameraTiltGetStatus` fills
 (`X_NUI_TILT_STATUS` in `src/xenia/kernel/xam/nui_messages.h`) are the only
 place the NUI runtime's auto-tilt driver looks to find out where the camera is
-actually pointing. It does not trust the angle
+actually pointing, and where the floor is. It does not trust the angle
 `XamNuiCameraElevationGetAngle` reports; it reads two accelerometer longs back
-out of this block instead.
+out of this block instead. And it reads the block's tail, `+0x30..+0x4C`, as
+the floor the title handed `XamNuiCameraRememberFloor`, which decides every
+target it aims the motor at (see "The block's tail: the remembered floor"
+below). An earlier reading of the runtime found only the two accelerometer
+readers and concluded that nothing reads the tail; the runtime reads it at
+more than a dozen places, listed below.
 
 | offset | field | read at | use |
 |---|---|---|---|
@@ -326,7 +331,11 @@ out of this block instead.
 | +0x04 | `signature` | written by the caller (0x82d2dd24/0x82d2dd34) | `'XtSs'` = 0x58745373 |
 | +0x20..+0x2B | `accel_x/y/z` | 0x82d2d4c8, handed on to the runtime's float4 accelerometer helper 0x82d2c938 | the sensor's accelerometer |
 | +0x24, +0x28 | `accel_y`, `accel_z` | 0x82d2dd44 and 0x82d2dd40, both `extsw` | `atan2(accel_z, accel_y)` |
-| +0x2C | `status_flags` | 0x82d2dd90, and the public "is the motor moving" accessor 0x82d2c6d8 | `& 3` moving, `& 4` the driver returns 25, `& 8` it returns 31; the rest are unknown, and 0 is idle |
+| +0x2C | `status_flags` | 0x82d2dd90, and the public "is the motor moving" accessor 0x82d2c6d8 | `& 3` moving, `& 4` the driver returns 25, `& 8` it returns 31, `& 0x10` its tilt call searches again (0x82d2cdf0); the rest are unknown, and 0 is idle |
+| +0x30..+0x3F | `floor_plane[4]` | as two doublewords at 0x82d2d584/0x82d2d588 (the frame path), and by address at 0x82d2c548, 0x82d2e1a4 and 0x82d2e648 (the player-extents routine 0x82d49940) | the remembered floor, exactly as `XamNuiCameraRememberFloor` received it: the unit normal's `a`, `b`, `c`, then `d`, the sensor's height above the floor in **millimetres** |
+| +0x3C | `floor_plane[3]`, the floor's `d` | 0x82d2c71c (the target routine), 0x82d2ca9c (the search), 0x82d2ce9c (the start), 0x82d2defc (the poll), 0x82d2cbc4 (the 0x2B006 report, x 0.001) and 0x82d2da30 (the title's result, x 0.001) | zero means "no floor": a blind search and relative targets; anything else, absolute targets |
+| +0x40 | `floor_flags` | 0x82d2cd20 | bit 0 makes the runtime's tilt call return 5 before it starts, **[inference]** "auto-tilt is off"; xenia writes 0 |
+| +0x44..+0x4F | `floor_accel_x/y/z` | 0x82d2c4f4 and 0x82d2c514 (`atan2(+0x4C, +0x48)`), and by address at 0x82d2d5ac, 0x82d2e180 and 0x82d2e624 | the accelerometer at the moment the floor was remembered, in the encoding and scale of +0x20..+0x2B |
 
 The measured elevation is
 `atan2(block[+0x28], block[+0x24]) * 57.2957763671875` (the constant at
@@ -335,7 +344,8 @@ The measured elevation is
 stops moving the motor when the difference is at most the 2.0 it keeps at
 0x82001168 (0x82d2df54-0x82d2df84 and 0x82d2e048-0x82d2e078); otherwise it
 re-issues `XamNuiCameraElevationSetAngle` through the wrapper at 0x82d2c668,
-which clamps the angle to +-27.
+which refuses anything beyond +-27 with `E_INVALIDARG` without calling xam;
+its callers clamp first.
 
 xenia therefore never blanks the block. It fills it one of two ways
 (`src/xenia/kernel/xam/nui_tilt_status.h`), always keeping the caller's size
@@ -379,7 +389,9 @@ ever seen to set them. xenia sets only the `& 3` moving bits. The legs and
 their sign were confirmed on the replay -- at the recording's own pitch the
 join cues collapse and the player binds, at +27 it refuses every time (see
 "Playing" and "Recording and replaying a session") -- and agree live with the
-tracker's floor fit (below); the flag values remain inferred.
+tracker's floor fit (below); the flag values remain inferred. So does the
+tail's layout: no console has been seen to fill it, and it is read off the
+runtime's use of it, which is consistent at every read site in the table.
 
 Blanking the block was worth a round of its own: it made the measured angle
 `atan2(0, 0) = 0` whatever the sensor did, so the driver could never settle at
@@ -389,6 +401,111 @@ THE KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint; on a console the motor
 would have been driven into its end stop again and again. That hint box is a
 periodic hint and not an indicator of the driver looping, so it reappears in
 runs made after the fix: do not read it either way.
+
+#### The block's tail: the remembered floor
+
+The driver keeps the floor in xam. On every poll that finds the motor still
+it checks the floor plane its tracker has fitted (0x82d2cae8), and when the
+plane is within 10 degrees of the block's gravity (the cosine at 0x82018078,
+tested at 0x82d2c9e8) and the driver is either searching or the floor has
+held steady for 60 frames, it hands the plane to `XamNuiCameraRememberFloor`
+-- 700-2,500 times a session. Everything that needs the floor afterwards reads
+it out of the block's tail, which a console's xam presumably fills with it
+**[inference]**: no console capture of the tail exists. xenia used to leave
+the tail zero, which to the driver means that no floor was ever remembered.
+Now `XamNuiCameraRememberFloor` keeps the plane with the accelerometer legs
+the block carries at that moment (`NuiState::RememberFloor`, the same
+computation as `+0x20..+0x28`), and `XamNuiCameraTiltGetStatus` writes both
+into the tail after the fill (`FillNuiTiltStatusFloor`): the plane as it was
+received, `d` in millimetres, a flags word of 0, and the legs. Before the
+title's first `XamNuiCameraRememberFloor`, and for a plane whose `d` is not a
+finite positive number, the tail stays zero.
+
+Every tilt target comes from one routine, 0x82d2c6f8, and it branches on the
+tail's `d` (0x82d2c71c):
+
+* **With a floor**, the target is absolute:
+  `floor(atan((margin + H - d) / 2200) * 180 / pi - 22.3654 + 0.5)`, clamped
+  to +-27. That puts the top of the view -- 22.3654 degrees above the axis
+  (0x82018064), the runtime's half vertical field of view, `atan(240 / 583.3)`
+  -- on the head of a player `H` = 1800 mm tall (0x82018070) standing 2200 mm
+  away (0x82018060), with `margin` millimetres to spare above the head. `H`
+  can come from the console's `XCONFIG_CONSOLE_NUI` setting, which xenia does
+  not have (its xconfig has no such field, so the read leaves the runtime's
+  zeroed buffer as it was), so it is always 1800. The margin comes from the
+  title's request: 0 for the start-up target, and 150 mm for every request
+  seen on the replays after the change -- each command from the title's own
+  thread, the one after the Kinect Guide included, equals the 150 mm column
+  at the tail's `d` (-6 and -5 at `d` = 1271-1287 mm, where 300 mm would give
+  -2). 0, 150 and 300 mm are the three entries of the runtime's margin table
+  at 0x8381e324; no request was seen to use 300. The search is skipped
+  (0x82d2ca9c) and a request goes straight to its framing (0x82d2ce9c).
+* **Without a floor** (`d` = 0), the driver searches blind -- -25 (0x82d2cac8),
+  then steps of +10 to -17, -7, +3, +13 and +23 for as long as the measured
+  angle is below 0 -- and then adds a **relative** offset,
+  `target += round(atan2(margin, 2200))`: +4 for 150 mm and +8 for 300 mm. The
+  base it adds to is reset to 0 on every poll that has the block's moving bit
+  0x2 set (0x82d2cb60), so after any move the next request searches again from
+  -25; while nothing moves, as on a replay, the steps pile up instead.
+
+| sensor height `d` | margin 0 | 150 mm | 300 mm |
+|---|---|---|---|
+| 1400 mm | -12 | -8 | -5 |
+| 1360 mm | -11 | -7 | -4 |
+| 1238 mm | -8 | -4 | -1 |
+| 1000 mm | -2 | +1 | +4 |
+
+`d` has to be millimetres, as the title handed it over: the same floor in
+metres, 1.36, would give +17, +19 and +21. The unit tests pin the tail's bytes
+and run the driver's formula over them (`nui_tilt_status_test.cc`).
+
+Not every command is a target from 0x82d2c6f8. With a player in view the
+framing aims the tracked head about 22.8 degrees above the axis
+(0x82d2e300-0x82d2e518), and a head cut off at the top of the view makes it
+command the measured angle plus 34.2, at most 27 (0x82d2e284-0x82d2e2fc).
+
+The replays show the change (2026-09-29, `person_walk.xdepth` with
+`--nui_tilt_override=-12` for 180 s and `user_record_1.xdepth` with `-9` for
+200 s, on the builds just before and just after it):
+
+| run | commands |
+|---|---|
+| `person_walk.xdepth`, before | -25, 0, +4, +12, +22 x5 |
+| the same, after | -25, +22 x3, -5, -7 |
+| `user_record_1.xdepth`, before | -25, 0, +4, +12 after the guide, +20 after the second |
+| the same, after | -25, -7, -6 after the guide, -6, -5 |
+
+Before, the start-up 0 and the +4, +12 and +20 are the no-floor branch's
+steps piling up on a base that nothing resets on a replay. After, the first
+`XamNuiCameraRememberFloor` (`d` = 1200-1426 mm) comes right after the
+start-up -25 and the driver never searches again. The start-up target is
+within 2 degrees of the pinned angle on both recordings and is not
+commanded. On the user's recording every later command equals the formula's
+150 mm column at the tail's `d`, except a single +25 in one of the two runs
+made. On `person_walk.xdepth` the -5 and -7 are the framing's aim at the
+head. The +22 there and that +25 are the cut-at-top rule, -12 + 34.2 and
+-9 + 34.2: they repeat because the pinned angle never lets the head arrive,
+and they appear before the change too (+22 x5, and +25 x5 in an earlier run).
+
+The tail feeds three more things. The frame path, when the tracker has no
+floor in view and `NuiInitialize` was given flag 0x800 (this title passes
+0x849), turns the remembered plane from the remembered accelerometer
+(`+0x44`) to the current one (`+0x20`) and publishes it as the frame's floor
+clip plane (0x82d2d540, 0x82d231c8-0x82d2320c) **[inference for the vector
+arithmetic]**, so a frame without a floor in view need no longer carry
+`(0, 0, 0, 0)`. The framing's player-extents routine 0x82d49940 takes the
+plane as the floor it measures the player against. And the 0x2B006 status
+report and the result the title gets back carry `d / 1000`.
+
+Nothing checks that the pair still describes the room. The title remembers
+the floor again whenever it can see one, so the pair follows the sensor, and
+a head tilted by the motor or by hand is what the rotation above is for. If
+the stand were moved -- raised, lowered, or set down at a slant -- while no
+floor was in view, the tail would go on describing the old place until the
+tracker fitted a floor again: the driver would aim for a floor at the old
+height and the frame path would publish a floor where there is none. A
+console presumably makes the driver search again after such a move (the
+`& 0x10` bit of the flags word); xenia has nothing that notices one.
 
 #### The block's second consumer: the skeleton frame's gravity vector
 
@@ -422,9 +539,12 @@ One consequence of setting the override, worth knowing before it surprises
 anybody: with the reported angle pinned, the runtime's auto-tilt driver never
 sees its command obeyed, so it keeps re-issuing
 `XamNuiCameraElevationSetAngle` (8 commands in 180 s at -12, 5 at +27, 6 with
-no override). That is harmless on a replay, where the backend only records the
-requests. The override is a replay and diagnostic tool and should never be set
-for a live sensor, where it would pin the axis while the motor moves.
+no override, measured before xenia handed the remembered floor back; with it,
+6 in 180 s at -12, three of them the framing's repeated +22; see "The block's
+tail: the remembered floor"). That is harmless on a replay, where the backend
+only records the requests. The override is a replay and diagnostic tool and
+should never be set for a live sensor, where it would pin the axis while the
+motor moves.
 
 #### Where the angle comes from: the sensor's accelerometer
 
@@ -1222,6 +1342,15 @@ What to tell a user setting one up, then:
 * **Stand back far enough that the feet are in frame.** Both cues are measured
   *from the midpoint of the two feet*: **2.0-2.5 m** from the sensor, facing it
   squarely, the whole body and both feet inside the depth image.
+* **Know what the title aims for.** Once it has seen the floor, the runtime
+  assumes a **1.8 m player standing 2.2 m away** and tilts the head so that
+  the top of its view falls on that player's head, plus a margin of 0, 150 or
+  300 mm, working from the sensor's height above the floor; its framing then
+  aims from the tracked head down (see "The block's tail: the remembered
+  floor"). Nothing in it aims at the feet, so a player much taller than
+  1.8 m, or much closer than 2.2 m, can lose them at the bottom of the view
+  **[inference]**. With the sensor 1.4 m high the targets are about -12 at
+  start-up and -8 for the title's requests; at 1.0 m, -2 and +1.
 * **Stand up straight, weight even, feet under the hips.** Not leaning, not
   lunging, not with one foot far forward.
 * **Stand still while the tilt motor settles** after each of the title's
@@ -1546,6 +1675,12 @@ of them is a committed log line or the screen:
    it, and the second launch reaches the same screen as the first: the camera
    is probed at state 4 again rather than at 2, so the runtime runs its
    configuration and builds its depth table a second time.
+6. **The first `NUI: XamNuiCameraRememberFloor` line follows the start-up
+   `XamNuiCameraElevationSetAngle(-25)`** (`d` about 1430), and after it the
+   driver neither searches nor steps up: the start-up `0` and the `+4` and
+   `+12` of the no-floor branch are gone (see "The block's tail: the
+   remembered floor"). The framing's `+22`, -12 + 34.2 for a head cut off at
+   the top, can still repeat, as it did before the floor was handed back.
 
 The investigations behind this document used an uncommitted,
 environment-gated probe in `nui_state.cc`. That probe has been retired and is
@@ -1601,7 +1736,15 @@ NUI: play frame 2730: depth 80x60 pitch 256: 4340 non-zero pixels, mean 23736.3,
   the depth image and the gravity normal from the tilt angle, and they should
   nearly agree, as here (a tilt of -9 degrees gives y 0.988 and z -0.156). A
   floor that drifts far from the gravity normal means the tilt xenia reports
-  is not the pitch the sensor had (see "A recording carries no tilt").
+  is not the pitch the sensor had (see "A recording carries no tilt"). When
+  the tracker has no floor in view, the runtime should publish the floor it
+  remembered instead, turned to the current tilt, where it used to publish
+  zeros for want of one (see "The block's tail: the remembered floor").
+  That is **[inference]**: a replay cannot show it, because the recordings
+  keep the floor in view. Two replays of `user_record_1.xdepth` after the
+  change logged no all-zero floor line in 266, against 1 in 153 before, and
+  238 of the 266 are planes the title also remembered, so a published
+  remembered floor cannot be told apart from the tracker's own fit there.
 * **The mask line** counts the pixels of the player-index texture that hold a
   player, gives the mean column and row of those pixels, and counts how many
   pixels hold each index from 1 to 7. With nobody in view it reads
@@ -1862,7 +2005,15 @@ the title; each is a place where the evidence runs out.
 * **The tilt status block's axes and non-zero flag values are inferred.** Which
   accelerometer leg sits at +0x24 and +0x28, and what a non-zero `status_flags`
   means, come from the driver's arithmetic rather than from a console. xenia
-  sets only the `& 3` moving bits; no known bit says "cannot get there".
+  sets only the `& 3` moving bits; no known bit says "cannot get there". The
+  tail's layout (the remembered plane, a flags word, the remembered
+  accelerometer) is read off the runtime's use of it the same way.
+* **A remembered floor is not dropped when the stand moves.** The tail hands
+  back the last floor the title remembered, with the accelerometer of that
+  moment, until the title remembers another, and the title does so only while
+  its tracker sees a floor. A stand raised, lowered or set down at a slant
+  while no floor is in view leaves the driver aiming for the old floor until
+  one is seen again (see "The block's tail: the remembered floor").
 * **The tilt is measured only with the Kinect backend and a 1.8 runtime.**
   xenia reads the sensor's real accelerometer through the per-sensor interface,
   on a thread of its own (see "Where the angle comes from"). When the interface
@@ -1877,16 +2028,20 @@ the title; each is a place where the evidence runs out.
 * **A head that cannot reach the title's targets keeps the auto-tilt driver
   sweeping.** On the development sensor it reaches none, and with the measured
   angle the driver sweeps further: 26 commands in 150 s against 13 with the
-  accelerometer off. Each command blocks the tilt thread for about a second,
-  whether or not the head moves; that used to stall the depth pump too (about
-  26 of that second's 30 frames, 26.7 frames per second over the sweep), and
-  since the commands moved to the tilt thread it costs the depth feed nothing
-  (`t9elive2`, `t9elive2off`, `t9elive3` and the full sweep in `t9elive4`: 35
-  commands, 30.1-30.3 frames per second after each). What remains is that the
-  accelerometer is not read while a command is in flight, which the block's
-  moving bits cover, and the settle window only stops a repeat of the same
-  target inside 3 s, while the title changes target on most steps and repeats
-  one only about 7 s later.
+  accelerometer off. Those runs were made while xenia still left the block's
+  tail zero, and the sweeps were the driver's no-floor search, which the
+  driver skips once it has a remembered floor; whether a head that cannot
+  reach the absolute targets still draws repeated commands from the framing
+  has not been seen live. Each command blocks the tilt thread for about a
+  second, whether or not the head moves; that used to stall the depth pump
+  too (about 26 of that second's 30 frames, 26.7 frames per second over the
+  sweep), and since the commands moved to the tilt thread it costs the depth
+  feed nothing (`t9elive2`, `t9elive2off`, `t9elive3` and the full sweep in
+  `t9elive4`: 35 commands, 30.1-30.3 frames per second after each). What
+  remains is that the accelerometer is not read while a command is in
+  flight, which the block's moving bits cover, and the settle window only
+  stops a repeat of the same target inside 3 s, while the title changes
+  target on most steps and repeats one only about 7 s later.
 * **Closing the sensor can wait for the tilt thread**: up to 3 s when a motor
   command is in flight, and up to 1 s more if the thread then fails to leave,
   inside the pump's own 5 s bound. After a hang the sensor is not shut down at
@@ -1949,9 +2104,9 @@ the title; each is a place where the evidence runs out.
 5. Message 0x2B00A's three floats, and the tilt status block's unmeasured
    parts: the values 3/5/6/7 the title reports through
    `XamNuiCameraTiltReportStatus`, the meaning of `status_flags & 4` and `& 8`,
-   and the accelerometer axis assignment at +0x24/+0x28, all of which are read
-   off the driver's arithmetic rather than a console (see "Known
-   limitations").
+   the accelerometer axis assignment at +0x24/+0x28, and the tail's layout
+   and what its flags word's bit 0 means, all of which are read off the
+   driver's arithmetic rather than a console (see "Known limitations").
 6. Whether the colour ring must be fed for the title to progress (the runtime
    queues it but the ST path only consumes depth); xenia feeds it a constant
    black YUV 4:2:2 image.
@@ -2030,20 +2185,38 @@ the title; each is a place where the evidence runs out.
     the tilt motor") is now at hand for that check; its sweep also confirmed
     the tilt sign in motion, commanded +27 reading +27.2 through the same
     formula.
-13. **The tilt targets after the play space is found.** The first live
-    session on a sensor whose motor works (`play_6`, the sensor at about
-    1.15 m, the user about 2.7 m away) swept the head once (-25, -17, -7, +3,
-    +4, +4) and settled, where the earlier sessions, with the sensor above
-    the user's head and far from them (floor fits 1.31 m and 1.75 m below
-    it), swept -25, -17, -7, +3, +4 or +8 and started again from -25 without
-    end. After that the runtime commanded +12 after the first guide, +8, and
-    +16 at the raft game's start, where the feet leave the frame at that
-    height and the user tilted the stand by hand. Whether a console does the
-    same for a jumping game, or the target is computed without the floor the
-    title asked xam to remember (`XamNuiCameraRememberFloor`, which xenia
-    decodes and logs but does not hand back to the tilt driver), is unknown.
-    What the session measured: the floor fit's pitch sits 1-3 degrees
-    shallower than the accelerometer's at -7 and -17, and reads about +2 at
-    +12, where no floor is in view. Handing the floor back means first
-    understanding what the driver reads from the tilt status block's tail
-    (`+0x30..+0x4C`).
+13. **Answered: the tilt targets after the play space is found were the
+    driver's no-floor fallback.** The first live session on a sensor whose
+    motor works (`play_6`, the user about 2.7 m away) swept the head once
+    (-25, -17, -7, +3, +4, +4) and settled, where the earlier sessions swept
+    -25, -17, -7, +3, +4 or +8 and started again from -25 without end. After
+    that the runtime commanded +12 after the first guide, +8, and +16 at the
+    raft game's start, where the feet leave the frame and the user tilted
+    the stand by hand. Every one of those targets is what the driver does
+    when the tilt status block's tail says no floor was remembered, which it
+    always did while xenia left the tail zero (see "The block's tail: the
+    remembered floor"): it searches blind, then adds
+    `round(atan2(margin, 2200))` to a base that every move resets to 0,
+    with a margin from the runtime's table at 0x8381e324 (0, 150, 300 mm):
+    +4 for 150 mm and +8 for 300. So +4 = 0 + 4, +8 = 0 + 8 or 4 + 4,
+    +12 = 4 + 8 and +16 = 8 + 8, and none of them depends on the user or
+    the room; worked through on paper, this reproduces every command of
+    sessions 6 and 8. Whether the +8 steps are the 300 mm margin or two
+    150 mm steps in one request is not settled **[inference]**: after the
+    change every request seen on the replays aims with 150 mm. With the
+    floor the title had just handed `XamNuiCameraRememberFloor` (`d` =
+    1238-1433 mm in sessions 8 and 9), the same code aims absolutely,
+    `floor(atan((margin + 1800 - d) / 2200) * 180 / pi - 22.3654 + 0.5)`:
+    at `d` = 1400 that is -12 at start-up, -8 for 150 mm and -5 for 300 mm
+    (at `d` = 1238, -8, -4 and -1), and it does not search again. xenia now
+    hands the floor back, and on the replay of the user's session the
+    command after the guide is -6 where it was +12 (see "The block's tail:
+    the remembered floor"). The remembered floors of sessions 7-9 also put the
+    sensor 1.16-1.44 m above the floor, not about 1 m, and a floor fitted
+    straight to session 8's recorded millimetre depth agrees (1.40-1.44 m).
+    What the session measured beside that: the floor fit's pitch sits 1-3
+    degrees shallower than the accelerometer's at -7 and -17, and reads about
+    +2 at +12, where no floor is in view. Still to be seen live, on the
+    Xbox 360 sensor: one -25 at start-up, then about -12, no further
+    searches, about -8 after the guide (-5 if that request used 300 mm), and
+    the feet staying in the frame.

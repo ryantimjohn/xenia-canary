@@ -1105,7 +1105,9 @@ diagnostic tool -- see "The tilt status block"), `--nui_allow_tilt=false`
 ignores tilt requests and `--nui_accelerometer=false` stops the Kinect backend
 reading the sensor's accelerometer (see "Where the angle comes from").
 `--nui_guide_gesture=false` stops xam watching for the Kinect Guide gesture
-(see "The Kinect Guide").
+(see "The Kinect Guide"). `--nui_log_play_frames=<N>` logs what the title's own
+tracker finds during play, every N-th skeleton frame (see "Logging what the
+title sees during play").
 
 The depth preview overlay also carries two status lines read out of the kernel
 state: a camera line with the frame and request counters, and a `Tracker:` line
@@ -1504,6 +1506,113 @@ three `undefined extern call` lines -- and 8 warning lines of 6 kinds.
 Reverse-engineering helpers live in the Kinect plan workspace
 (`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not
 part of the tree.
+
+### Logging what the title sees during play
+
+A step to the side, a lean or a ball hit is not something xam is asked about.
+The title works it out from what its own runtime hands it: the skeleton's
+joints with their depth, the floor plane, and the player mask, the silhouette
+of whoever is tracked. The runtime hands the same things to xam with message
+0x2B002 (see "Message table"), so xenia can show what the title is being given
+without touching the title. When a game does not read a movement, this is the
+log that says whether the runtime saw it.
+
+`--nui_log_play_frames=<N>` (default 0, which is off) logs, on every N-th
+0x2B002 frame, at Info, one group of lines; 30 is about one group a second.
+With it off nothing is read or logged, and the answer to the message, the
+Kinect Guide and the `HUD skeleton frame` lines are the same either way. The
+lines carry the frame's number, the same one the `HUD skeleton frame` lines
+count. There is one line for each skeleton the tracker holds as tracked, then
+the floor's, the player mask's and the depth's:
+
+```
+NUI: play frame 2730: id 45 position (0.057, 0.116, 2.011) hip (0.046, 0.167, 2.067) head (0.049, 0.727, 1.979) hand L (-0.173, -0.114, 2.087) R (0.316, 0.563, 1.456) foot L (-0.143, -0.609, 2.293) R (0.115, -0.538, 2.214)
+NUI: play frame 2730: floor (-0.021, 0.988, -0.152, 1.285) gravity (-0.000, 0.988, -0.156, 0.000) tilt -9
+NUI: play frame 2730: mask 320x240 pitch 768: 12346 pixels, centroid (168.8, 100.7), indices 0 0 0 0 0 12346 0
+NUI: play frame 2730: depth 80x60 pitch 256: 4340 non-zero pixels, mean 23736.3, indices 0 0 0 0 0 824 0
+```
+
+* **The skeleton line** gives the skeleton's own position and six joints, the
+  hip centre, head, both hands and both feet, in the sensor's camera space and
+  in metres as the runtime hands them: x to the right, y up, z away from the
+  sensor. In the replay the hip is 1.2-2.9 m away, the head 0.53-0.62 m above
+  it and the lower foot 0.4-1.0 m below. A joint the tracker did not find
+  reads `(0.000, 0.000, 0.000)`; the replay's frame 4080 has the hip so.
+* **The floor line** is the floor clip plane the tracker fitted, the unit
+  normal and the sensor's height above the floor in metres, then the gravity
+  normal and the tilt angle xenia reports to the title at that moment. The two
+  normals come from different places, the floor's from the tracker's fit to
+  the depth image and the gravity normal from the tilt angle, and they should
+  nearly agree, as here (a tilt of -9 degrees gives y 0.988 and z -0.156). A
+  floor that drifts far from the gravity normal means the tilt xenia reports
+  is not the pitch the sensor had (see "A recording carries no tilt").
+* **The mask line** counts the pixels of the player-index texture that hold a
+  player, gives the mean column and row of those pixels, and counts how many
+  pixels hold each index from 1 to 7. With nobody tracked it reads
+  `0 pixels, no centroid`.
+* **The depth line** does the same for the depth texture, but counts the
+  pixels that are not zero, gives the mean of those pixels' words, and counts
+  the pixels whose low three bits hold each index.
+
+A line that names a texture but no summary says why there is none: the
+texture has no bits, its pitch is too narrow for either stream, or its memory
+cannot be read.
+
+**How to read them.** Stand in front of the sensor and move.
+
+* A step to one side should move `hip` x and the mask's centroid column
+  together, both rising or both falling; a lean should move the head's x
+  before the hip's.
+* A jump should move `hip` y, and the head's and the feet's with it, and the
+  centroid's row. The columns and rows count from the top left of the image,
+  so a body that goes up has a smaller row.
+* z is the distance from the sensor in metres. It grows as the person steps
+  back, and the mask's pixel count falls.
+* The mask's centroid is that of the whole silhouette, so it lies a little
+  below the hip in the image; the hip projects to about
+  `column = 160 + 290 * x / z, row = 120 - 290 * y / z` in the 320x240 image.
+  What matters is that the two follow each other. If the joints move and the
+  centroid does not, the mask is not following the body; if the mask moves and
+  the joints do not, the skeleton is not. If neither moves, the body did not.
+
+**What the textures are.** Both are locked by the runtime and handed over as
+a pointer and a pitch, and both hold 16-bit words, big endian, with each row
+padded up to a multiple of 256 bytes. The pitch is all that says which stream
+a texture is:
+
+* a pitch of 640 or more (768 in the replay) is the 320x240 depth-plus-index
+  image: the depth in millimetres in the high 13 bits and the player index in
+  the low three, as a Kinect's own depth frame packs them;
+* a pitch of 160 to 639 (256 in the replay) is an 80x60 image of the same
+  kind of word, which also carries the index in its low three bits, and
+  which was the depth texture in the replay.
+
+In the replay the player mask was the 320x240 stream and the depth texture the
+80x60 one; nothing in the message says which texture takes which, so the lines
+name the stream (`mask 320x240`, `depth 80x60`) each time. A pitch under 160
+fits neither and the line says so. The index in a mask was the skeleton's slot
+plus one, not its tracking id, in every play frame of the replay that had a
+mask: the person tracked in slot 4 (ids 20, 50 and 92 at different times) was
+index 5, and in slot 5 (id 45) was index 6.
+
+**The layout is linear, not tiled.** The tracker's textures could have been
+stored in the console's tiled order, which a read row by row would show as a
+scatter. They are not: over the 114 play frames of the replay that held both a
+tracked skeleton and a mask, the centroid's column follows the column the hip
+projects to with a correlation of 0.996 and a mean difference of 3 pixels, and
+its row follows with a correlation of 0.935 and sits 9.5 pixels below it on
+average, the silhouette's centroid against a joint. No frame was more than 25
+pixels off in either.
+
+**A caution.** The summary reads the title's texture memory as it is at that
+moment, from the thread that handles the message, while the title's tracker and
+the GPU may be writing it. A frame's mask can therefore be a frame behind or
+half written, and one count that is off means nothing; look at a run of lines.
+The textures are in graphics memory, at addresses such as `0xD44C0000`, a view
+of the physical memory whose heap does not report those pages as readable, so
+xenia asks the physical heap whether they can be read and reads them from
+physical memory. `NuiState::IsGuestRangeReadable`, which the camera transport
+uses, is not asked and is unchanged.
 
 ### Running without host audio
 

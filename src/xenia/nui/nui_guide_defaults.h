@@ -29,6 +29,14 @@ inline constexpr int32_t kGuideHoldMsDefault = 1000;
 // How long a stretch of missed or off-pose frames the hold survives, in
 // milliseconds (nui_guide_gap_ms).
 inline constexpr int32_t kGuideGapMsDefault = 200;
+// Which arm makes the gesture: "left", "right" or "either" (nui_guide_arm).
+// The console's gesture is made with the left arm.
+inline constexpr char kGuideArmDefault[] = "left";
+// How far from straight down the other arm may hang while one arm makes the
+// gesture, in degrees (nui_guide_rest_angle_max). It lies between the angles
+// measured in deliberate gestures and in game poses that opened the guide by
+// accident; "The Kinect Guide" in docs/nui.md has the numbers.
+inline constexpr int32_t kGuideRestAngleMaxDefault = 20;
 
 }  // namespace nui
 }  // namespace xe

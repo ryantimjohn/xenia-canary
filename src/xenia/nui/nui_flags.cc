@@ -51,8 +51,8 @@ DEFINE_string(nui_replay, "",
 
 DEFINE_bool(nui_guide_gesture, true,
             "Watch the skeletons a Kinect title hands xam for the Kinect Guide "
-            "gesture, one arm held out to the side and down at about 45 "
-            "degrees.",
+            "gesture, the left arm held still out to the side and down at "
+            "about 45 degrees with the right arm at the side.",
             "Kinect");
 
 DEFINE_int32(nui_guide_angle_min, xe::nui::kGuideAngleMinDefault,
@@ -73,6 +73,16 @@ DEFINE_int32(nui_guide_hold_ms, xe::nui::kGuideHoldMsDefault,
 DEFINE_int32(nui_guide_gap_ms, xe::nui::kGuideGapMsDefault,
              "The Kinect Guide gesture's hold survives this many milliseconds "
              "of missed or off-pose frames; values below 50 count as 50.",
+             "Kinect");
+
+DEFINE_string(nui_guide_arm, xe::nui::kGuideArmDefault,
+              "Which arm makes the Kinect Guide gesture: left, as on the "
+              "console, right, or either. Any other value means left.",
+              "Kinect");
+
+DEFINE_int32(nui_guide_rest_angle_max, xe::nui::kGuideRestAngleMaxDefault,
+             "While one arm makes the Kinect Guide gesture, the other must "
+             "hang at most this many degrees from straight down.",
              "Kinect");
 
 namespace xe {

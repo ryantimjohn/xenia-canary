@@ -16,6 +16,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "xenia/nui/nui_guide_defaults.h"
 
@@ -57,10 +58,20 @@ enum NuiGuideRule : uint32_t {
   kNuiGuideRuleSideways = 1u << 3,
   // The arm's shoulder, elbow and hand are tracked rather than inferred.
   kNuiGuideRuleTracked = 1u << 4,
+  // The arm is one that the settings let make the gesture.
+  kNuiGuideRuleArm = 1u << 5,
   // The other arm is not in the band itself.
-  kNuiGuideRuleOtherArmOutOfBand = 1u << 5,
+  kNuiGuideRuleOtherArmOutOfBand = 1u << 6,
+  // The other arm hangs at the side.
+  kNuiGuideRuleOtherArmAtRest = 1u << 7,
   // The other hand is lower than the hip centre.
-  kNuiGuideRuleOtherHandLowered = 1u << 6,
+  kNuiGuideRuleOtherHandLowered = 1u << 8,
+  // While a hold is under way, the hand has stayed near where it was, relative
+  // to its shoulder, on the hold's first frame.
+  kNuiGuideRuleHandStill = 1u << 9,
+  // While a hold is under way, the hip centre has stayed near where it was on
+  // the hold's first frame.
+  kNuiGuideRuleHipStill = 1u << 10,
 };
 
 // Returns the short names of the rules in failed, a set of NuiGuideRule bits,
@@ -152,13 +163,31 @@ struct NuiGuideTrace {
   std::array<NuiGuideArmTrace, 2> arms;
 };
 
+// NuiGuideArmChoice says which arms may make the gesture.
+enum class NuiGuideArmChoice : uint8_t {
+  kLeft,
+  kRight,
+  kEither,
+};
+
+// Reads a value of nui_guide_arm, "left", "right" or "either" in any case,
+// into choice. Returns false, leaving choice as it was, for any other value.
+bool ParseNuiGuideArmChoice(std::string_view value, NuiGuideArmChoice* choice);
+
 // The settings hold the gesture's thresholds. Their defaults are those of the
 // cvars that set them, nui_guide_angle_min, nui_guide_angle_max,
-// nui_guide_hold_ms and nui_guide_gap_ms, taken from the same constants.
+// nui_guide_arm, nui_guide_rest_angle_max, nui_guide_hold_ms and
+// nui_guide_gap_ms, taken from the same constants.
 struct NuiGuideGestureSettings {
   // The arm's angle from straight down must lie in this band, ends included.
   float angle_min_degrees = static_cast<float>(xe::nui::kGuideAngleMinDefault);
   float angle_max_degrees = static_cast<float>(xe::nui::kGuideAngleMaxDefault);
+  // The arms that may make the gesture; the console's is the left.
+  NuiGuideArmChoice arms = NuiGuideArmChoice::kLeft;
+  // The other arm's shoulder-to-hand angle from straight down must be at most
+  // this.
+  float rest_angle_max_degrees =
+      static_cast<float>(xe::nui::kGuideRestAngleMaxDefault);
   // The pose must be held this long.
   uint64_t hold_us = uint64_t(xe::nui::kGuideHoldMsDefault) * 1000;
   // A hold survives a stretch of missing or non-qualifying frames up to this
@@ -168,31 +197,32 @@ struct NuiGuideGestureSettings {
 
 // Builds the settings from values in the cvars' units: angles in whole degrees
 // and times in milliseconds. A band given the wrong way round is turned the
-// right way round, a negative hold counts as none, and a gap below 50 ms counts
-// as 50 ms, since a shorter one would be broken by the ordinary interval
-// between two frames.
-NuiGuideGestureSettings MakeNuiGuideGestureSettings(int32_t angle_min_degrees,
-                                                    int32_t angle_max_degrees,
-                                                    int32_t hold_ms,
-                                                    int32_t gap_ms);
+// right way round, a rest angle is held to 0-180 degrees, a negative hold
+// counts as none, and a gap below 50 ms counts as 50 ms, since a shorter one
+// would be broken by the ordinary interval between two frames.
+NuiGuideGestureSettings MakeNuiGuideGestureSettings(
+    int32_t angle_min_degrees, int32_t angle_max_degrees, int32_t hold_ms,
+    int32_t gap_ms, int32_t rest_angle_max_degrees, NuiGuideArmChoice arms);
 
-// Builds the settings from the cvars. It is defined in
-// nui_guide_gesture_cvars.cc, which only the kernel library compiles: the
-// kernel test suite does not link the cvar definitions.
+// Builds the settings from the cvars. A value of nui_guide_arm that
+// ParseNuiGuideArmChoice does not know logs one Warning and means the left
+// arm. It is defined in nui_guide_gesture_cvars.cc, which only the kernel
+// library compiles: the kernel test suite does not link the cvar definitions.
 NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 
 // Recognises the Kinect Guide gesture, the console's system gesture that opens
-// the guide over a Kinect title: one arm held straight out to the side and down
-// at about 45 degrees, the other hand lowered, for about a second.
+// the guide over a Kinect title: the left arm held still, straight out to the
+// side and down at about 45 degrees, with the right arm hanging at the side,
+// for about a second. The settings say which arm may make it.
 //
 // The recogniser is fed one skeleton per call, in the order the frames arrive,
 // and keeps its state per tracking id so that two players cannot complete each
 // other's hold. It is pure and deterministic: it reads no clock or cvar and
 // logs nothing; the caller passes the time and the thresholds, and may log
-// what each call measured, which last_trace() holds. The rules are angles and
-// ratios, so the positions may be in any unit as long as one skeleton uses
-// one. A joint counts as tracked only in state 2; state 1 is inferred and
-// state 0 not tracked.
+// what each call measured, which last_trace() holds. The positions are in
+// metres, as a NUI skeleton's are: the stillness rules are distances, and the
+// others angles and ratios. A joint counts as tracked only in state 2; state 1
+// is inferred and state 0 not tracked.
 //
 // An arm is in the gesture's band on a frame when all of these hold:
 // - The shoulder-to-hand vector's angle from the gravity axis, that is from
@@ -208,17 +238,28 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // when any of them is not tracked at all, or the frame has no gravity axis,
 // the frame does not show the arm.
 //
-// A frame qualifies for an arm when the arm is in the band, its shoulder, elbow
-// and hand are tracked rather than inferred, the other arm is not in the band
-// itself, and the other hand is lower than the hip centre along the gravity
-// axis, both of them tracked or inferred. The last rule keeps a hand raised to
-// steer a cursor from being taken for the gesture; the one before it keeps
-// both arms held out and down together, whose hands can both be below the hip
-// centre, from completing it with each arm in turn.
+// A frame qualifies for an arm when all of these hold:
+// - The arm is in the band, and its shoulder, elbow and hand are tracked
+//   rather than inferred.
+// - The arm is one that settings.arms allows.
+// - The other arm is not in the band itself, and it hangs at the side: its
+//   shoulder-to-hand angle from straight down is at most
+//   rest_angle_max_degrees, with its shoulder and hand tracked or inferred.
+// - The other hand is lower than the hip centre along the gravity axis, both
+//   of them tracked or inferred. This keeps a hand raised to steer a cursor
+//   from being taken for the gesture, and the rule before it keeps both arms
+//   held out together from completing it with each arm in turn.
+// - While a hold is under way, the arm is still: the hand, measured from its
+//   shoulder, is within kMaximumHandMovement of where it was on the hold's
+//   first frame, and the hip centre within kMaximumHipMovement of where it
+//   was. A player moving through a game can hold an arm the way the gesture
+//   does for a moment, but seldom keeps it and the body still for a second.
 //
 // An arm completes the gesture once its frames have qualified for hold_us with
 // no stretch longer than gap_us of missing or non-qualifying frames; a longer
-// stretch starts the hold again. After completing, the arm cannot complete
+// stretch ends the hold, and the next qualifying frame starts a new one, from
+// wherever the hand and the hip then are. So a hand that moves and stays
+// moved starts the hold again. After completing, the arm cannot complete
 // again until it has been seen out of the band for longer than gap_us, counted
 // from the first frame that showed it out, with inferred joints good enough to
 // see it by. A frame that shows the arm in the band, even on inferred joints,
@@ -236,6 +277,12 @@ class NuiGuideGesture {
   // Seen from above, the sideways part of the arm must be at least this
   // fraction of its whole horizontal part: 0.5 is cos 60 degrees.
   static constexpr float kMinimumSidewaysFraction = 0.5f;
+  // While a hold is under way, the hand, measured from its shoulder, must stay
+  // within this many metres of where it was on the hold's first frame.
+  static constexpr float kMaximumHandMovement = 0.10f;
+  // While a hold is under way, the hip centre must stay within this many
+  // metres of where it was on the hold's first frame.
+  static constexpr float kMaximumHipMovement = 0.15f;
   // The recogniser keeps state for this many tracking ids, as many as a NUI
   // frame has skeleton slots. When a new id finds the table full, the id seen
   // least recently is forgotten.
@@ -320,8 +367,8 @@ class NuiGuideGesture {
 
   // Advances one arm's hold and arming by a frame whose measurement of the arm
   // is measurement, and records what it did in trace. qualifies says whether
-  // the frame passes every rule. Returns true when the arm completes the
-  // gesture.
+  // the frame passes every rule but stillness, which this checks against the
+  // hold under way. Returns true when the arm completes the gesture.
   bool AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
                   const NuiGuideArmMeasurement& measurement,
                   uint64_t timestamp_us, NuiGuideArmTrace& trace) const;

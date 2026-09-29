@@ -10,6 +10,7 @@
 #include "xenia/nui/nui_flags.h"
 
 #include <cstdint>
+#include <string_view>
 
 #include "xenia/nui/nui_guide_defaults.h"
 
@@ -79,10 +80,14 @@ TEST_CASE("The guide gesture's cvars default to the shared defaults",
   CHECK(kGuideAngleMaxDefault == 60);
   CHECK(kGuideHoldMsDefault == 1000);
   CHECK(kGuideGapMsDefault == 200);
+  CHECK(std::string_view(kGuideArmDefault) == "left");
+  CHECK(kGuideRestAngleMaxDefault == 20);
   CHECK(cvars::nui_guide_angle_min == kGuideAngleMinDefault);
   CHECK(cvars::nui_guide_angle_max == kGuideAngleMaxDefault);
   CHECK(cvars::nui_guide_hold_ms == kGuideHoldMsDefault);
   CHECK(cvars::nui_guide_gap_ms == kGuideGapMsDefault);
+  CHECK(cvars::nui_guide_arm == kGuideArmDefault);
+  CHECK(cvars::nui_guide_rest_angle_max == kGuideRestAngleMaxDefault);
 }
 
 }  // namespace test

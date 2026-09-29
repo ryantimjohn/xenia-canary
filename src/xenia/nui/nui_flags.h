@@ -27,6 +27,8 @@ DECLARE_int32(nui_guide_angle_min);
 DECLARE_int32(nui_guide_angle_max);
 DECLARE_int32(nui_guide_hold_ms);
 DECLARE_int32(nui_guide_gap_ms);
+DECLARE_string(nui_guide_arm);
+DECLARE_int32(nui_guide_rest_angle_max);
 
 namespace xe {
 namespace nui {

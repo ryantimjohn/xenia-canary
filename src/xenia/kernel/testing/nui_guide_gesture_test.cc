@@ -60,6 +60,7 @@ constexpr uint32_t kTracked = 2;
 // These are the defaults of the gesture's cvars.
 constexpr float kAngleMinDegrees = 30.0f;
 constexpr float kAngleMaxDegrees = 60.0f;
+constexpr float kRestAngleMaxDegrees = 20.0f;
 constexpr uint64_t kHoldUs = 1000000;
 constexpr uint64_t kGapUs = 200000;
 
@@ -109,8 +110,17 @@ NuiGuideGestureSettings DefaultSettings() {
   NuiGuideGestureSettings settings;
   settings.angle_min_degrees = kAngleMinDegrees;
   settings.angle_max_degrees = kAngleMaxDegrees;
+  settings.arms = NuiGuideArmChoice::kLeft;
+  settings.rest_angle_max_degrees = kRestAngleMaxDegrees;
   settings.hold_us = kHoldUs;
   settings.gap_us = kGapUs;
+  return settings;
+}
+
+// The defaults, with either arm allowed to make the gesture.
+NuiGuideGestureSettings EitherArmSettings() {
+  NuiGuideGestureSettings settings = DefaultSettings();
+  settings.arms = NuiGuideArmChoice::kEither;
   return settings;
 }
 
@@ -301,6 +311,22 @@ bool FiredOnTime(uint64_t fire_time_us, uint64_t hold_start_us) {
          fire_time_us < hold_start_us + kHoldUs + kFrameUs;
 }
 
+// Returns the first frame of a run fed every frame period from start_us that
+// comes more than the gap tolerance after last_us: the frame that ends a hold
+// whose last qualifying frame came at last_us.
+uint64_t FirstFrameAfterGap(uint64_t start_us, uint64_t last_us) {
+  uint64_t t = start_us;
+  while (t - last_us <= kGapUs) {
+    t += kFrameUs;
+  }
+  return t;
+}
+
+// Returns the last frame fed before end_us by a run from 0.
+uint64_t LastFrameBefore(uint64_t end_us) {
+  return (end_us - 1) / kFrameUs * kFrameUs;
+}
+
 }  // namespace
 
 TEST_CASE("An arm held out and down at 45 degrees fires after the hold time",
@@ -383,20 +409,22 @@ TEST_CASE("An arm pointed at the sensor does not fire",
           "[nui][guide_gesture]") {
   // Seen from above, an arm swung fully forward points at the sensor, and one
   // swung 70 degrees forward points closer to the sensor than to the side.
+  // The right arm is checked with the settings that let it make the gesture.
+  const NuiGuideGestureSettings either = EitherArmSettings();
   CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 90.0f)));
   CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 70.0f)));
-  CHECK_FALSE(Fires(ArmOut(Side::kRight, 45.0f, 90.0f)));
-  CHECK_FALSE(Fires(ArmOut(Side::kRight, 45.0f, 70.0f)));
+  CHECK_FALSE(FiresWith(either, ArmOut(Side::kRight, 45.0f, 90.0f)));
+  CHECK_FALSE(FiresWith(either, ArmOut(Side::kRight, 45.0f, 70.0f)));
   // An arm swung 30 degrees forward is still out to the side.
   CHECK(Fires(ArmOut(Side::kLeft, 45.0f, 30.0f)));
-  CHECK(Fires(ArmOut(Side::kRight, 45.0f, 30.0f)));
+  CHECK(FiresWith(either, ArmOut(Side::kRight, 45.0f, 30.0f)));
 }
 
 TEST_CASE("The side rule leaves the angle band alone", "[nui][guide_gesture]") {
   // An arm low in the band and swung a little forward, the way many people
   // raise an arm to the side, counts.
   CHECK(Fires(ArmOut(Side::kLeft, 32.0f, 25.0f)));
-  CHECK(Fires(ArmOut(Side::kRight, 32.0f, 25.0f)));
+  CHECK(FiresWith(EitherArmSettings(), ArmOut(Side::kRight, 32.0f, 25.0f)));
 
   // A band that reaches below 30 degrees is not cut short by the side rule.
   NuiGuideGestureSettings settings = DefaultSettings();
@@ -588,19 +616,21 @@ TEST_CASE("Short drops with the pose between them do not add up",
           .empty());
 }
 
-TEST_CASE("The right arm works like the left", "[nui][guide_gesture]") {
-  NuiGuideGesture gesture(DefaultSettings());
+TEST_CASE("With either arm allowed, the right arm works like the left",
+          "[nui][guide_gesture]") {
+  const NuiGuideGestureSettings settings = EitherArmSettings();
+  NuiGuideGesture gesture(settings);
   const std::vector<uint64_t> fire_times =
       FireTimes(gesture, ArmOut(Side::kRight, 45.0f), 0, 3 * kHoldUs);
   REQUIRE(fire_times.size() == 1);
   CHECK(FiredOnTime(fire_times[0], 0));
   CHECK(gesture.last_fired_arm() == NuiGuideArm::kRight);
 
-  CHECK_FALSE(Fires(ArmOut(Side::kRight, 0.0f)));
-  CHECK_FALSE(Fires(ArmOut(Side::kRight, 15.0f)));
-  CHECK_FALSE(Fires(ArmOut(Side::kRight, 80.0f)));
-  CHECK(Fires(ArmOut(Side::kRight, 35.0f)));
-  CHECK(Fires(ArmOut(Side::kRight, 55.0f)));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kRight, 0.0f)));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kRight, 15.0f)));
+  CHECK_FALSE(FiresWith(settings, ArmOut(Side::kRight, 80.0f)));
+  CHECK(FiresWith(settings, ArmOut(Side::kRight, 35.0f)));
+  CHECK(FiresWith(settings, ArmOut(Side::kRight, 55.0f)));
 }
 
 TEST_CASE("A raised other hand blocks the gesture", "[nui][guide_gesture]") {
@@ -624,13 +654,212 @@ TEST_CASE("Both arms held out together do not fire", "[nui][guide_gesture]") {
   TestSkeleton both_out = ArmOut(Side::kLeft, 32.0f);
   PlaceArm(both_out, Side::kRight, 32.0f);
   CHECK_FALSE(Fires(both_out));
+  CHECK_FALSE(FiresWith(EitherArmSettings(), both_out));
   CHECK(Fires(ArmOut(Side::kLeft, 32.0f)));
-  CHECK(Fires(ArmOut(Side::kRight, 32.0f)));
+  CHECK(FiresWith(EitherArmSettings(), ArmOut(Side::kRight, 32.0f)));
+
+  // The other arm's rest angle is not the only guard: with any angle allowed
+  // for it, an arm in the band still stops the other from counting.
+  NuiGuideGestureSettings any_rest = EitherArmSettings();
+  any_rest.rest_angle_max_degrees = 180.0f;
+  CHECK_FALSE(FiresWith(any_rest, both_out));
 
   // An arm short of the band beside one in it leaves the gesture to that one.
   TestSkeleton one_out = ArmOut(Side::kLeft, 45.0f);
-  PlaceArm(one_out, Side::kRight, 20.0f);
+  PlaceArm(one_out, Side::kRight, 15.0f);
   CHECK(Fires(one_out));
+}
+
+TEST_CASE("Only the left arm makes the gesture by default",
+          "[nui][guide_gesture]") {
+  CHECK(Fires(ArmOut(Side::kLeft, 45.0f)));
+  CHECK_FALSE(Fires(ArmOut(Side::kRight, 45.0f)));
+
+  NuiGuideGestureSettings right = DefaultSettings();
+  right.arms = NuiGuideArmChoice::kRight;
+  CHECK(FiresWith(right, ArmOut(Side::kRight, 45.0f)));
+  CHECK_FALSE(FiresWith(right, ArmOut(Side::kLeft, 45.0f)));
+
+  CHECK(FiresWith(EitherArmSettings(), ArmOut(Side::kLeft, 45.0f)));
+  CHECK(FiresWith(EitherArmSettings(), ArmOut(Side::kRight, 45.0f)));
+}
+
+TEST_CASE("The left arm fires with the right arm hanging at the side",
+          "[nui][guide_gesture]") {
+  for (float right_angle : {0.0f, 7.0f, 14.0f, 19.0f}) {
+    INFO("right arm at " << right_angle);
+    TestSkeleton skeleton = ArmOut(Side::kLeft, 45.0f);
+    PlaceArm(skeleton, Side::kRight, right_angle);
+    CHECK(Fires(skeleton));
+  }
+  // The rest angle is measured from straight down whichever way the arm
+  // hangs, so one a little in front of the body counts too.
+  TestSkeleton hanging_forward = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(hanging_forward, Side::kRight, 15.0f, 90.0f);
+  CHECK(Fires(hanging_forward));
+}
+
+TEST_CASE("The left arm does not fire with the right arm out or raised",
+          "[nui][guide_gesture]") {
+  // Out at 23 degrees, the right arm is short of the band and its hand is
+  // below the hip centre, but it does not hang at the side.
+  TestSkeleton past_rest = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(past_rest, Side::kRight, 23.0f);
+  CHECK_FALSE(Fires(past_rest));
+
+  // Out at 32 degrees and swung forward, the right arm is not in the band,
+  // since it does not point to the side, and its hand is below the hip
+  // centre: only the rest angle tells this pose from the gesture.
+  TestSkeleton out_forward = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(out_forward, Side::kRight, 32.0f, 70.0f);
+  CHECK_FALSE(Fires(out_forward));
+  NuiGuideGestureSettings any_rest = DefaultSettings();
+  any_rest.rest_angle_max_degrees = 180.0f;
+  CHECK(FiresWith(any_rest, out_forward));
+
+  // Both arms out at about 45 degrees.
+  TestSkeleton both_out = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(both_out, Side::kRight, 40.0f);
+  CHECK_FALSE(Fires(both_out));
+  CHECK_FALSE(FiresWith(EitherArmSettings(), both_out));
+
+  // Raised to the side, and raised in front.
+  TestSkeleton raised_side = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(raised_side, Side::kRight, 120.0f);
+  CHECK_FALSE(Fires(raised_side));
+  TestSkeleton raised_front = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(raised_front, Side::kRight, 90.0f, 90.0f);
+  CHECK_FALSE(Fires(raised_front));
+}
+
+TEST_CASE("The rest angle comes from the settings", "[nui][guide_gesture]") {
+  NuiGuideGestureSettings settings = DefaultSettings();
+  TestSkeleton skeleton = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(skeleton, Side::kRight, 28.0f);
+  CHECK_FALSE(FiresWith(settings, skeleton));
+  settings.rest_angle_max_degrees = 30.0f;
+  CHECK(FiresWith(settings, skeleton));
+
+  settings.rest_angle_max_degrees = 15.0f;
+  PlaceArm(skeleton, Side::kRight, 17.0f);
+  CHECK_FALSE(FiresWith(settings, skeleton));
+  PlaceArm(skeleton, Side::kRight, 13.0f);
+  CHECK(FiresWith(settings, skeleton));
+}
+
+TEST_CASE("A hand that moves too far in a hold breaks it and starts again",
+          "[nui][guide_gesture]") {
+  // Raised from 40 to 55 degrees, the hand moves 0.14 m, more than the
+  // 0.10 m allowed; both angles are in the band.
+  const TestSkeleton first = ArmOut(Side::kLeft, 40.0f);
+  const TestSkeleton moved = ArmOut(Side::kLeft, 55.0f);
+  constexpr uint64_t kMoveUs = 510000;
+  NuiGuideGesture gesture(DefaultSettings());
+  const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
+  REQUIRE(FireTimes(gesture, first, 0, kMoveUs).empty());
+
+  // The moved frames do not qualify, but the hold lasts out the gap
+  // tolerance.
+  REQUIRE_FALSE(Feed(gesture, moved, kMoveUs));
+  CHECK(left.in_band);
+  CHECK(left.failed == kNuiGuideRuleHandStill);
+  CHECK(left.hand_moved > NuiGuideGesture::kMaximumHandMovement);
+  CHECK(left.hand_moved ==
+        Approx(2.0f * kArmLength * std::sin(Radians(7.5f))).margin(0.001f));
+  CHECK(left.holding);
+
+  // Then it ends, and the same frame starts a hold from where the hand is.
+  const uint64_t restart_us =
+      FirstFrameAfterGap(kMoveUs, LastFrameBefore(kMoveUs));
+  REQUIRE(FireTimes(gesture, moved, kMoveUs + kFrameUs, restart_us).empty());
+  REQUIRE_FALSE(Feed(gesture, moved, restart_us));
+  CHECK(left.hold_broken);
+  CHECK(left.hold_started);
+  CHECK(left.hand_moved == 0.0f);
+  CHECK(left.failed == 0);
+
+  const std::vector<uint64_t> fire_times = FireTimes(
+      gesture, moved, restart_us + kFrameUs, restart_us + 2 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], restart_us));
+}
+
+TEST_CASE("A hand that moves a little, or briefly, keeps the hold",
+          "[nui][guide_gesture]") {
+  constexpr uint64_t kMoveUs = 510000;
+  NuiGuideGesture gesture(DefaultSettings());
+  REQUIRE(FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), 0, kMoveUs).empty());
+
+  SECTION("A little") {
+    // From 45 to 50 degrees the hand moves 0.05 m.
+    const std::vector<uint64_t> fire_times =
+        FireTimes(gesture, ArmOut(Side::kLeft, 50.0f), kMoveUs, 3 * kHoldUs);
+    REQUIRE(fire_times.size() == 1);
+    CHECK(FiredOnTime(fire_times[0], 0));
+  }
+
+  SECTION("Too far, and back within the gap tolerance") {
+    // At 57 degrees the hand is 0.115 m away, for 100 ms.
+    constexpr uint64_t kBackUs = kMoveUs + 100000;
+    CHECK(FireTimes(gesture, ArmOut(Side::kLeft, 57.0f), kMoveUs, kBackUs)
+              .empty());
+    const std::vector<uint64_t> fire_times =
+        FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), kBackUs, 3 * kHoldUs);
+    REQUIRE(fire_times.size() == 1);
+    CHECK(FiredOnTime(fire_times[0], 0));
+  }
+}
+
+TEST_CASE("A hand that keeps moving never completes the hold",
+          "[nui][guide_gesture]") {
+  // The arm rises steadily from 31 to 59 degrees over 1.9 s, in the band all
+  // the way; held still that long, it would have fired.
+  NuiGuideGesture gesture(DefaultSettings());
+  uint64_t t = 0;
+  for (float angle = 31.0f; angle <= 59.0f; angle += 0.5f, t += kFrameUs) {
+    INFO("angle " << angle);
+    CHECK_FALSE(Feed(gesture, ArmOut(Side::kLeft, angle), t));
+  }
+  CHECK(t > 3 * kHoldUs / 2);
+}
+
+TEST_CASE("A hip that moves too far in a hold breaks it",
+          "[nui][guide_gesture]") {
+  // A step of 0.2 m moves the hip past the 0.15 m allowed; the arm, measured
+  // from its shoulder, stays where it was.
+  const TestSkeleton first = ArmOut(Side::kLeft, 45.0f);
+  const TestSkeleton stepped = Shifted(first, {0.2f, 0.0f, 0.0f});
+  constexpr uint64_t kStepUs = 510000;
+  NuiGuideGesture gesture(DefaultSettings());
+  const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
+  REQUIRE(FireTimes(gesture, first, 0, kStepUs).empty());
+
+  REQUIRE_FALSE(Feed(gesture, stepped, kStepUs));
+  CHECK(left.failed == kNuiGuideRuleHipStill);
+  CHECK(left.hand_moved == Approx(0.0f).margin(0.0001f));
+  CHECK(left.hip_moved == Approx(0.2f).margin(0.0001f));
+
+  const uint64_t restart_us =
+      FirstFrameAfterGap(kStepUs, LastFrameBefore(kStepUs));
+  CHECK(FireTimes(gesture, stepped, kStepUs + kFrameUs, restart_us).empty());
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, stepped, restart_us, restart_us + 2 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], restart_us));
+}
+
+TEST_CASE("A small step keeps the hold: the hand is measured from its shoulder",
+          "[nui][guide_gesture]") {
+  // A step of 0.12 m is inside the hip's limit; the hand moves as far, which
+  // would be past its own limit if it were not measured from its shoulder.
+  const TestSkeleton first = ArmOut(Side::kLeft, 45.0f);
+  constexpr uint64_t kStepUs = 510000;
+  NuiGuideGesture gesture(DefaultSettings());
+  REQUIRE(FireTimes(gesture, first, 0, kStepUs).empty());
+  const std::vector<uint64_t> fire_times = FireTimes(
+      gesture, Shifted(first, {0.12f, 0.0f, 0.0f}), kStepUs, 3 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
 }
 
 TEST_CASE("Skeletons keep separate holds", "[nui][guide_gesture]") {
@@ -747,22 +976,34 @@ TEST_CASE("A position that is not a number does not count",
 
 TEST_CASE("The settings are built from the cvars' degrees and milliseconds",
           "[nui][guide_gesture]") {
+  constexpr NuiGuideArmChoice kLeft = NuiGuideArmChoice::kLeft;
   const NuiGuideGestureSettings settings =
-      MakeNuiGuideGestureSettings(30, 60, 1000, 200);
+      MakeNuiGuideGestureSettings(30, 60, 1000, 200, 20, kLeft);
   CHECK(settings.angle_min_degrees == kAngleMinDegrees);
   CHECK(settings.angle_max_degrees == kAngleMaxDegrees);
+  CHECK(settings.arms == NuiGuideArmChoice::kLeft);
+  CHECK(settings.rest_angle_max_degrees == kRestAngleMaxDegrees);
   CHECK(settings.hold_us == kHoldUs);
   CHECK(settings.gap_us == kGapUs);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 200, 20,
+                                    NuiGuideArmChoice::kEither)
+            .arms == NuiGuideArmChoice::kEither);
 
   // The defaults are what the cvars' defaults, which the kernel suite does not
   // link, build.
+  NuiGuideArmChoice default_arms = NuiGuideArmChoice::kEither;
+  REQUIRE(ParseNuiGuideArmChoice(xe::nui::kGuideArmDefault, &default_arms));
   const NuiGuideGestureSettings from_cvar_defaults =
       MakeNuiGuideGestureSettings(
           xe::nui::kGuideAngleMinDefault, xe::nui::kGuideAngleMaxDefault,
-          xe::nui::kGuideHoldMsDefault, xe::nui::kGuideGapMsDefault);
+          xe::nui::kGuideHoldMsDefault, xe::nui::kGuideGapMsDefault,
+          xe::nui::kGuideRestAngleMaxDefault, default_arms);
   const NuiGuideGestureSettings defaults;
   CHECK(defaults.angle_min_degrees == from_cvar_defaults.angle_min_degrees);
   CHECK(defaults.angle_max_degrees == from_cvar_defaults.angle_max_degrees);
+  CHECK(defaults.arms == from_cvar_defaults.arms);
+  CHECK(defaults.rest_angle_max_degrees ==
+        from_cvar_defaults.rest_angle_max_degrees);
   CHECK(defaults.hold_us == from_cvar_defaults.hold_us);
   CHECK(defaults.gap_us == from_cvar_defaults.gap_us);
 
@@ -770,19 +1011,47 @@ TEST_CASE("The settings are built from the cvars' degrees and milliseconds",
   // two frames apart, counts as 50 ms.
   constexpr uint64_t kMinimumGapUs = 50000;
   const NuiGuideGestureSettings short_times =
-      MakeNuiGuideGestureSettings(30, 60, -1, 10);
+      MakeNuiGuideGestureSettings(30, 60, -1, 10, 20, kLeft);
   CHECK(short_times.hold_us == 0);
   CHECK(short_times.gap_us == kMinimumGapUs);
-  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, -200).gap_us ==
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, -200, 20, kLeft).gap_us ==
         kMinimumGapUs);
-  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 50).gap_us == kMinimumGapUs);
-  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 51).gap_us == 51000);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 50, 20, kLeft).gap_us ==
+        kMinimumGapUs);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 51, 20, kLeft).gap_us ==
+        51000);
 
   // A band given the wrong way round is turned the right way round.
   const NuiGuideGestureSettings inverted =
-      MakeNuiGuideGestureSettings(60, 30, 1000, 200);
+      MakeNuiGuideGestureSettings(60, 30, 1000, 200, 20, kLeft);
   CHECK(inverted.angle_min_degrees == kAngleMinDegrees);
   CHECK(inverted.angle_max_degrees == kAngleMaxDegrees);
+
+  // A rest angle is held to the angles an arm can make.
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 200, -5, kLeft)
+            .rest_angle_max_degrees == 0.0f);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 200, 180, kLeft)
+            .rest_angle_max_degrees == 180.0f);
+  CHECK(MakeNuiGuideGestureSettings(30, 60, 1000, 200, 500, kLeft)
+            .rest_angle_max_degrees == 180.0f);
+}
+
+TEST_CASE("nui_guide_arm's values are read in any case",
+          "[nui][guide_gesture]") {
+  NuiGuideArmChoice choice = NuiGuideArmChoice::kEither;
+  REQUIRE(ParseNuiGuideArmChoice("left", &choice));
+  CHECK(choice == NuiGuideArmChoice::kLeft);
+  REQUIRE(ParseNuiGuideArmChoice("Right", &choice));
+  CHECK(choice == NuiGuideArmChoice::kRight);
+  REQUIRE(ParseNuiGuideArmChoice("EITHER", &choice));
+  CHECK(choice == NuiGuideArmChoice::kEither);
+  // Anything else is refused and leaves the choice alone.
+  for (const char* value : {"", "both", "lefty", " left", "l"}) {
+    INFO("value '" << value << "'");
+    NuiGuideArmChoice unchanged = NuiGuideArmChoice::kRight;
+    CHECK_FALSE(ParseNuiGuideArmChoice(value, &unchanged));
+    CHECK(unchanged == NuiGuideArmChoice::kRight);
+  }
 }
 
 TEST_CASE("A timestamp that goes backwards starts a new hold",
@@ -807,6 +1076,10 @@ TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
   CHECK(FormatNuiGuideRules(kNuiGuideRuleSideways | kNuiGuideRuleTracked |
                             kNuiGuideRuleOtherArmOutOfBand) ==
         "sideways,tracked,other-arm-out-of-band");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleHipStill | kNuiGuideRuleArm |
+                            kNuiGuideRuleOtherArmAtRest |
+                            kNuiGuideRuleHandStill) ==
+        "arm,other-arm-at-rest,hand-still,hip-still");
 }
 
 TEST_CASE("The trace reports the numbers the rules read",
@@ -842,8 +1115,9 @@ TEST_CASE("The trace reports the numbers the rules read",
   CHECK(left.hand_moved == 0.0f);
   CHECK(left.hip_moved == 0.0f);
 
-  // The right arm points straight down, so it has no heading; the raised left
-  // arm is in the band, and its hand is above the hip centre.
+  // The right arm points straight down, so it has no heading, and is not the
+  // arm that makes the gesture by default; the raised left arm is in the
+  // band, and its hand is above the hip centre.
   const NuiGuideArmTrace& right = trace.arms[1];
   CHECK(right.measurement.seen);
   CHECK(right.measurement.angle_degrees == Approx(0.0f).margin(0.01f));
@@ -852,8 +1126,9 @@ TEST_CASE("The trace reports the numbers the rules read",
   CHECK(right.measurement.other_hand_height > 0.0f);
   CHECK_FALSE(right.in_band);
   CHECK(right.failed ==
-        (kNuiGuideRuleAngle | kNuiGuideRuleSideways |
-         kNuiGuideRuleOtherArmOutOfBand | kNuiGuideRuleOtherHandLowered));
+        (kNuiGuideRuleAngle | kNuiGuideRuleSideways | kNuiGuideRuleArm |
+         kNuiGuideRuleOtherArmOutOfBand | kNuiGuideRuleOtherArmAtRest |
+         kNuiGuideRuleOtherHandLowered));
   CHECK_FALSE(right.hold_started);
   CHECK_FALSE(right.holding);
   CHECK(std::isnan(right.hand_moved));
@@ -884,11 +1159,24 @@ TEST_CASE("The trace names the rules a frame breaks", "[nui][guide_gesture]") {
 
   TestSkeleton both_out = ArmOut(Side::kLeft, 32.0f);
   PlaceArm(both_out, Side::kRight, 32.0f);
-  CHECK(left_failed(both_out) == kNuiGuideRuleOtherArmOutOfBand);
+  CHECK(left_failed(both_out) ==
+        (kNuiGuideRuleOtherArmOutOfBand | kNuiGuideRuleOtherArmAtRest));
+
+  // The right arm out at 28 degrees is short of the band, and its hand is
+  // below the hip centre, but it does not hang at the side.
+  TestSkeleton other_arm_out = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(other_arm_out, Side::kRight, 28.0f);
+  CHECK(left_failed(other_arm_out) == kNuiGuideRuleOtherArmAtRest);
 
   TestSkeleton other_hand_raised = ArmOut(Side::kLeft, 45.0f);
   PlaceArm(other_hand_raised, Side::kRight, 90.0f, 90.0f);
-  CHECK(left_failed(other_hand_raised) == kNuiGuideRuleOtherHandLowered);
+  CHECK(left_failed(other_hand_raised) ==
+        (kNuiGuideRuleOtherArmAtRest | kNuiGuideRuleOtherHandLowered));
+
+  // The right arm alone is in the band, but is not the default's arm.
+  NuiGuideGesture right_gesture(DefaultSettings());
+  Feed(right_gesture, ArmOut(Side::kRight, 45.0f), 0);
+  CHECK(right_gesture.last_trace().arms[1].failed == kNuiGuideRuleArm);
 
   // Without a gravity axis nothing is measured.
   NuiGuideGesture gesture(DefaultSettings());

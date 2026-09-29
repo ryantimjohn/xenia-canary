@@ -15,6 +15,8 @@
 #include <numbers>
 #include <string_view>
 
+#include "xenia/base/utf8.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -72,15 +74,22 @@ struct RuleName {
   NuiGuideRule rule;
   std::string_view name;
 };
-constexpr std::array<RuleName, 7> kRuleNames = {{
+constexpr std::array<RuleName, 11> kRuleNames = {{
     {kNuiGuideRuleSeen, "seen"},
     {kNuiGuideRuleAngle, "angle"},
     {kNuiGuideRuleExtension, "extension"},
     {kNuiGuideRuleSideways, "sideways"},
     {kNuiGuideRuleTracked, "tracked"},
+    {kNuiGuideRuleArm, "arm"},
     {kNuiGuideRuleOtherArmOutOfBand, "other-arm-out-of-band"},
+    {kNuiGuideRuleOtherArmAtRest, "other-arm-at-rest"},
     {kNuiGuideRuleOtherHandLowered, "other-hand-lowered"},
+    {kNuiGuideRuleHandStill, "hand-still"},
+    {kNuiGuideRuleHipStill, "hip-still"},
 }};
+
+// The widest angle an arm can make with straight down.
+constexpr int32_t kMaximumAngleDegrees = 180;
 
 using Joints = std::span<const NuiGuideVector, kNuiGuideJointCount>;
 using TrackingStates = std::span<const uint32_t, kNuiGuideJointCount>;
@@ -112,6 +121,19 @@ NuiGuideVector Horizontal(const NuiGuideVector& v, const NuiGuideVector& down) {
 // tracked or inferred.
 bool IsShown(uint32_t tracking_state) {
   return tracking_state != kJointNotTracked;
+}
+
+// Returns whether the settings let arm make the gesture.
+bool IsArmChosen(NuiGuideArmChoice arms, NuiGuideArm arm) {
+  switch (arms) {
+    case NuiGuideArmChoice::kLeft:
+      return arm == NuiGuideArm::kLeft;
+    case NuiGuideArmChoice::kRight:
+      return arm == NuiGuideArm::kRight;
+    case NuiGuideArmChoice::kEither:
+      return true;
+  }
+  return false;
 }
 
 // Returns whether the arm's own shoulder, elbow and hand are tracked rather
@@ -240,15 +262,30 @@ std::string FormatNuiGuideRules(uint32_t failed) {
   return names.empty() ? std::string("none") : names;
 }
 
-NuiGuideGestureSettings MakeNuiGuideGestureSettings(int32_t angle_min_degrees,
-                                                    int32_t angle_max_degrees,
-                                                    int32_t hold_ms,
-                                                    int32_t gap_ms) {
+bool ParseNuiGuideArmChoice(std::string_view value, NuiGuideArmChoice* choice) {
+  if (xe::utf8::equal_case(value, "left")) {
+    *choice = NuiGuideArmChoice::kLeft;
+  } else if (xe::utf8::equal_case(value, "right")) {
+    *choice = NuiGuideArmChoice::kRight;
+  } else if (xe::utf8::equal_case(value, "either")) {
+    *choice = NuiGuideArmChoice::kEither;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+NuiGuideGestureSettings MakeNuiGuideGestureSettings(
+    int32_t angle_min_degrees, int32_t angle_max_degrees, int32_t hold_ms,
+    int32_t gap_ms, int32_t rest_angle_max_degrees, NuiGuideArmChoice arms) {
   NuiGuideGestureSettings settings;
   settings.angle_min_degrees =
       static_cast<float>(std::min(angle_min_degrees, angle_max_degrees));
   settings.angle_max_degrees =
       static_cast<float>(std::max(angle_min_degrees, angle_max_degrees));
+  settings.arms = arms;
+  settings.rest_angle_max_degrees = static_cast<float>(
+      std::clamp(rest_angle_max_degrees, 0, kMaximumAngleDegrees));
   settings.hold_us = MillisecondsToMicroseconds(hold_ms);
   settings.gap_us = MillisecondsToMicroseconds(std::max(gap_ms, kMinimumGapMs));
   return settings;
@@ -295,10 +332,18 @@ bool NuiGuideGesture::Update(
     if (!measurement.tracked) {
       arm_trace.failed |= kNuiGuideRuleTracked;
     }
+    if (!IsArmChosen(settings_.arms, kArms[i].arm)) {
+      arm_trace.failed |= kNuiGuideRuleArm;
+    }
     // With both arms in the band the pose is not the gesture, whichever of
     // them the hands' heights would allow.
     if (last_trace_.arms[kArms.size() - 1 - i].in_band) {
       arm_trace.failed |= kNuiGuideRuleOtherArmOutOfBand;
+    }
+    // The other arm must hang at the side.
+    if (!(measurement.other_arm_seen && measurement.other_angle_degrees <=
+                                            settings_.rest_angle_max_degrees)) {
+      arm_trace.failed |= kNuiGuideRuleOtherArmAtRest;
     }
     // The comparison fails for a height that is not a number.
     if (!(measurement.other_hand_seen &&
@@ -409,6 +454,33 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
     arm.holding = false;
     trace.hold_broken = true;
   }
+
+  // While a hold is under way the hand, measured from its shoulder, and the
+  // hip centre must stay near where they were on its first frame. A frame on
+  // which either has gone further does not qualify, so a hand or a body that
+  // moves and stays moved ends the hold once the gap tolerance has gone by,
+  // the way an arm out of the band does. The comparisons fail for a distance
+  // that is not a number.
+  if (arm.holding) {
+    if (measurement.seen) {
+      trace.hand_moved = Length(Subtract(measurement.hand_from_shoulder,
+                                         arm.hold_hand_from_shoulder));
+      if (!(trace.hand_moved <= kMaximumHandMovement)) {
+        trace.failed |= kNuiGuideRuleHandStill;
+        qualifies = false;
+      }
+    }
+    if (measurement.hip_seen) {
+      trace.hip_moved = Length(Subtract(measurement.hip, arm.hold_hip));
+      if (!(trace.hip_moved <= kMaximumHipMovement)) {
+        trace.failed |= kNuiGuideRuleHipStill;
+        qualifies = false;
+      }
+    }
+  }
+
+  // A qualifying frame shows the arm and the hip centre, so a hold's first
+  // frame has both to measure from.
   if (qualifies) {
     if (!arm.holding) {
       arm.holding = true;
@@ -416,6 +488,8 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
       arm.hold_hand_from_shoulder = measurement.hand_from_shoulder;
       arm.hold_hip = measurement.hip;
       trace.hold_started = true;
+      trace.hand_moved = 0.0f;
+      trace.hip_moved = 0.0f;
     }
     arm.last_qualified_us = timestamp_us;
   }
@@ -425,13 +499,6 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
   trace.holding = arm.holding;
   if (arm.holding) {
     trace.held_us = timestamp_us - arm.hold_start_us;
-    if (measurement.seen) {
-      trace.hand_moved = Length(Subtract(measurement.hand_from_shoulder,
-                                         arm.hold_hand_from_shoulder));
-    }
-    if (measurement.hip_seen) {
-      trace.hip_moved = Length(Subtract(measurement.hip, arm.hold_hip));
-    }
   }
 
   const bool completes = qualifies && arm.armed &&

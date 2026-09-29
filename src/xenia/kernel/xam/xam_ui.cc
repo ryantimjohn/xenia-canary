@@ -1120,8 +1120,25 @@ DECLARE_XAM_EXPORT1(XamShowEditProfileUI, kUserProfiles, kImplemented);
 // The NUI variants of the shell dialogs are the same dialogs, opened from the
 // Kinect guide rather than from a controller. Xenia has no NUI shell, so the
 // ones that already exist are forwarded to and the rest just report success.
-dword_result_t XamShowNuiControllerRequiredUI_entry() {
-  LogNuiCall("NUI: XamShowNuiControllerRequiredUI()");
+//
+// Each of them takes one more argument in front of the arguments of the
+// controller export it mirrors. Kinect Adventures' wrappers around the imports
+// (0x831af900-0x831af950, and 0x831af958 for the disc error) keep it in r3 and
+// shift nothing: the Guide wrapper only adds `li r4, 255`, the Signin wrapper
+// `mr r5, r4; li r4, 255`, and the Marketplace wrapper fills in the offer type
+// (-1) and the title id (0) behind the arguments it was given. The value is
+// not a user index, since the user index follows it: the Signin call site
+// (0x82aab850) maps -1 to 0 for it, the Guide and Signin call sites read it
+// from a field at +156 of a player object (0x82b74a20, 0x82b7681c), the
+// Achievements and controller-required call sites start it at 0 and replace it
+// with a looked-up value (0x82b5ee6c, 0x82b7a42c), and the disc error call
+// sites pass 0. It is most likely the NUI tracking id of the skeleton that
+// drives the UI [inference]; nothing here uses it. XamShowNuiTroubleshooterUI,
+// declared in xam_nui.cc, is the exception that takes the user index first.
+dword_result_t XamShowNuiControllerRequiredUI_entry(dword_t tracking_id,
+                                                    dword_t user_index) {
+  LogNuiCall("NUI: XamShowNuiControllerRequiredUI({}, {})", tracking_id.value(),
+             user_index.value());
 
   if (cvars::headless) {
     return X_ERROR_SUCCESS;
@@ -1143,57 +1160,86 @@ dword_result_t XamShowNuiControllerRequiredUI_entry() {
 }
 DECLARE_XAM_EXPORT1(XamShowNuiControllerRequiredUI, kUI, kStub);
 
-dword_result_t XamShowNuiFriendsUI_entry() {
-  LogNuiCall("NUI: XamShowNuiFriendsUI()");
+dword_result_t XamShowNuiFriendsUI_entry(dword_t tracking_id,
+                                         dword_t user_index) {
+  LogNuiCall("NUI: XamShowNuiFriendsUI({}, {})", tracking_id.value(),
+             user_index.value());
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamShowNuiFriendsUI, kUI, kStub);
 
-dword_result_t XamShowNuiGamerCardUIForXUID_entry() {
-  LogNuiCall("NUI: XamShowNuiGamerCardUIForXUID()");
+// The fourth argument is what the wrapper (0x831af930) adds with `li r6, 0`;
+// its meaning is unknown.
+dword_result_t XamShowNuiGamerCardUIForXUID_entry(dword_t tracking_id,
+                                                  dword_t user_index,
+                                                  qword_t xuid, unknown_t unk) {
+  LogNuiCall("NUI: XamShowNuiGamerCardUIForXUID({}, {}, {:016X}, {:08X})",
+             tracking_id.value(), user_index.value(), xuid.value(),
+             unk.value());
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamShowNuiGamerCardUIForXUID, kUI, kStub);
 
-dword_result_t XamShowNuiAchievementsUI_entry(dword_t user_index,
+dword_result_t XamShowNuiAchievementsUI_entry(dword_t tracking_id,
+                                              dword_t user_index,
                                               dword_t title_id) {
-  LogNuiCall("NUI: XamShowNuiAchievementsUI({}, {:08X})", user_index.value(),
-             title_id.value());
+  LogNuiCall("NUI: XamShowNuiAchievementsUI({}, {}, {:08X})",
+             tracking_id.value(), user_index.value(), title_id.value());
   return XamShowAchievementsUI_entry(user_index, title_id);
 }
 DECLARE_XAM_EXPORT1(XamShowNuiAchievementsUI, kUI, kStub);
 
-dword_result_t XamShowNuiMarketplaceUI_entry(dword_t user_index,
-                                             dword_t ui_type, qword_t offer_id,
-                                             dword_t offer_type,
-                                             dword_t content_category,
-                                             dword_t title_id) {
+dword_result_t XamShowNuiMarketplaceUI_entry(
+    dword_t tracking_id, dword_t user_index, dword_t ui_type, qword_t offer_id,
+    dword_t offer_type, dword_t content_category, dword_t title_id) {
   LogNuiCall(
-      "NUI: XamShowNuiMarketplaceUI({}, {}, {:016X}, {:08X}, {:08X}, {:08X})",
-      user_index.value(), ui_type.value(), offer_id.value(), offer_type.value(),
-      content_category.value(), title_id.value());
+      "NUI: XamShowNuiMarketplaceUI({}, {}, {}, {:016X}, {:08X}, {:08X}, "
+      "{:08X})",
+      tracking_id.value(), user_index.value(), ui_type.value(),
+      offer_id.value(), offer_type.value(), content_category.value(),
+      title_id.value());
   return XamShowMarketplaceUI_entry(user_index, ui_type, offer_id, offer_type,
                                     content_category, title_id);
 }
 DECLARE_XAM_EXPORT1(XamShowNuiMarketplaceUI, kUI, kStub);
 
+// Kinect Adventures' only call (0x82aab9a4, through the wrapper 0x831af950,
+// which is a bare jump to the import) passes, after the leading argument
+// described above: r4 the user index (the same value indexes the title's
+// per-user record at `base + (user + 50) * 28`), r5 = 1 (content type 1,
+// saved games), r6 the content flags from two booleans (0x100 and 0x200 are
+// what the title builds; 0x100 and 0x300 have been observed), r7 the qword at
+// sp+88 (the total bytes requested), r8 the device id pointer (that record) and
+// r9 a 28-byte XAM_OVERLAPPED the title zeroes with memset. It accepts 0 or
+// ERROR_IO_PENDING and treats anything else as a failure to pick a device. The
+// tracking id has been 0 and, later in a play session, 11. Declared without
+// the leading argument this took the user index for the device id pointer and
+// the pointer for the overlapped, so it returned X_ERROR_INVALID_PARAMETER and
+// wrote the extended error over the title's device id record.
 dword_result_t XamShowNuiDeviceSelectorUI_entry(
-    dword_t user_index, dword_t content_type, dword_t content_flags,
-    qword_t total_requested, lpdword_t device_id_ptr,
+    dword_t tracking_id, dword_t user_index, dword_t content_type,
+    dword_t content_flags, qword_t total_requested, lpdword_t device_id_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
   LogNuiCall(
-      "NUI: XamShowNuiDeviceSelectorUI({}, {:08X}, {:08X}, {}, {:08X}, {:08X})",
-      user_index.value(), content_type.value(), content_flags.value(),
-      total_requested.value(), device_id_ptr.guest_address(),
-      overlapped.guest_address());
-  return XamShowDeviceSelectorUI_entry(user_index, content_type, content_flags,
-                                       total_requested, device_id_ptr,
-                                       overlapped);
+      "NUI: XamShowNuiDeviceSelectorUI({}, {}, {:08X}, {:08X}, {}, {:08X}, "
+      "{:08X})",
+      tracking_id.value(), user_index.value(), content_type.value(),
+      content_flags.value(), total_requested.value(),
+      device_id_ptr.guest_address(), overlapped.guest_address());
+  const X_RESULT result =
+      XamShowDeviceSelectorUI_entry(user_index, content_type, content_flags,
+                                    total_requested, device_id_ptr, overlapped);
+  LogNuiCall("NUI: XamShowNuiDeviceSelectorUI = {:08X}",
+             static_cast<uint32_t>(result));
+  return result;
 }
 DECLARE_XAM_EXPORT1(XamShowNuiDeviceSelectorUI, kUI, kStub);
 
-void XamShowNuiDirtyDiscErrorUI_entry(dword_t user_index) {
-  LogNuiCall("NUI: XamShowNuiDirtyDiscErrorUI({})", user_index.value());
+// The title's eight calls (0x8234d730 and the like) all set r3 = 0 and
+// r4 = 255 first, and the wrapper (0x831af958) passes them straight through.
+void XamShowNuiDirtyDiscErrorUI_entry(dword_t tracking_id, dword_t user_index) {
+  LogNuiCall("NUI: XamShowNuiDirtyDiscErrorUI({}, {})", tracking_id.value(),
+             user_index.value());
   XamShowDirtyDiscErrorUI_entry(user_index);
 }
 DECLARE_XAM_EXPORT1(XamShowNuiDirtyDiscErrorUI, kUI, kStub);

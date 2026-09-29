@@ -282,11 +282,14 @@ class NuiState {
   X_HRESULT HandleHudSkeletonFrame(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleCameraRelease();
 
-  // Feeds a HUD skeleton frame to the Kinect Guide: to the gesture recogniser
-  // when nui_guide_gesture is on, which may open or close the guide, and to
-  // the guide's hand position while it is up. Returns whether the guide takes
-  // the frame, and then writes the tracking id it has taken to taken_id.
-  bool UpdateGuideFromFrame(const NuiMsg2B002& guest_frame, uint32_t* taken_id);
+  // Feeds a HUD skeleton frame, number frame_number, to the Kinect Guide: to
+  // the gesture recogniser when nui_guide_gesture is on, which may open or
+  // close the guide, and to the guide's hand position while it is up. With
+  // nui_log_messages set it logs the recogniser's trace of the frame. Returns
+  // whether the guide takes the frame, and then writes the tracking id it has
+  // taken to taken_id.
+  bool UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,
+                            uint64_t frame_number, uint32_t* taken_id);
 
   // Logs what the title's own tracker found in a HUD skeleton frame, for
   // nui_log_play_frames: a line for each tracked skeleton, one for the floor

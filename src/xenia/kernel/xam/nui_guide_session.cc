@@ -27,12 +27,13 @@ NuiGuideFrameResult AdvanceNuiGuide(NuiGuideSession& session,
       const uint32_t tracking_id = slot.tracking_id;
       const NuiGuideSkeleton skeleton = ReadNuiGuideSkeleton(slot);
       // Every tracked skeleton is fed, even after the frame has changed the
-      // guide, so that each player's hold stays in step with the frames.
-      if (!gesture->Update(tracking_id, skeleton.joints,
-                           skeleton.tracking_states, gravity, timestamp_us)) {
-        continue;
-      }
-      if (result.change != NuiGuideSession::Change::kNone) {
+      // guide, so that each player's hold stays in step with the frames. There
+      // are as many traces as slots.
+      const bool completed =
+          gesture->Update(tracking_id, skeleton.joints,
+                          skeleton.tracking_states, gravity, timestamp_us);
+      result.traces[result.trace_count++] = gesture->last_trace();
+      if (!completed || result.change != NuiGuideSession::Change::kNone) {
         continue;
       }
       const NuiGuideSession::Change change =

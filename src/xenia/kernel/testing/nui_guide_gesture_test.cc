@@ -198,6 +198,17 @@ TestSkeleton ArmOut(Side side, float angle_degrees,
   return skeleton;
 }
 
+// Returns the skeleton with every joint moved by offset, as when the player
+// steps.
+TestSkeleton Shifted(const TestSkeleton& skeleton,
+                     const NuiGuideVector& offset) {
+  TestSkeleton shifted = skeleton;
+  for (NuiGuideVector& joint : shifted.joints) {
+    joint = Add(joint, offset);
+  }
+  return shifted;
+}
+
 // Turns a vector by degrees about the camera's z axis.
 NuiGuideVector Roll(const NuiGuideVector& v, float degrees) {
   const float c = std::cos(Radians(degrees));
@@ -785,6 +796,211 @@ TEST_CASE("A timestamp that goes backwards starts a new hold",
       FireTimes(gesture, held, kRestartUs, kRestartUs + 2 * kHoldUs);
   REQUIRE(fire_times.size() == 1);
   CHECK(FiredOnTime(fire_times[0], kRestartUs));
+}
+
+TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
+  CHECK(FormatNuiGuideRules(0) == "none");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleAngle) == "angle");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleOtherHandLowered | kNuiGuideRuleSeen |
+                            kNuiGuideRuleExtension) ==
+        "seen,extension,other-hand-lowered");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleSideways | kNuiGuideRuleTracked |
+                            kNuiGuideRuleOtherArmOutOfBand) ==
+        "sideways,tracked,other-arm-out-of-band");
+}
+
+TEST_CASE("The trace reports the numbers the rules read",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  CHECK(gesture.last_trace().tracking_id == 0);
+  REQUIRE_FALSE(Feed(gesture, ArmOut(Side::kLeft, 45.0f), 0));
+  const NuiGuideTrace& trace = gesture.last_trace();
+  CHECK(trace.tracking_id == kPlayerId);
+  CHECK(trace.lean_degrees == Approx(0.0f).margin(0.01f));
+
+  // The left arm is straight, out to its side at 45 degrees, and the right
+  // hangs with its hand 0.1 m below the hip centre.
+  const NuiGuideArmTrace& left = trace.arms[0];
+  CHECK(left.measurement.seen);
+  CHECK(left.measurement.tracked);
+  CHECK(left.measurement.angle_degrees == Approx(45.0f).margin(0.01f));
+  CHECK(left.measurement.extension == Approx(1.0f).margin(0.001f));
+  CHECK(left.measurement.sideways == Approx(1.0f).margin(0.001f));
+  CHECK(left.measurement.other_arm_seen);
+  CHECK(left.measurement.other_angle_degrees == Approx(0.0f).margin(0.01f));
+  CHECK(left.measurement.other_hand_seen);
+  CHECK(left.measurement.other_hand_height == Approx(-0.1f).margin(0.001f));
+  CHECK(left.measurement.hip_seen);
+  CHECK(left.failed == 0);
+  CHECK(left.in_band);
+  CHECK(left.hold_started);
+  CHECK_FALSE(left.hold_broken);
+  CHECK_FALSE(left.completed);
+  CHECK(left.holding);
+  CHECK(left.held_us == 0);
+  CHECK(left.armed);
+  CHECK(left.hand_moved == 0.0f);
+  CHECK(left.hip_moved == 0.0f);
+
+  // The right arm points straight down, so it has no heading; the raised left
+  // arm is in the band, and its hand is above the hip centre.
+  const NuiGuideArmTrace& right = trace.arms[1];
+  CHECK(right.measurement.seen);
+  CHECK(right.measurement.angle_degrees == Approx(0.0f).margin(0.01f));
+  CHECK(std::isnan(right.measurement.sideways));
+  CHECK(right.measurement.other_angle_degrees == Approx(45.0f).margin(0.01f));
+  CHECK(right.measurement.other_hand_height > 0.0f);
+  CHECK_FALSE(right.in_band);
+  CHECK(right.failed ==
+        (kNuiGuideRuleAngle | kNuiGuideRuleSideways |
+         kNuiGuideRuleOtherArmOutOfBand | kNuiGuideRuleOtherHandLowered));
+  CHECK_FALSE(right.hold_started);
+  CHECK_FALSE(right.holding);
+  CHECK(std::isnan(right.hand_moved));
+  CHECK(std::isnan(right.hip_moved));
+}
+
+TEST_CASE("The trace names the rules a frame breaks", "[nui][guide_gesture]") {
+  auto left_failed = [](const TestSkeleton& skeleton) {
+    NuiGuideGesture gesture(DefaultSettings());
+    Feed(gesture, skeleton, 0);
+    return gesture.last_trace().arms[0].failed;
+  };
+  CHECK(left_failed(ArmOut(Side::kLeft, 45.0f)) == 0);
+  CHECK(left_failed(ArmOut(Side::kLeft, 70.0f)) == kNuiGuideRuleAngle);
+  CHECK(left_failed(ArmOut(Side::kLeft, 45.0f, 0.0f, 0.8f)) ==
+        kNuiGuideRuleExtension);
+  CHECK(left_failed(ArmOut(Side::kLeft, 45.0f, 90.0f)) ==
+        kNuiGuideRuleSideways);
+
+  TestSkeleton hand_inferred = ArmOut(Side::kLeft, 45.0f);
+  hand_inferred.states[kHandLeft] = kInferred;
+  CHECK(left_failed(hand_inferred) == kNuiGuideRuleTracked);
+
+  // Not tracked at all, the hand leaves nothing of the arm to measure.
+  TestSkeleton hand_lost = ArmOut(Side::kLeft, 45.0f);
+  hand_lost.states[kHandLeft] = kNotTracked;
+  CHECK(left_failed(hand_lost) == (kNuiGuideRuleSeen | kNuiGuideRuleTracked));
+
+  TestSkeleton both_out = ArmOut(Side::kLeft, 32.0f);
+  PlaceArm(both_out, Side::kRight, 32.0f);
+  CHECK(left_failed(both_out) == kNuiGuideRuleOtherArmOutOfBand);
+
+  TestSkeleton other_hand_raised = ArmOut(Side::kLeft, 45.0f);
+  PlaceArm(other_hand_raised, Side::kRight, 90.0f, 90.0f);
+  CHECK(left_failed(other_hand_raised) == kNuiGuideRuleOtherHandLowered);
+
+  // Without a gravity axis nothing is measured.
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, ArmOut(Side::kLeft, 45.0f), 0, kPlayerId,
+       NuiGuideVector{0.0f, 0.0f, 0.0f});
+  const NuiGuideTrace& trace = gesture.last_trace();
+  CHECK_FALSE(trace.arms[0].measurement.seen);
+  CHECK(trace.arms[0].failed & kNuiGuideRuleSeen);
+  CHECK(std::isnan(trace.lean_degrees));
+}
+
+TEST_CASE("The trace follows a hold to its completion and after",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
+
+  uint64_t t = 0;
+  for (; !Feed(gesture, held, t); t += kFrameUs) {
+    INFO("t = " << t);
+    REQUIRE(t < 2 * kHoldUs);
+    CHECK(left.hold_started == (t == 0));
+    CHECK(left.holding);
+    CHECK(left.held_us == t);
+    CHECK_FALSE(left.completed);
+    CHECK(left.armed);
+  }
+  CHECK(FiredOnTime(t, 0));
+  CHECK(left.completed);
+  CHECK(left.held_us == t);
+  CHECK_FALSE(left.armed);
+
+  // Held on, the pose keeps the hold going but cannot complete again.
+  t += kFrameUs;
+  CHECK_FALSE(Feed(gesture, held, t));
+  CHECK_FALSE(left.completed);
+  CHECK_FALSE(left.hold_started);
+  CHECK(left.holding);
+  CHECK_FALSE(left.armed);
+}
+
+TEST_CASE("The trace says when a hold breaks", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  const TestSkeleton lowered = StandingSkeleton();
+  const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
+
+  constexpr uint64_t kLowerUs = 600000;
+  REQUIRE(FireTimes(gesture, held, 0, kLowerUs).empty());
+  const uint64_t last_held_us = (kLowerUs - 1) / kFrameUs * kFrameUs;
+  size_t breaks = 0;
+  for (uint64_t t = kLowerUs; t < kLowerUs + 3 * kGapUs; t += kFrameUs) {
+    INFO("t = " << t);
+    Feed(gesture, lowered, t);
+    CHECK_FALSE(left.hold_started);
+    // The hold lasts until the gap tolerance has gone by.
+    if (left.hold_broken) {
+      ++breaks;
+      CHECK(t - last_held_us > kGapUs);
+      CHECK(t - kFrameUs - last_held_us <= kGapUs);
+    }
+    CHECK(left.holding == (t - last_held_us <= kGapUs));
+  }
+  CHECK(breaks == 1);
+}
+
+TEST_CASE("The trace measures how far the hand and the hip move in a hold",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
+  REQUIRE_FALSE(Feed(gesture, ArmOut(Side::kLeft, 45.0f), 0));
+
+  // Raised to 50 degrees, the hand moves along a chord of the arm's circle.
+  REQUIRE_FALSE(Feed(gesture, ArmOut(Side::kLeft, 50.0f), kFrameUs));
+  const float chord = 2.0f * kArmLength * std::sin(Radians(2.5f));
+  CHECK(left.holding);
+  CHECK(left.hand_moved == Approx(chord).margin(0.001f));
+  CHECK(left.hip_moved == Approx(0.0f).margin(0.0001f));
+
+  // A step moves the hip, but the hand is measured from its shoulder.
+  REQUIRE_FALSE(Feed(gesture,
+                     Shifted(ArmOut(Side::kLeft, 45.0f), {0.05f, 0.0f, 0.02f}),
+                     2 * kFrameUs));
+  CHECK(left.hand_moved == Approx(0.0f).margin(0.0001f));
+  CHECK(left.hip_moved ==
+        Approx(std::sqrt(0.05f * 0.05f + 0.02f * 0.02f)).margin(0.0001f));
+}
+
+TEST_CASE("The trace's lean is measured from the gravity axis",
+          "[nui][guide_gesture]") {
+  constexpr float kRollDegrees = 10.0f;
+  const TestSkeleton rolled = Rolled(StandingSkeleton(), kRollDegrees);
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, rolled, 0);
+  CHECK(gesture.last_trace().lean_degrees ==
+        Approx(kRollDegrees).margin(0.01f));
+  Feed(gesture, rolled, kFrameUs, kPlayerId, Roll(kCameraDown, kRollDegrees));
+  CHECK(gesture.last_trace().lean_degrees == Approx(0.0f).margin(0.01f));
+
+  TestSkeleton no_shoulder_centre = StandingSkeleton();
+  no_shoulder_centre.states[kShoulderCenter] = kNotTracked;
+  Feed(gesture, no_shoulder_centre, 2 * kFrameUs);
+  CHECK(std::isnan(gesture.last_trace().lean_degrees));
+}
+
+TEST_CASE("Reset clears the trace", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, ArmOut(Side::kLeft, 45.0f), 0);
+  REQUIRE(gesture.last_trace().tracking_id == kPlayerId);
+  gesture.Reset();
+  CHECK(gesture.last_trace().tracking_id == 0);
+  CHECK_FALSE(gesture.last_trace().arms[0].holding);
 }
 
 }  // namespace test

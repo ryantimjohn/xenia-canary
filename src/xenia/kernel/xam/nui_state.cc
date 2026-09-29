@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstring>
 #include <iterator>
+#include <limits>
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -63,6 +64,54 @@ uint64_t NowUs() {
 // for the play-frame log.
 std::string FormatNuiPoint(const NuiGuideVector& point) {
   return fmt::format("({:.3f}, {:.3f}, {:.3f})", point.x, point.y, point.z);
+}
+
+// Returns value when the frame showed what it measures, and otherwise not a
+// number, which the trace prints as nan.
+float ShownOrNan(bool shown, float value) {
+  return shown ? value : std::numeric_limits<float>::quiet_NaN();
+}
+
+// Logs, at Debug, what the guide gesture's recogniser measured of a skeleton
+// on frame frame_number: a line for each arm that is in the band or whose hold
+// started, broke or completed on the frame. See "The Kinect Guide" in
+// docs/nui.md for how to read it.
+void LogGuideTrace(uint64_t frame_number, const NuiGuideTrace& trace) {
+  for (size_t i = 0; i < trace.arms.size(); ++i) {
+    const NuiGuideArmTrace& arm = trace.arms[i];
+    if (!arm.in_band && !arm.hold_started && !arm.hold_broken &&
+        !arm.completed) {
+      continue;
+    }
+    const NuiGuideArmMeasurement& measurement = arm.measurement;
+    std::string events;
+    if (arm.hold_broken) {
+      events += "; hold broken";
+    }
+    if (arm.hold_started) {
+      events += "; hold started";
+    }
+    if (arm.completed) {
+      events += "; completed";
+    }
+    if (!arm.armed) {
+      events += "; disarmed";
+    }
+    XELOGD(
+        "NUI: guide trace frame {}: id {} {} arm: angle {:.1f} extension "
+        "{:.2f} sideways {:.2f} other arm {:.1f} other hand {:.3f} lean {:.1f} "
+        "hand moved {:.3f} hip moved {:.3f} held {} ms; fails {}{}",
+        frame_number, trace.tracking_id,
+        GuideArmName(i == 0 ? NuiGuideArm::kLeft : NuiGuideArm::kRight),
+        ShownOrNan(measurement.seen, measurement.angle_degrees),
+        ShownOrNan(measurement.seen, measurement.extension),
+        ShownOrNan(measurement.seen, measurement.sideways),
+        ShownOrNan(measurement.other_arm_seen, measurement.other_angle_degrees),
+        ShownOrNan(measurement.other_hand_seen, measurement.other_hand_height),
+        trace.lean_degrees, arm.hand_moved, arm.hip_moved,
+        arm.holding ? arm.held_us / 1000 : 0, FormatNuiGuideRules(arm.failed),
+        events);
+  }
 }
 
 const char* DeviceStatusName(xe::nui::NuiSystem::DeviceStatus status) {
@@ -522,7 +571,7 @@ X_HRESULT NuiState::HandleHudSkeletonFrame(uint32_t buffer_ptr,
   }
 
   uint32_t taken_id = 0;
-  if (!UpdateGuideFromFrame(*args, &taken_id)) {
+  if (!UpdateGuideFromFrame(*args, frame.frames, &taken_id)) {
     return X_E_SUCCESS;
   }
   // Having answered 0x8301000B, the runtime reads the two engaged ids back out
@@ -675,7 +724,7 @@ const uint8_t* NuiState::TranslateReadableGuestRange(uint32_t address,
 }
 
 bool NuiState::UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,
-                                    uint32_t* taken_id) {
+                                    uint64_t frame_number, uint32_t* taken_id) {
   const bool recognise = cvars::nui_guide_gesture;
   std::lock_guard<std::mutex> transition(guide_transition_mutex_);
   if (!recognise && !guide_open()) {
@@ -701,6 +750,12 @@ bool NuiState::UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,
     guide_hand_y_ = result.hand_y;
   }
 
+  // The trace comes first, so that a completion's line precedes the guide's.
+  if (cvars::nui_log_messages) {
+    for (size_t i = 0; i < result.trace_count; ++i) {
+      LogGuideTrace(frame_number, result.traces[i]);
+    }
+  }
   if (result.change != NuiGuideSession::Change::kNone) {
     AnnounceGuideChange(result.change == NuiGuideSession::Change::kOpened,
                         result.change_tracking_id, "gesture", true);

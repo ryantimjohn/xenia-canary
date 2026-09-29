@@ -10,6 +10,8 @@
 #ifndef XENIA_KERNEL_XAM_NUI_GUIDE_SESSION_H_
 #define XENIA_KERNEL_XAM_NUI_GUIDE_SESSION_H_
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "xenia/kernel/xam/nui_guide_frame.h"
@@ -97,11 +99,16 @@ struct NuiGuideFrameResult {
   bool hand_valid = false;
   float hand_x = 0.0f;
   float hand_y = 0.0f;
+  // What the recogniser measured of each skeleton it was fed, in slot order,
+  // for the diagnostic trace; the first trace_count entries are filled.
+  std::array<NuiGuideTrace, kNuiSkeletonCount> traces;
+  size_t trace_count = 0;
 };
 
 // Runs one HUD skeleton frame through the guide. Every tracked skeleton is fed
-// to gesture, so that each keeps its own hold; a null gesture feeds nobody,
-// and the guide then stays as it is. A frame changes the guide at most once.
+// to gesture, so that each keeps its own hold, and the result keeps the
+// recogniser's trace of each; a null gesture feeds nobody, and the guide then
+// stays as it is. A frame changes the guide at most once.
 // While the guide is up, only the engaged player's completion counts, and it
 // closes the guide; another player's completion on the same frame is ignored,
 // as it would be on any frame, and does not open the guide again. While the

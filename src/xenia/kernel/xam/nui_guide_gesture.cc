@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <string_view>
 
 namespace xe {
 namespace kernel {
@@ -21,6 +23,7 @@ namespace {
 
 // These are the joints the gesture reads, in the public NUI skeleton layout.
 constexpr size_t kHipCenter = 0;
+constexpr size_t kShoulderCenter = 2;
 constexpr size_t kShoulderLeft = 4;
 constexpr size_t kElbowLeft = 5;
 constexpr size_t kHandLeft = 7;
@@ -36,6 +39,8 @@ constexpr uint32_t kJointTracked = 2;
 constexpr float kMinimumLength = 1e-6f;
 
 constexpr float kDegreesPerRadian = 180.0f / std::numbers::pi_v<float>;
+
+constexpr float kNotANumber = std::numeric_limits<float>::quiet_NaN();
 
 constexpr uint64_t kMicrosecondsPerMillisecond = 1000;
 
@@ -60,6 +65,21 @@ constexpr std::array<ArmJoints, 2> kArms = {{
      kHandRight},
     {NuiGuideArm::kRight, kShoulderRight, kElbowRight, kHandRight,
      kShoulderLeft, kHandLeft},
+}};
+
+// The rules' short names, in the order NuiGuideRule lists them.
+struct RuleName {
+  NuiGuideRule rule;
+  std::string_view name;
+};
+constexpr std::array<RuleName, 7> kRuleNames = {{
+    {kNuiGuideRuleSeen, "seen"},
+    {kNuiGuideRuleAngle, "angle"},
+    {kNuiGuideRuleExtension, "extension"},
+    {kNuiGuideRuleSideways, "sideways"},
+    {kNuiGuideRuleTracked, "tracked"},
+    {kNuiGuideRuleOtherArmOutOfBand, "other-arm-out-of-band"},
+    {kNuiGuideRuleOtherHandLowered, "other-hand-lowered"},
 }};
 
 using Joints = std::span<const NuiGuideVector, kNuiGuideJointCount>;
@@ -88,6 +108,12 @@ NuiGuideVector Horizontal(const NuiGuideVector& v, const NuiGuideVector& down) {
   return Subtract(v, Scale(down, Dot(v, down)));
 }
 
+// Returns whether a joint in this tracking state has a position to read,
+// tracked or inferred.
+bool IsShown(uint32_t tracking_state) {
+  return tracking_state != kJointNotTracked;
+}
+
 // Returns whether the arm's own shoulder, elbow and hand are tracked rather
 // than inferred.
 bool IsArmTracked(const ArmJoints& arm, TrackingStates tracking_states) {
@@ -96,17 +122,101 @@ bool IsArmTracked(const ArmJoints& arm, TrackingStates tracking_states) {
          tracking_states[arm.hand] == kJointTracked;
 }
 
-// Returns whether the other hand is lower than the hip centre along the unit
-// gravity axis down.
-bool IsOtherHandLowered(const ArmJoints& arm, Joints joints,
-                        TrackingStates tracking_states,
-                        const NuiGuideVector& down) {
-  if (tracking_states[arm.other_hand] == kJointNotTracked ||
-      tracking_states[kHipCenter] == kJointNotTracked) {
-    return false;
+// Returns the angle between v and the unit vector axis, in degrees, or not a
+// number when v is too short to have a direction.
+float AngleFrom(const NuiGuideVector& v, const NuiGuideVector& axis) {
+  const float length = Length(v);
+  if (!(length >= kMinimumLength)) {
+    return kNotANumber;
   }
-  // The comparison fails for a position that is not a number.
-  return Dot(Subtract(joints[arm.other_hand], joints[kHipCenter]), down) > 0.0f;
+  const float cosine = std::clamp(Dot(v, axis) / length, -1.0f, 1.0f);
+  return std::acos(cosine) * kDegreesPerRadian;
+}
+
+// Measures one arm, and the other arm and the hip centre it is checked
+// against, from a frame whose gravity axis is down, of unit length.
+NuiGuideArmMeasurement MeasureArm(const ArmJoints& arm, Joints joints,
+                                  TrackingStates tracking_states,
+                                  const NuiGuideVector& down) {
+  NuiGuideArmMeasurement measurement;
+  measurement.tracked = IsArmTracked(arm, tracking_states);
+
+  // The other arm and the hip centre are measured whether the frame shows
+  // this arm or not.
+  const NuiGuideVector& other_shoulder = joints[arm.other_shoulder];
+  const NuiGuideVector& other_hand = joints[arm.other_hand];
+  const NuiGuideVector& hip = joints[kHipCenter];
+  const bool other_shoulder_shown =
+      IsShown(tracking_states[arm.other_shoulder]) && IsFinite(other_shoulder);
+  const bool other_hand_shown =
+      IsShown(tracking_states[arm.other_hand]) && IsFinite(other_hand);
+  const bool hip_shown = IsShown(tracking_states[kHipCenter]) && IsFinite(hip);
+  if (other_shoulder_shown && other_hand_shown) {
+    measurement.other_angle_degrees =
+        AngleFrom(Subtract(other_hand, other_shoulder), down);
+    measurement.other_arm_seen = std::isfinite(measurement.other_angle_degrees);
+  }
+  if (other_hand_shown && hip_shown) {
+    measurement.other_hand_seen = true;
+    measurement.other_hand_height = -Dot(Subtract(other_hand, hip), down);
+  }
+  if (hip_shown) {
+    measurement.hip_seen = true;
+    measurement.hip = hip;
+  }
+
+  if (!IsShown(tracking_states[arm.shoulder]) ||
+      !IsShown(tracking_states[arm.elbow]) ||
+      !IsShown(tracking_states[arm.hand]) || !other_shoulder_shown) {
+    return measurement;
+  }
+  const NuiGuideVector& shoulder = joints[arm.shoulder];
+  const NuiGuideVector& elbow = joints[arm.elbow];
+  const NuiGuideVector& hand = joints[arm.hand];
+  if (!IsFinite(shoulder) || !IsFinite(elbow) || !IsFinite(hand)) {
+    return measurement;
+  }
+
+  // Without a direction for the arm or an axis across the body there is
+  // nothing to measure.
+  const NuiGuideVector reach = Subtract(hand, shoulder);
+  const float reach_length = Length(reach);
+  const NuiGuideVector outward =
+      Horizontal(Subtract(shoulder, other_shoulder), down);
+  const float outward_length = Length(outward);
+  if (!(reach_length >= kMinimumLength && outward_length >= kMinimumLength)) {
+    return measurement;
+  }
+
+  measurement.seen = true;
+  measurement.hand_from_shoulder = reach;
+  measurement.angle_degrees = AngleFrom(reach, down);
+  // The arm is at least as long as the reach, which is not zero.
+  measurement.extension = reach_length / (Length(Subtract(elbow, shoulder)) +
+                                          Length(Subtract(hand, elbow)));
+  // An arm that points straight down has no heading.
+  const NuiGuideVector reach_across = Horizontal(reach, down);
+  const float reach_across_length = Length(reach_across);
+  measurement.sideways =
+      reach_across_length >= kMinimumLength
+          ? Dot(reach_across, outward) / (reach_across_length * outward_length)
+          : kNotANumber;
+  return measurement;
+}
+
+// Measures the trunk's lean from straight up, in degrees, from a frame whose
+// gravity axis is down, of unit length; not a number when the frame does not
+// show the hip centre and the shoulder centre.
+float MeasureLean(Joints joints, TrackingStates tracking_states,
+                  const NuiGuideVector& down) {
+  const NuiGuideVector& hip = joints[kHipCenter];
+  const NuiGuideVector& shoulder_center = joints[kShoulderCenter];
+  if (!IsShown(tracking_states[kHipCenter]) ||
+      !IsShown(tracking_states[kShoulderCenter]) || !IsFinite(hip) ||
+      !IsFinite(shoulder_center)) {
+    return kNotANumber;
+  }
+  return AngleFrom(Subtract(shoulder_center, hip), Scale(down, -1.0f));
 }
 
 uint64_t MillisecondsToMicroseconds(int32_t milliseconds) {
@@ -115,6 +225,20 @@ uint64_t MillisecondsToMicroseconds(int32_t milliseconds) {
 }
 
 }  // namespace
+
+std::string FormatNuiGuideRules(uint32_t failed) {
+  std::string names;
+  for (const RuleName& rule_name : kRuleNames) {
+    if (!(failed & rule_name.rule)) {
+      continue;
+    }
+    if (!names.empty()) {
+      names += ',';
+    }
+    names += rule_name.name;
+  }
+  return names.empty() ? std::string("none") : names;
+}
 
 NuiGuideGestureSettings MakeNuiGuideGestureSettings(int32_t angle_min_degrees,
                                                     int32_t angle_max_degrees,
@@ -147,29 +271,49 @@ bool NuiGuideGesture::Update(
                                   ? Scale(gravity_axis, 1.0f / gravity_length)
                                   : NuiGuideVector{};
 
-  std::array<ArmView, kArms.size()> views;
+  // The trace holds the measurements the rules read, so that what is logged
+  // is what was decided on.
+  last_trace_ = NuiGuideTrace();
+  last_trace_.tracking_id = tracking_id;
+  if (has_gravity) {
+    last_trace_.lean_degrees = MeasureLean(joints, tracking_states, down);
+  }
   for (size_t i = 0; i < kArms.size(); ++i) {
-    views[i] = has_gravity ? ViewArm(i, joints, tracking_states, down)
-                           : ArmView::kUnseen;
+    NuiGuideArmTrace& arm_trace = last_trace_.arms[i];
+    if (has_gravity) {
+      arm_trace.measurement =
+          MeasureArm(kArms[i], joints, tracking_states, down);
+    }
+    arm_trace.failed = BandRulesFailed(arm_trace.measurement);
+    arm_trace.in_band = arm_trace.failed == 0;
   }
 
   NuiGuideArm fired_arm = NuiGuideArm::kNone;
   for (size_t i = 0; i < kArms.size(); ++i) {
-    const ArmJoints& arm = kArms[i];
-    const ArmView view = views[i];
+    NuiGuideArmTrace& arm_trace = last_trace_.arms[i];
+    const NuiGuideArmMeasurement& measurement = arm_trace.measurement;
+    if (!measurement.tracked) {
+      arm_trace.failed |= kNuiGuideRuleTracked;
+    }
     // With both arms in the band the pose is not the gesture, whichever of
     // them the hands' heights would allow.
-    const bool other_arm_in_band =
-        views[kArms.size() - 1 - i] == ArmView::kInBand;
-    const bool qualifies =
-        view == ArmView::kInBand && !other_arm_in_band &&
-        IsArmTracked(arm, tracking_states) &&
-        IsOtherHandLowered(arm, joints, tracking_states, down);
+    if (last_trace_.arms[kArms.size() - 1 - i].in_band) {
+      arm_trace.failed |= kNuiGuideRuleOtherArmOutOfBand;
+    }
+    // The comparison fails for a height that is not a number.
+    if (!(measurement.other_hand_seen &&
+          measurement.other_hand_height < 0.0f)) {
+      arm_trace.failed |= kNuiGuideRuleOtherHandLowered;
+    }
+    const ArmView view = !measurement.seen   ? ArmView::kUnseen
+                         : arm_trace.in_band ? ArmView::kInBand
+                                             : ArmView::kOutOfBand;
     // Both arms advance on every frame, so a completion of one does not stall
     // the other's hold.
-    if (AdvanceArm(skeleton.arms[i], view, qualifies, timestamp_us) &&
+    if (AdvanceArm(skeleton.arms[i], view, arm_trace.failed == 0, measurement,
+                   timestamp_us, arm_trace) &&
         fired_arm == NuiGuideArm::kNone) {
-      fired_arm = arm.arm;
+      fired_arm = kArms[i].arm;
     }
   }
 
@@ -183,6 +327,7 @@ bool NuiGuideGesture::Update(
 void NuiGuideGesture::Reset() {
   skeletons_.fill(SkeletonState());
   last_fired_arm_ = NuiGuideArm::kNone;
+  last_trace_ = NuiGuideTrace();
 }
 
 NuiGuideGesture::SkeletonState& NuiGuideGesture::StateFor(
@@ -208,73 +353,38 @@ NuiGuideGesture::SkeletonState& NuiGuideGesture::StateFor(
   return *claim;
 }
 
-NuiGuideGesture::ArmView NuiGuideGesture::ViewArm(
-    size_t arm_index,
-    std::span<const NuiGuideVector, kNuiGuideJointCount> joints,
-    std::span<const uint32_t, kNuiGuideJointCount> tracking_states,
-    const NuiGuideVector& down) const {
-  const ArmJoints& arm = kArms[arm_index];
-  if (tracking_states[arm.shoulder] == kJointNotTracked ||
-      tracking_states[arm.elbow] == kJointNotTracked ||
-      tracking_states[arm.hand] == kJointNotTracked ||
-      tracking_states[arm.other_shoulder] == kJointNotTracked) {
-    return ArmView::kUnseen;
+uint32_t NuiGuideGesture::BandRulesFailed(
+    const NuiGuideArmMeasurement& measurement) const {
+  if (!measurement.seen) {
+    return kNuiGuideRuleSeen;
   }
-  const NuiGuideVector& shoulder = joints[arm.shoulder];
-  const NuiGuideVector& elbow = joints[arm.elbow];
-  const NuiGuideVector& hand = joints[arm.hand];
-  const NuiGuideVector& other_shoulder = joints[arm.other_shoulder];
-  if (!IsFinite(shoulder) || !IsFinite(elbow) || !IsFinite(hand) ||
-      !IsFinite(other_shoulder)) {
-    return ArmView::kUnseen;
-  }
-
-  // Without a direction for the arm or an axis across the body there is
-  // nothing to measure.
-  const NuiGuideVector reach = Subtract(hand, shoulder);
-  const float reach_length = Length(reach);
-  const NuiGuideVector outward =
-      Horizontal(Subtract(shoulder, other_shoulder), down);
-  const float outward_length = Length(outward);
-  if (!(reach_length >= kMinimumLength && outward_length >= kMinimumLength)) {
-    return ArmView::kUnseen;
-  }
-
-  // Every check below passes only when its condition holds, so a value that is
-  // not a number fails the check instead of slipping through it.
-
+  // Every check passes only when its condition holds, so a value that is not
+  // a number fails the check instead of slipping through it.
+  uint32_t failed = 0;
   // The arm must point out and down: its angle from straight down must lie in
   // the band.
-  const float cosine = std::clamp(Dot(reach, down) / reach_length, -1.0f, 1.0f);
-  const float angle_degrees = std::acos(cosine) * kDegreesPerRadian;
-  if (!(angle_degrees >= settings_.angle_min_degrees &&
-        angle_degrees <= settings_.angle_max_degrees)) {
-    return ArmView::kOutOfBand;
+  if (!(measurement.angle_degrees >= settings_.angle_min_degrees &&
+        measurement.angle_degrees <= settings_.angle_max_degrees)) {
+    failed |= kNuiGuideRuleAngle;
   }
-
   // The arm must be straight, with the hand almost as far from the shoulder
   // as the arm is long.
-  const float arm_length =
-      Length(Subtract(elbow, shoulder)) + Length(Subtract(hand, elbow));
-  if (!(reach_length >= kMinimumExtension * arm_length)) {
-    return ArmView::kOutOfBand;
+  if (!(measurement.extension >= kMinimumExtension)) {
+    failed |= kNuiGuideRuleExtension;
   }
-
   // The arm must be out to its own side. Seen from above, its heading must lie
   // within 60 degrees of the outward axis; an arm that points straight down
   // has no heading and is not out to the side.
-  const NuiGuideVector reach_across = Horizontal(reach, down);
-  const float reach_across_length = Length(reach_across);
-  if (!(reach_across_length >= kMinimumLength &&
-        Dot(reach_across, outward) >=
-            kMinimumSidewaysFraction * reach_across_length * outward_length)) {
-    return ArmView::kOutOfBand;
+  if (!(measurement.sideways >= kMinimumSidewaysFraction)) {
+    failed |= kNuiGuideRuleSideways;
   }
-  return ArmView::kInBand;
+  return failed;
 }
 
 bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
-                                 uint64_t timestamp_us) const {
+                                 const NuiGuideArmMeasurement& measurement,
+                                 uint64_t timestamp_us,
+                                 NuiGuideArmTrace& trace) const {
   // A completed arm re-arms once it has been seen out of the band for longer
   // than the gap tolerance, counted from the first frame that showed it out.
   // A frame that shows it in the band ends the count; a frame that does not
@@ -293,23 +403,46 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
     }
   }
 
-  if (!qualifies) {
-    return false;
+  // A hold is over once too long has passed since its last qualifying frame,
+  // and the next qualifying frame starts a new one.
+  if (arm.holding && GapExceeded(arm.last_qualified_us, timestamp_us)) {
+    arm.holding = false;
+    trace.hold_broken = true;
   }
-  // A qualifying frame carries the hold on unless too long has passed since
-  // the last one; then it starts a new hold.
-  if (!arm.holding || GapExceeded(arm.last_qualified_us, timestamp_us)) {
-    arm.holding = true;
-    arm.hold_start_us = timestamp_us;
+  if (qualifies) {
+    if (!arm.holding) {
+      arm.holding = true;
+      arm.hold_start_us = timestamp_us;
+      arm.hold_hand_from_shoulder = measurement.hand_from_shoulder;
+      arm.hold_hip = measurement.hip;
+      trace.hold_started = true;
+    }
+    arm.last_qualified_us = timestamp_us;
   }
-  arm.last_qualified_us = timestamp_us;
 
-  if (!arm.armed || timestamp_us - arm.hold_start_us < settings_.hold_us) {
-    return false;
+  // A hold under way has not outlasted the gap tolerance, so its first frame
+  // is not after this one.
+  trace.holding = arm.holding;
+  if (arm.holding) {
+    trace.held_us = timestamp_us - arm.hold_start_us;
+    if (measurement.seen) {
+      trace.hand_moved = Length(Subtract(measurement.hand_from_shoulder,
+                                         arm.hold_hand_from_shoulder));
+    }
+    if (measurement.hip_seen) {
+      trace.hip_moved = Length(Subtract(measurement.hip, arm.hold_hip));
+    }
   }
-  arm.armed = false;
-  arm.leaving = false;
-  return true;
+
+  const bool completes = qualifies && arm.armed &&
+                         timestamp_us - arm.hold_start_us >= settings_.hold_us;
+  if (completes) {
+    arm.armed = false;
+    arm.leaving = false;
+  }
+  trace.completed = completes;
+  trace.armed = arm.armed;
+  return completes;
 }
 
 bool NuiGuideGesture::GapExceeded(uint64_t earlier_us, uint64_t now_us) const {

@@ -13,7 +13,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
+#include <string>
 
 #include "xenia/nui/nui_guide_defaults.h"
 
@@ -40,6 +42,114 @@ enum class NuiGuideArm : uint8_t {
   kNone,
   kLeft,
   kRight,
+};
+
+// NuiGuideRule names the gesture's rules. A NuiGuideArmTrace keeps the rules
+// that a frame broke for an arm as a set of these bits.
+enum NuiGuideRule : uint32_t {
+  // The frame shows the arm.
+  kNuiGuideRuleSeen = 1u << 0,
+  // The arm's angle from straight down lies in the band.
+  kNuiGuideRuleAngle = 1u << 1,
+  // The arm is straight.
+  kNuiGuideRuleExtension = 1u << 2,
+  // The arm points out to its own side.
+  kNuiGuideRuleSideways = 1u << 3,
+  // The arm's shoulder, elbow and hand are tracked rather than inferred.
+  kNuiGuideRuleTracked = 1u << 4,
+  // The other arm is not in the band itself.
+  kNuiGuideRuleOtherArmOutOfBand = 1u << 5,
+  // The other hand is lower than the hip centre.
+  kNuiGuideRuleOtherHandLowered = 1u << 6,
+};
+
+// Returns the short names of the rules in failed, a set of NuiGuideRule bits,
+// in the order NuiGuideRule lists them and separated by commas, or "none" for
+// an empty set.
+std::string FormatNuiGuideRules(uint32_t failed);
+
+// A NuiGuideArmMeasurement holds what one frame shows of one arm and of the
+// body around it: the numbers that the gesture's rules compare with their
+// thresholds, which the trace reports as well. Angles are in degrees, and
+// positions and heights in the skeleton's unit, metres for a NUI skeleton.
+struct NuiGuideArmMeasurement {
+  // Whether the frame shows the arm: its shoulder, elbow and hand and the
+  // other shoulder are tracked or inferred, their positions are numbers, the
+  // arm has a direction and the body an axis across the shoulders, and the
+  // frame has a gravity axis. The four values after tracked are measured only
+  // when it does.
+  bool seen = false;
+  // Whether the arm's shoulder, elbow and hand are tracked rather than
+  // inferred.
+  bool tracked = false;
+  // The shoulder-to-hand vector's angle from straight down.
+  float angle_degrees = 0.0f;
+  // The hand's distance from the shoulder as a fraction of the arm's length,
+  // shoulder to elbow plus elbow to hand: 1 for a straight arm.
+  float extension = 0.0f;
+  // Seen from above, the cosine of the angle between the arm's heading and
+  // the body's outward axis, which runs from the other shoulder to this one:
+  // 1 for an arm straight out to its side, 0 for one pointed straight ahead.
+  // An arm that points straight down has no heading, and this is then not a
+  // number.
+  float sideways = 0.0f;
+  // Where the hand is, relative to its own shoulder.
+  NuiGuideVector hand_from_shoulder = {};
+  // The other arm's shoulder-to-hand angle from straight down, measured when
+  // the other shoulder and the other hand are tracked or inferred.
+  bool other_arm_seen = false;
+  float other_angle_degrees = 0.0f;
+  // How far the other hand is above the hip centre along the gravity axis,
+  // negative when it is below, measured when both are tracked or inferred.
+  bool other_hand_seen = false;
+  float other_hand_height = 0.0f;
+  // Where the hip centre is, when it is tracked or inferred.
+  bool hip_seen = false;
+  NuiGuideVector hip = {};
+};
+
+// A NuiGuideArmTrace holds what one call to NuiGuideGesture::Update measured of
+// one arm and what it did with the arm's hold, for a diagnostic trace.
+struct NuiGuideArmTrace {
+  NuiGuideArmMeasurement measurement;
+  // The rules that the frame broke for the arm, as NuiGuideRule bits; 0 when
+  // the frame qualified.
+  uint32_t failed = 0;
+  // Whether the arm is in the band: seen, inside the angle band, straight and
+  // out to its side.
+  bool in_band = false;
+  // Whether the frame ended a hold that had gone longer than the gap tolerance
+  // without a qualifying frame, started a new hold, or completed the gesture.
+  // One frame can end a hold and start the next.
+  bool hold_broken = false;
+  bool hold_started = false;
+  bool completed = false;
+  // Whether a hold is under way after the frame, and how long it has lasted
+  // from its first frame to this one.
+  bool holding = false;
+  uint64_t held_us = 0;
+  // Whether the arm may complete the gesture after the frame: false from a
+  // completion until the arm has been seen out of the band for longer than
+  // the gap tolerance.
+  bool armed = true;
+  // While a hold is under way, how far the hand, measured from its shoulder,
+  // and the hip centre are from where they were on the hold's first frame.
+  // Each is not a number when there is no hold or the frame does not show it.
+  float hand_moved = std::numeric_limits<float>::quiet_NaN();
+  float hip_moved = std::numeric_limits<float>::quiet_NaN();
+};
+
+// A NuiGuideTrace holds what one call to NuiGuideGesture::Update measured of
+// one skeleton.
+struct NuiGuideTrace {
+  uint32_t tracking_id = 0;
+  // The trunk's lean, the angle of the line from the hip centre to the
+  // shoulder centre from straight up, in degrees; not a number when the frame
+  // does not show it. No rule reads it: it is traced because a player leaning
+  // through a game can hold an arm the way the gesture does.
+  float lean_degrees = std::numeric_limits<float>::quiet_NaN();
+  // The left arm's trace, then the right arm's.
+  std::array<NuiGuideArmTrace, 2> arms;
 };
 
 // The settings hold the gesture's thresholds. Their defaults are those of the
@@ -78,10 +188,11 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // The recogniser is fed one skeleton per call, in the order the frames arrive,
 // and keeps its state per tracking id so that two players cannot complete each
 // other's hold. It is pure and deterministic: it reads no clock or cvar and
-// logs nothing; the caller passes the time and the thresholds. The rules are
-// angles and ratios, so the positions may be in any unit as long as one
-// skeleton uses one. A joint counts as tracked only in state 2; state 1 is
-// inferred and state 0 not tracked.
+// logs nothing; the caller passes the time and the thresholds, and may log
+// what each call measured, which last_trace() holds. The rules are angles and
+// ratios, so the positions may be in any unit as long as one skeleton uses
+// one. A joint counts as tracked only in state 2; state 1 is inferred and
+// state 0 not tracked.
 //
 // An arm is in the gesture's band on a frame when all of these hold:
 // - The shoulder-to-hand vector's angle from the gravity axis, that is from
@@ -139,6 +250,7 @@ class NuiGuideGesture {
   // frame shows neither arm. Returns true when the gesture completed on this
   // call; last_fired_arm() then says which arm made it. If both arms complete
   // on the same call, which takes a contrived pose, the left arm is reported.
+  // Every call replaces last_trace() with what it measured and did.
   bool Update(uint32_t tracking_id,
               std::span<const NuiGuideVector, kNuiGuideJointCount> joints,
               std::span<const uint32_t, kNuiGuideJointCount> tracking_states,
@@ -147,6 +259,10 @@ class NuiGuideGesture {
   // Returns the arm of the most recent completion, or kNone before the first
   // one and after Reset.
   NuiGuideArm last_fired_arm() const { return last_fired_arm_; }
+
+  // Returns what the most recent Update measured and did, for the skeleton it
+  // was fed; an empty trace before the first one and after Reset.
+  const NuiGuideTrace& last_trace() const { return last_trace_; }
 
   // Forgets every tracking id's hold and re-arms both arms.
   void Reset();
@@ -165,11 +281,16 @@ class NuiGuideGesture {
 
   // An ArmState follows one arm's hold and whether the arm may complete.
   struct ArmState {
-    // Whether a hold has started; hold_start_us and last_qualified_us are only
-    // meaningful once it has.
+    // Whether a hold is under way; the fields after it are only meaningful
+    // while one is. A hold is over once the gap tolerance has gone by without
+    // a qualifying frame.
     bool holding = false;
     uint64_t hold_start_us = 0;
     uint64_t last_qualified_us = 0;
+    // Where the hand, relative to its shoulder, and the hip centre were on the
+    // hold's first frame.
+    NuiGuideVector hold_hand_from_shoulder = {};
+    NuiGuideVector hold_hip = {};
     // False from a completion until the arm has been seen out of the band for
     // longer than the gap tolerance.
     bool armed = true;
@@ -193,18 +314,17 @@ class NuiGuideGesture {
   // seen least recently for an id the table does not hold.
   SkeletonState& StateFor(uint32_t tracking_id);
 
-  // Reads the band's rules for one arm, 0 the left and 1 the right, from a
-  // frame whose gravity axis is down, of unit length.
-  ArmView ViewArm(
-      size_t arm_index,
-      std::span<const NuiGuideVector, kNuiGuideJointCount> joints,
-      std::span<const uint32_t, kNuiGuideJointCount> tracking_states,
-      const NuiGuideVector& down) const;
+  // Returns the band's rules, as NuiGuideRule bits, that a measured arm
+  // breaks: whether the frame shows it, and its angle, extension and heading.
+  uint32_t BandRulesFailed(const NuiGuideArmMeasurement& measurement) const;
 
-  // Advances one arm's hold and arming by a frame; returns true when the arm
-  // completes the gesture.
+  // Advances one arm's hold and arming by a frame whose measurement of the arm
+  // is measurement, and records what it did in trace. qualifies says whether
+  // the frame passes every rule. Returns true when the arm completes the
+  // gesture.
   bool AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
-                  uint64_t timestamp_us) const;
+                  const NuiGuideArmMeasurement& measurement,
+                  uint64_t timestamp_us, NuiGuideArmTrace& trace) const;
 
   // Returns whether more than the gap tolerance separates earlier_us from
   // now_us. A clock that went backwards counts as a gap.
@@ -214,6 +334,7 @@ class NuiGuideGesture {
   std::array<SkeletonState, kSkeletonCapacity> skeletons_;
   uint64_t update_count_ = 0;
   NuiGuideArm last_fired_arm_ = NuiGuideArm::kNone;
+  NuiGuideTrace last_trace_;
 };
 
 }  // namespace xam

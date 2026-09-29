@@ -301,6 +301,28 @@ TEST_CASE("A frame changes the guide at most once", "[nui][guide_session]") {
   CHECK(next.change == NuiGuideSession::Change::kNone);
 }
 
+TEST_CASE("The result keeps the recogniser's trace of each tracked skeleton",
+          "[nui][guide_session]") {
+  NuiGuideSession session;
+  NuiGuideGesture gesture{NuiGuideGestureSettings()};
+  auto frame = EmptyFrame();
+  PutPlayer(*frame, 1, kPlayerId, Pose::kGesture);
+  PutPlayer(*frame, 2, kOtherPlayerId, Pose::kStanding, kPositionOnly);
+  PutPlayer(*frame, 4, kOtherPlayerId + 1, Pose::kStanding);
+
+  NuiGuideFrameResult result = AdvanceNuiGuide(session, &gesture, *frame, 0);
+  REQUIRE(result.trace_count == 2);
+  CHECK(result.traces[0].tracking_id == kPlayerId);
+  CHECK(result.traces[0].arms[0].in_band);
+  CHECK(result.traces[0].arms[0].hold_started);
+  CHECK(result.traces[1].tracking_id == kOtherPlayerId + 1);
+  CHECK_FALSE(result.traces[1].arms[0].in_band);
+
+  // Without a recogniser nobody is fed, and there is nothing to trace.
+  result = AdvanceNuiGuide(session, nullptr, *frame, kFrameUs);
+  CHECK(result.trace_count == 0);
+}
+
 TEST_CASE("Without a recogniser a frame never changes the guide",
           "[nui][guide_session]") {
   NuiGuideSession session;

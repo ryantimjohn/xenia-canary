@@ -1121,20 +1121,21 @@ DECLARE_XAM_EXPORT1(XamShowEditProfileUI, kUserProfiles, kImplemented);
 // Kinect guide rather than from a controller. Xenia has no NUI shell, so the
 // ones that already exist are forwarded to and the rest just report success.
 //
-// Each of them takes one more argument in front of the arguments of the
-// controller export it mirrors. Kinect Adventures' wrappers around the imports
-// (0x831af900-0x831af950, and 0x831af958 for the disc error) keep it in r3 and
-// shift nothing: the Guide wrapper only adds `li r4, 255`, the Signin wrapper
-// `mr r5, r4; li r4, 255`, and the Marketplace wrapper fills in the offer type
-// (-1) and the title id (0) behind the arguments it was given. The value is
-// not a user index, since the user index follows it: the Signin call site
-// (0x82aab850) maps -1 to 0 for it, the Guide and Signin call sites read it
-// from a field at +156 of a player object (0x82b74a20, 0x82b7681c), the
+// Each of them has an argument in front of the user index that the controller
+// export it mirrors does not (XamShowNuiTroubleshooterUI and
+// XamShowNuiHardwareRequiredUI, declared in xam_nui.cc, are the exceptions;
+// the Troubleshooter takes the user index first). Kinect Adventures' wrappers
+// around the imports (0x831af900-0x831af950, and 0x831af958 for the disc
+// error) leave r3 untouched: the Guide wrapper only adds `li r4, 255`, the
+// Signin wrapper `mr r5, r4; li r4, 255`, and the Marketplace wrapper fills in
+// the offer type (-1) and the title id (0) behind the arguments it was given.
+// The value is not a user index, since the user index follows it: the Signin
+// call site (0x82aab850) maps -1 to 0 for it, the Guide and Signin call sites
+// read it from a per-player record's +156 field (0x82b74a20, 0x82b7681c), the
 // Achievements and controller-required call sites start it at 0 and replace it
 // with a looked-up value (0x82b5ee6c, 0x82b7a42c), and the disc error call
 // sites pass 0. It is most likely the NUI tracking id of the skeleton that
-// drives the UI [inference]; nothing here uses it. XamShowNuiTroubleshooterUI,
-// declared in xam_nui.cc, is the exception that takes the user index first.
+// drives the UI [inference]; nothing here uses it.
 dword_result_t XamShowNuiControllerRequiredUI_entry(dword_t tracking_id,
                                                     dword_t user_index) {
   LogNuiCall("NUI: XamShowNuiControllerRequiredUI({}, {})", tracking_id.value(),
@@ -1212,10 +1213,13 @@ DECLARE_XAM_EXPORT1(XamShowNuiMarketplaceUI, kUI, kStub);
 // sp+88 (the total bytes requested), r8 the device id pointer (that record) and
 // r9 a 28-byte XAM_OVERLAPPED the title zeroes with memset. It accepts 0 or
 // ERROR_IO_PENDING and treats anything else as a failure to pick a device. The
-// tracking id has been 0 and, later in a play session, 11. Declared without
-// the leading argument this took the user index for the device id pointer and
-// the pointer for the overlapped, so it returned X_ERROR_INVALID_PARAMETER and
-// wrote the extended error over the title's device id record.
+// tracking id has been 0, 2, 11 and 14. Declared without the leading argument
+// this read the tracking id as the user index, the user index as the content
+// type, the flags as the total, the total bytes (0) as the device id pointer
+// and the device id pointer as the overlapped, so it returned
+// X_ERROR_INVALID_PARAMETER (a null device id pointer, or a user index of 11)
+// and wrote the extended error into the last dword of the title's per-user
+// record.
 dword_result_t XamShowNuiDeviceSelectorUI_entry(
     dword_t tracking_id, dword_t user_index, dword_t content_type,
     dword_t content_flags, qword_t total_requested, lpdword_t device_id_ptr,
@@ -1236,7 +1240,8 @@ dword_result_t XamShowNuiDeviceSelectorUI_entry(
 DECLARE_XAM_EXPORT1(XamShowNuiDeviceSelectorUI, kUI, kStub);
 
 // The title's eight calls (0x8234d730 and the like) all set r3 = 0 and
-// r4 = 255 first, and the wrapper (0x831af958) passes them straight through.
+// r4 = 255 first, and the wrapper (0x831af958) passes them straight through;
+// calling them the tracking id and the user index rests on that pattern alone.
 void XamShowNuiDirtyDiscErrorUI_entry(dword_t tracking_id, dword_t user_index) {
   LogNuiCall("NUI: XamShowNuiDirtyDiscErrorUI({}, {})", tracking_id.value(),
              user_index.value());

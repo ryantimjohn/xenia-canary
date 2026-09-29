@@ -211,7 +211,7 @@ never again, because the answer marks all four values valid.
 | `XamNuiCameraRememberFloor(uint64_t plane_ab, uint64_t plane_cd, uint32_t flag)` | the tilt driver at 0x82d2cc1c and 0x82d2cc84, as `lwz r5, 48(r31); ld r3, 0(r30); ld r4, 8(r30); bl` followed by a store of 0 to `48(r31)`; 700-2,500 calls a session (4,922 in a 200 s replay) | the two 64-bit arguments are the title's floor plane as four big-endian floats: `a` and `b` in the high and low halves of the first, `c` and `d` in the second (`xe::kernel::xam::DecodeNuiFloorPlane`). `a`, `b` and `c` are the unit normal, and `d` is the sensor's distance from the floor in **millimetres**, where the HUD skeleton frame's `floor plane` carries metres (the runtime converts it for the frame): in a replay, 8 of the 10 distinct planes it handed over were, with `d / 1000`, a `HUD skeleton frame` line's plane to six digits (`-0.001, 0.989, -0.145, 1268.476` here against `-0.00094691565 0.9893744 -0.14538665 1.2684758` in the frame 15 and 16 lines), and the other two are fits between the frames that log (those lines appear only when the tracking states change). The flag is 1 on the first call and 0 on every later one in that replay, and its meaning is unknown. xenia logs `NUI: XamNuiCameraRememberFloor(a, b, c, d; flag N)` with three decimals under `nui_log_messages`, keeps the last plane and flag in `NuiState` (`remembered_floor()`, `remembered_floor_flag()`) while a sensor is present, and answers `X_ERROR_SUCCESS` with a sensor and `X_E_DEVICE_NOT_CONNECTED` without one. Nothing is handed back to the tilt driver (open question 13). |
 | `XamXStudioRequest(code, &args)` | codes 1, 769, 770, 0x1003, 0x1004 from the runtime | X_E_FAIL (the runtime treats failure as "no XStudio") |
 | `XamNuiIdentityGetSessionId()` | identity init | returns a fixed session id |
-| `XamShowNuiDeviceSelectorUI(tracking_id, user_index, content_type, content_flags, total_requested, u32* device_id, XAM_OVERLAPPED*)` | one call site, 0x82aab9a4, through the bare jump 0x831af950: `r3` the tracking id (0, and 11 later in `play_10`), `r4` the user index (it also indexes the title's per-user record at `base + (user + 50) * 28`), `r5 = 1` (content type 1, saved games), `r6` the content flags (0x100 or 0x300, built from two booleans), `r7` the total bytes requested (a qword the caller stores at sp+88), `r8` that record as the device id pointer, `r9` a 28-byte overlapped the caller zeroes first. The title accepts 0 or `ERROR_IO_PENDING` and treats anything else as failure. The title asked after the profile was signed in (`play_10`, log lines 231490, 359332 and 370389) | logs the seven arguments and forwards the last six to `XamShowDeviceSelectorUI`; with `storage_selection_dialog` off (the default) that completes the overlapped and writes the first storage device (the hard drive) into the device id, and returns `ERROR_IO_PENDING`. Declared without the leading argument it read the user index as the device id pointer and the pointer as the overlapped, returned `X_ERROR_INVALID_PARAMETER` and wrote the extended error over the title's device id record, so the title found no storage and could not save. |
+| `XamShowNuiDeviceSelectorUI(tracking_id, user_index, content_type, content_flags, total_requested, u32* device_id, XAM_OVERLAPPED*)` | one call site, 0x82aab9a4, through the bare jump 0x831af950: `r3` the tracking id (0 and 11 in `play_10`, 2 in `play_12`, 14 in a replay of it), `r4` the user index (it also indexes the title's per-user record at `base + (user + 50) * 28`), `r5 = 1` (content type 1, saved games), `r6` the content flags (0x100 or 0x300, built from two booleans), `r7` the total bytes requested (a qword the caller stores at sp+88), `r8` that record as the device id pointer, `r9` a 28-byte overlapped the caller zeroes first. The title accepts 0 or `ERROR_IO_PENDING` and treats anything else as failure. The title asked after the profile was signed in (`play_10`, log lines 231490, 359332 and 370389) | logs the seven arguments and forwards the last six to `XamShowDeviceSelectorUI`; with `storage_selection_dialog` off (the default) that completes the overlapped and writes the first storage device (the hard drive) into the device id, and returns `ERROR_IO_PENDING`. Declared without the leading argument it read the tracking id as the user index, the user index as the content type, the flags as the total, the total bytes (0) as the device id pointer and the device id pointer as the overlapped, so it returned `X_ERROR_INVALID_PARAMETER` (a null device id pointer, or a user index of 11) and wrote the extended error into the last dword of the title's per-user record; the title found no storage and could not save. With the arguments right, `play_12` (live, log line 186812) answered `0x3E5`, and the title went on to `XamContentGetDeviceData(1, ...)` and `XamContentCreateEx(savedrive, ...)` and wrote `savedrive:\GameProgress` (an `NtWriteFile` of 0x7E35 bytes); a replay of `play_12.xdepth` did the same and left a 32,309-byte `content\<xuid>\4D5308ED\00000001\GameProgress\GameProgress`. |
 | `XamShowNuiAchievementsUI(tracking_id, user_index, title_id)` | one call site, 0x82b5eec4, through 0x831af938 (which adds `li r5, 0`): `r3` the tracking id, `r4` the user index (checked to be 0-3) | logs the three and forwards `(user_index, title_id)` to `XamShowAchievementsUI`. It used to take the tracking id as the user index and the user index as the title id. No run has called it. |
 | `XamShowNuiMarketplaceUI(tracking_id, user_index, ui_type, offer_id, offer_type, content_category, title_id)` | two call sites through 0x831af940, which supplies the offer type (-1) and the title id (0) behind the five arguments the callers give: 0x82aabb58 (`ui_type` 1 when an offer is given, else 0; the offer id is `0x4D5308ED << 32 \| id`) and 0x82aabbc0 (`ui_type` 2, offer id 0, category -1) | logs the seven and forwards the last six to `XamShowMarketplaceUI`. It used to take every argument one register early. No run has called it. |
 | `XamShowNuiDirtyDiscErrorUI(tracking_id, user_index)` | eight call sites through 0x831af958 (0x8234d730 and others), all with `r3 = 0`, `r4 = 255` | logs both and forwards the user index to `XamShowDirtyDiscErrorUI`, which puts up its message and exits xenia and ignores the argument, so the shift changed nothing here. No run has called it. |
@@ -220,36 +220,49 @@ never again, because the answer marks all four values valid.
 | `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
 | `PsCamDeviceRequest(request)` | see below | camera transport |
 
-Exports the title imports but has not called in any run: `XamUserNuiGetUserIndex`,
-`XamUserNuiGetEnrollmentIndex`, `XamUserNuiEnableBiometric`,
-`XamShowNuiTroubleshooterUI`, the `XamShowNui*UI` family apart from
-`XamShowNuiSigninUI` and `XamShowNuiDeviceSelectorUI` (called in `play_10`),
-`XamReadBiometricData`, `XamWriteBiometricData`.
+Exports the title imports but has not called in any run (`play_1` to `play_12`
+and the replays): `XamUserNuiGetUserIndex`, `XamUserNuiGetEnrollmentIndex`,
+`XamUserNuiEnableBiometric`, `XamWriteBiometricData`, and of the `XamShowNui*UI`
+family `XamShowNuiHardwareRequiredUI`, `XamShowNuiFriendsUI`,
+`XamShowNuiControllerRequiredUI`, `XamShowNuiGamerCardUIForXUID`,
+`XamShowNuiAchievementsUI`, `XamShowNuiMarketplaceUI` and
+`XamShowNuiDirtyDiscErrorUI`. Called: `XamShowNuiGuideUI(0, 255)` (`play_7`,
+log line 399834), `XamShowNuiTroubleshooterUI(255, 0, 0)` (`play_9`, line
+358287), `XamShowNuiSigninUI(2, 255, 0)` (`play_10`, line 196296) and
+`XamShowNuiDeviceSelectorUI` (`play_10`, `play_12`). `XamReadBiometricData` is
+called once a profile is signed in (`play_11`, `play_12`, and a replay with the
+profile): it is not implemented, so xenia logs an undefined extern call and the
+title goes on.
 
 ### The `XamShowNui*UI` family: the leading argument
 
-The exports of the family that mirror a controller export take one more
-argument in front of the ones of the export they mirror (the Troubleshooter and
-the hardware-required export are the exceptions), and the title's wrappers
-(0x831af900-0x831af950, and 0x831af958 for the disc error) keep it in `r3` and
-add nothing before it. It is not a user index, since the
-user index follows it: it is 0, 2 or 11 where it has been seen (Signin 2,
-the device selector 0 and 11), the Signin call site maps -1 to 0 for it, and
-the Guide and Signin call sites read it from a field at +156 of a player
-object. It is most likely the NUI tracking id of the skeleton that drives the
-UI **[inference]**; xenia logs it and nothing uses it. The Troubleshooter takes
-the user index first (`XamShowNuiTroubleshooterUI(255, 0, 0)`). xenia
-declared the device selector, achievements, marketplace and disc error exports
-without it, so their arguments arrived one register early (the device selector
-was the one that mattered: see its row above).
+The exports of the family, apart from the Troubleshooter and the
+hardware-required export, have an argument in front of the user index that the
+controller export they mirror does not, and the title's wrappers
+(0x831af900-0x831af950, and 0x831af958 for the disc error) leave `r3`, where it
+arrives, untouched. It is not a user index, since the user index follows it: it
+is 0, 2, 11 or 14 where it has been seen (Guide 0; Signin 2; the device
+selector 0, 2, 11 and 14), the Signin call site maps -1 to 0 for it, the Guide
+and Signin call sites read it from a per-player record's +156 field, and the
+disc error call sites pass 0. It is most likely the NUI tracking id of the
+skeleton that drives the UI **[inference]**; xenia logs it and nothing uses it.
+The Troubleshooter takes the user index first
+(`XamShowNuiTroubleshooterUI(255, 0, 0)`). xenia declared the device selector,
+achievements, marketplace and disc error exports without it, so their
+arguments arrived one register early (the device selector was the one that
+mattered: see its row above). The disc error's `(0, 255)` is named the same
+way on the strength of that pattern alone.
 
 Checked against the call sites and left as they were:
 
 * `XamShowNuiSigninUI(tracking_id, user_index, flags)`: declared with the
   leading argument already; seen as `(2, 255, 0)`.
 * `XamShowNuiGuideUI`: two arguments, `r3` the tracking id (0x82b5de6c,
-  0x82b74a24) and `r4 = 255` from the wrapper; declared as two unknowns.
-* `XamShowNuiTroubleshooterUI(255, 0, 0)` (0x82d2eb30): matches.
+  0x82b74a24) and `r4 = 255` from the wrapper; declared as two unknowns; seen
+  as `(0, 255)` in `play_7`.
+* `XamShowNuiTroubleshooterUI(255, 0, 0)` (0x82d2eb30): matches the
+  declaration `(user_index, tracking_id, flags)`; seen as `(255, 0, 0)` in
+  `play_9`.
 * `XamShowNuiHardwareRequiredUI`: both call sites (0x82aaa8f8, 0x82b04334) pass
   `r3 = 1` and ignore the result, while xenia refuses any argument other than 0
   with `X_ERROR_INVALID_PARAMETER`, so it never reaches the troubleshooter
@@ -1225,7 +1238,7 @@ What to tell a user setting one up, then:
   signed-in profile: create or pick one in xenia's Profiles menu, and the game
   then picks the hard drive by itself (`XamShowNuiDeviceSelectorUI`, which
   xenia answers with the first storage device while `storage_selection_dialog`
-  is off).
+  is off; `play_12` saved this way, see the export table).
 * **If the play-space page keeps refusing, re-aim the sensor a few degrees**
   rather than moving further away. Distance matters only because it is what
   puts the feet in frame; the distance cue itself never fired in 261 refused
@@ -1360,8 +1373,8 @@ Nothing else closes the guide, apart from the title ending.
 * While the guide is up, typed characters (character events) do not reach the
   keyboard input driver: the overlay's ImGui layer takes them. Key presses and
   releases still reach it.
-* `XamShowNuiGuideUI` is still a stub. Kinect Adventures would reach it only
-  from its own script, and no run has called it.
+* `XamShowNuiGuideUI` is still a stub. Kinect Adventures reaches it only from
+  its own script; `play_7` called it once, as `(0, 255)`.
 
 **What a replay shows.** Take `user_record_1.xdepth`, the recording of the live
 session, with `--nui_tilt_override=-9`:
@@ -1932,7 +1945,7 @@ the title; each is a place where the evidence runs out.
      both in globals that no code in this title was found to read.
    - What the title's own path to the guide expects of xam. That path is its
      script's `ShowSystemGuide`, which ends in `XamShowNuiGuideUI` and is
-     still a stub; no run has called it.
+     still a stub; `play_7` called it once.
 5. Message 0x2B00A's three floats, and the tilt status block's unmeasured
    parts: the values 3/5/6/7 the title reports through
    `XamNuiCameraTiltReportStatus`, the meaning of `status_flags & 4` and `& 8`,

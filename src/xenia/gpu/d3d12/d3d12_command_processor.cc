@@ -2602,8 +2602,9 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
 // One static per call site, because the reason is the site. #undef'ed after
 // the last use so it does not leak into the rest of this translation unit.
 //
-// The line still opens with "Draw refused by", including on the copy paths,
-// because that text is the marker the project's regression runs grep for.
+// The line opens with the same fixed "Draw refused by" phrase on the copy paths
+// as on the draw paths, so that a log can be grepped for every refused draw and
+// copy with one pattern.
 #define XE_D3D12_REPORT_DRAW_OR_COPY_REFUSAL(reason)              \
   do {                                                            \
     static bool xe_refusal_reported = false;                      \

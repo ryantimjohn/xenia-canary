@@ -435,8 +435,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // and returning true either way. Anything already recorded into the deferred
   // command list is executed by that close, so a caller that records more
   // commands afterwards must re-open a submission first; awaiting twice within
-  // one guest command silently loses everything recorded after the first await
-  // (investigation 22).
+  // one guest command silently loses everything recorded after the first
+  // await.
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionCompletion(GetCurrentSubmission());
     return GetCompletedSubmission() + 1u >= GetCurrentSubmission();

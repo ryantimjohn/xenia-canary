@@ -23,10 +23,10 @@ namespace test {
 namespace {
 
 // The registers 4D5308ED's skeletal tracker programs for the resolve that
-// packs its 160x120 occupancy mask, as round 18 and round 22 of the
-// investigation logged them. GetResolveInfo is pure in the register file for
-// this resolve - it reads no guest memory, because fetch constant 0 holds no
-// vertex buffer - so the whole block rectangle derivation can be pinned here.
+// packs its 160x120 occupancy mask, as the title issues it. GetResolveInfo is
+// pure in the register file for this resolve - it reads no guest memory,
+// because fetch constant 0 holds no vertex buffer - so the whole block
+// rectangle derivation can be pinned here.
 void SetUpOneBitPlaneResolveRegisters(RegisterFile& regs) {
   // copy_src_select 0 (colour render target 0), copy_sample_select 0, no
   // clears, copy_command 2 (kConstantOne) at bit 20.
@@ -174,9 +174,8 @@ TEST_CASE(
   // reaches into the blocks its last pixels fall in, and those blocks are
   // packed - four pixels to a block in each axis, rounding up. The three
   // sizes are the levels of 4D5308ED's classification pyramid whose extent
-  // stops being a multiple of four (investigation 23 rank 7): truncating
-  // instead drops the last block row of each of them, and the last block
-  // column of the third.
+  // stops being a multiple of four: truncating instead drops the last block
+  // row of each of them, and the last block column of the third.
   struct SeamCase {
     uint32_t scissor_width;
     uint32_t scissor_height;
@@ -233,15 +232,18 @@ TEST_CASE("The destination format alone decides against the one-bit-plane pack",
 }
 
 TEST_CASE(
-    "A constant-one resolve that does not start at the destination's origin "
-    "is refused",
+    "A constant-one resolve whose rectangle starts eight pixels from the "
+    "destination's origin is refused",
     "[gpu][resolve]") {
   RegisterFile regs;
   SetUpOneBitPlaneResolveRegisters(regs);
   // The rasterized area starts at pixel 8, 8 rather than at 0, 0, which moves
   // the resolve rectangle's origin with it. The packing shader writes block
   // (0, 0) of the destination for the first block it packs, so a rectangle
-  // that does not start at the origin would land in the wrong blocks.
+  // that does not start at the origin would land in the wrong blocks. Eight
+  // is the smallest offset that does: GetResolveInfo aligns the rectangle's
+  // left and top edges down to the resolve granularity of eight pixels, so a
+  // smaller offset lands back on the origin and is packed as usual.
   regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL] = 8 | (8 << 16);
   draw_util::ResolveInfo info;
   REQUIRE(GetResolveInfoForTest(regs, info));
@@ -256,6 +258,29 @@ TEST_CASE(
   // write - nothing downstream reads the block counts without it, and
   // WriteConstantOneResolve's contract is a non-zero extent.
   CHECK(info.copy_dest_extent_length == 0);
+}
+
+TEST_CASE(
+    "A constant-one resolve whose rectangle starts less than eight pixels "
+    "from the destination's origin is packed as usual",
+    "[gpu][resolve]") {
+  // The rectangle's left and top edges are aligned down to the resolve
+  // granularity of eight pixels, so an offset below eight lands back on the
+  // origin, and the block rectangle is the one the scissor's right and bottom
+  // edges give.
+  for (uint32_t offset = 1; offset < 8; ++offset) {
+    INFO("scissor offset " << offset);
+    RegisterFile regs;
+    SetUpOneBitPlaneResolveRegisters(regs);
+    regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL] = offset | (offset << 16);
+    draw_util::ResolveInfo info;
+    REQUIRE(GetResolveInfoForTest(regs, info));
+
+    CHECK(info.constant_one_blocks_x == 40);
+    CHECK(info.constant_one_blocks_y == 30);
+    CHECK(info.IsOneBitPlanePack());
+    CHECK(info.copy_dest_extent_length == 16384);
+  }
 }
 
 TEST_CASE("A constant-one resolve to an array destination is refused",
@@ -286,13 +311,15 @@ TEST_CASE(
     "[gpu][resolve]") {
   RegisterFile regs;
   SetUpOneBitPlaneResolveRegisters(regs);
-  // 4D5308ED's FGDataHi L1/L2 destinations, as investigation 23 logged their
-  // registers: RB_COPY_DEST_PITCH says 32 blocks wide by 7 blocks tall, the
-  // scissor is 80x60 pixels and the EDRAM surface pitch is 80. The scissor is
-  // wider and taller than the destination declares, so this is the case where
-  // the destination's own bound is the minimum on one axis and the source's on
-  // the other - the only configuration that exercises the two non-scissor
-  // terms of the rule at draw_util.cc:1456-1462.
+  // The registers of 4D5308ED's FGDataHi L1/L2 destinations:
+  // RB_COPY_DEST_PITCH says 32 blocks wide by 7 blocks tall, the scissor is
+  // 80x60 pixels and the EDRAM surface pitch is 80. The scissor is taller than
+  // the destination declares, so this pins the destination's height as the
+  // bound on y: of the terms GetResolveInfo takes the smallest of, it is the
+  // only one that is not the scissor's and decides the result. On x it pins
+  // nothing beyond the scissor - the surface pitch ties with it and the
+  // destination's pitch is the largest of the three, so dropping either of
+  // those two terms would leave the result as it is.
   regs[XE_GPU_REG_RB_COPY_DEST_PITCH] = 32 | (7 << 16);
   regs[XE_GPU_REG_RB_SURFACE_INFO] = 80;
   regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = 80 | (60 << 16);
@@ -304,7 +331,9 @@ TEST_CASE(
   // scissor and the source. blocks_y = min(ceil(60 / 4) = 15,
   // copy_dest_height = 7) = 7, where the destination alone decides. The seven
   // rows are therefore what the guest's own height register asks for, not a
-  // truncation - see deferred item 120.
+  // truncation; whether a console would also pack the partly covered eighth
+  // row that the scissor's rows reach into is not known (an open question in
+  // docs/nui.md).
   CHECK(info.constant_one_blocks_x == 20);
   CHECK(info.constant_one_blocks_y == 7);
   CHECK(info.IsOneBitPlanePack());

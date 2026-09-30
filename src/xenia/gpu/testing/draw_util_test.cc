@@ -124,8 +124,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "A suppressed-export draw in the depth-only mode is not rasterized for a "
-    "memory-exporting pixel shader",
+    "A suppressed-export draw in the depth-only mode is not rasterized when "
+    "its pixel shader is reported as not exporting",
     "[gpu][draw]") {
   RegisterFile regs;
   SetUpRasterizedDrawRegisters(regs);
@@ -138,10 +138,22 @@ TEST_CASE(
   // EDRAM mode condition they then bind the pixel shader by, so that this
   // function, the pipeline cache and they themselves reach one answer.
   CHECK_FALSE(draw_util::IsRasterizationPotentiallyDone(regs, true, false));
+}
+
+TEST_CASE(
+    "A suppressed-export draw in the depth-only mode is rasterized when the "
+    "caller reports a memory-exporting pixel shader",
+    "[gpu][draw]") {
+  RegisterFile regs;
+  SetUpRasterizedDrawRegisters(regs);
+  SetFrameBufferExportSuppressed(regs);
+  SetEdramMode(regs, xenos::EdramMode::kDepthOnly);
+
   // Passed the value a caller that ignored the EDRAM mode would supply, the
   // function says the draw is rasterized - and that is the disagreement the
   // contract in draw_util.h forbids, because the pipeline setup would then be
-  // asked for a pipeline with the pixel shader disabled.
+  // asked for a pipeline with the pixel shader disabled. The function takes
+  // the flag as it is given; the mode condition is the caller's to apply.
   CHECK(draw_util::IsRasterizationPotentiallyDone(regs, true, true));
 }
 

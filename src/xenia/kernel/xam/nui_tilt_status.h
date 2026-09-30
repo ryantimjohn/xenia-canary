@@ -141,15 +141,15 @@ inline NuiTiltStatusLegs NuiTiltStatusLegsFromGravity(const float* xyz) {
 // and why this cannot be got wrong by a scale factor - only by a sign.
 //
 // The flags word is kNuiTiltBlockMoving while the motor is on its way and
-// zero once it is not. The fill from an angle reports the angle the backend
-// reports, which without an accelerometer is the one last asked for, so the
-// driver settles one poll after each move. The fill from a measured
-// accelerometer settles only once the head really is within the two
-// degrees; a head that cannot get there - a base at a slant, a motor at the
-// end of its travel - leaves the driver asking again, and nothing in the
-// block can tell it to stop, because no known flag means that. The Kinect
-// backend is what keeps that bounded: it drops a repeat of the target it
-// last gave the motor until the motor has had a few seconds to get there.
+// zero once it is not. A block made from angle legs reports the angle the
+// backend reports, which without an accelerometer is the one last asked for, so
+// the driver settles one poll after each move. A block made from measured legs
+// settles only once the head really is within the two degrees; a head that
+// cannot get there - a base at a slant, a motor at the end of its travel -
+// leaves the driver asking again, and nothing in the block can tell it to stop,
+// because no known flag means that. The Kinect backend is what keeps that
+// bounded: it drops a repeat of the target it last gave the motor until the
+// motor has had a few seconds to get there.
 // The reserved region and the floor tail are cleared, because the caller's
 // block is a stack buffer it only fills the first two fields of; the tail is
 // FillNuiTiltStatusFloor's to write afterwards, when there is a floor.

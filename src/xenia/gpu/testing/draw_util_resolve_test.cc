@@ -232,7 +232,7 @@ TEST_CASE("The destination format alone decides against the one-bit-plane pack",
 }
 
 TEST_CASE(
-    "A constant-one resolve whose rectangle starts eight pixels from the "
+    "A constant-one resolve whose scissor starts eight pixels from the "
     "destination's origin is refused",
     "[gpu][resolve]") {
   RegisterFile regs;
@@ -261,7 +261,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "A constant-one resolve whose rectangle starts less than eight pixels "
+    "A constant-one resolve whose scissor starts less than eight pixels "
     "from the destination's origin is packed as usual",
     "[gpu][resolve]") {
   // The rectangle's left and top edges are aligned down to the resolve

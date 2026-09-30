@@ -862,11 +862,10 @@ TEST_CASE("A hip that moves too far in a hold breaks it",
 
 TEST_CASE("A still arm whose hand joint jitters keeps the hold",
           "[nui][guide_gesture]") {
-  // On the user's recording the tracker's hand joint jumps 0.05-0.17 m from
-  // one frame to the next along an arm whose angle changes by less than a
-  // degree. Here the hold's first frame is one of those outliers, 0.09 m
-  // further out than the frames after it, which scatter 0.02-0.08 m short of
-  // the arm's length.
+  // The tracker's hand joint can jump 0.05-0.17 m from one frame to the next
+  // along an arm whose angle changes by less than a degree. Here the hold's
+  // first frame is one of those outliers, 0.09 m further out than the frames
+  // after it, which scatter 0.02-0.08 m short of the arm's length.
   constexpr std::array<float, 6> kReachOffsets = {-0.03f, -0.06f, -0.02f,
                                                   -0.08f, -0.04f, -0.07f};
   constexpr std::array<float, 6> kAngleOffsets = {-0.3f, 0.2f,  -0.4f,

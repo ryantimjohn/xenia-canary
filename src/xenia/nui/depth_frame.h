@@ -38,9 +38,9 @@ struct DepthFrame {
   // preview draws. It is not the orientation the guest wants: the title's
   // runtime expects each row reversed, so the guest feed writes the rows
   // mirrored (ConvertDepthFrame's mirror_columns) and this frame stays as it
-  // is. Session play_6, on a live sensor, is what showed it: fed the rows as
-  // they are here, the title's hand cursor moved against the hand and its raft
-  // game did not answer a sideways lean.
+  // is. On a live sensor, feeding the rows as they are here made the title's
+  // hand cursor move against the hand, and its raft game did not answer a
+  // sideways lean.
   std::vector<uint16_t> depth_mm;
 };
 

@@ -73,7 +73,8 @@ TEST_CASE("Each call into the sensor carries its own due time", "[nui][tilt]") {
   TiltCallWatch watch;
   REQUIRE(watch.BeginCall(1000 + kSetAngleTimeoutMs));
   CHECK_FALSE(watch.TakeOverIfOverdue(1000 + kReadTimeoutMs));
-  // The command t9elive3 gave up on at three seconds is still in time.
+  // A command still running three seconds in, past what a read is given, is
+  // still in time.
   CHECK_FALSE(watch.TakeOverIfOverdue(1000 + 3000));
   CHECK_FALSE(watch.TakeOverIfOverdue(10999));
   CHECK(watch.TakeOverIfOverdue(11000));

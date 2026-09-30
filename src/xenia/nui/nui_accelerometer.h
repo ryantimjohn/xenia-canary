@@ -29,14 +29,13 @@ namespace nui {
 // once the head looks up, down lies partly behind it. The elevation is
 // therefore atan2(-z, -y), positive for "look up" like the angle
 // NuiCameraElevationSetAngle takes. The sign came from the documented axes
-// and was confirmed on the development sensor: run t9elive's reading of
+// and was confirmed on a Kinect for Windows sensor: a reading of
 // (-0.027, -0.943, 0.343) g gives -20.0 degrees, and the runtime's own
-// NuiCameraElevationGetAngle said -20 at the open of run t9eliveoff, the
-// same head. An Xbox 360 sensor whose motor works confirmed it in motion:
-// commanded to +27 it read +27.2 and to -27, -27.6 (the tilt motor test
-// in tools/, 2026-09-28). If a sensor pitched up ever reads a positive z,
-// this constant is the one thing to flip, and the block the guest reads
-// flips with it.
+// NuiCameraElevationGetAngle said -20 for the same head. An Xbox 360 sensor
+// whose motor works confirmed it in motion: commanded to +27 it read +27.2 and
+// to -27, -27.6 (tools/kinect_motor_test.ps1). If a sensor pitched up ever
+// reads a positive z, this constant is the one thing to flip, and the block
+// the guest reads flips with it.
 constexpr float kAccelerometerElevationSign = -1.0f;
 
 // A reading whose length is outside this range is not one gravity: nothing

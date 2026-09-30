@@ -224,9 +224,10 @@ TEST_CASE("A level reading fills the block exactly as a level angle does",
 
 TEST_CASE("The block follows where the sensor is, not where it was asked to go",
           "[nui][tilt]") {
-  // The live sessions' case: the title asked for +27 degrees, the sensor sat
-  // at about 8.5 degrees down, and the block said +27. Made from the reading,
-  // the block says where the sensor really points, to a fraction of a degree.
+  // The title asked for +27 degrees and the sensor sat at about 8.5 degrees
+  // down. A block made from the requested angle would say +27; made from the
+  // reading, the block says where the sensor really points, to a fraction of a
+  // degree.
   float reading[3];
   ReadingForElevation(-8.5, reading);
   X_NUI_TILT_STATUS block;

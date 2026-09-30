@@ -184,7 +184,7 @@ never again, because the answer marks all four values valid.
 | id | direction / call | buffer | meaning | xenia |
 |---|---|---|---|---|
 | 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
-| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, feeds the tracked skeletons to the Kinect Guide's gesture recogniser, and returns **`X_E_SUCCESS`** -- or, while the Kinect Guide is up and the frame holds the player who opened it, **0x8301000B** with that player's id written to `+2764` and 0 to `+2768` (see "The engagement chain" and "The Kinect Guide") |
+| 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, the skeleton frame's `liTimeStamp` (copied from `NUI_SKELETON_FRAME+0` at 0x82d3599c): the depth frame's stamp from request code 5, on xenia the guest's uptime in milliseconds; `+2744 u32` 0 in every frame sampled on replays, so not the frame number, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, feeds the tracked skeletons to the Kinect Guide's gesture recogniser, and returns **`X_E_SUCCESS`** -- or, while the Kinect Guide is up and the frame holds the player who opened it, **0x8301000B** with that player's id written to `+2764` and 0 to `+2768` (see "The engagement chain" and "The Kinect Guide") |
 | 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back |
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
 | 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
@@ -868,8 +868,9 @@ The completion routine is guest code, so xenia has to call it from a thread
 that can run guest code: the audio system's pattern is the model
 (`src/xenia/apu/audio_system.cc`: an `XHostThread` worker calling
 `processor_->Execute(worker_thread_->thread_state(), callback, args)`), with
-`request`, `status` and `bytes` as the three arguments and the frame bytes and
-sequence number already in guest memory when the call is made.
+`request`, `status` and `bytes` as the three arguments and the frame bytes,
+its sequence number and its timestamp already in guest memory when the call
+is made.
 
 ### Request codes
 
@@ -886,7 +887,7 @@ sequence number already in guest memory when the call is made.
 | 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
 | 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32, in microseconds | timing parameters, multiplied by 50 into `g+1160..g+1212` in order (0x82d20d90-0x82d20e34). **Only `+36` (`g+1192`) is ever tested**, and a zero there skips the tail of the state-4 configuration and with it code 15 (0x82d24118), the whole body of the per-frame graphics callback (0x82d259e0), the exposure scheduler (0x82d21580) and a branch of the colour completion (0x82d24b38). The kernel answers `+36` with 33,333 - one 30 Hz frame, x50 = 1,666,650 ticks, the runtime's own hard-coded modulus at 0x82d241f0 - and zero everywhere else: on those four paths every division is by a constant (10, 50, or that 1,666,666), so no other value is a divisor, a modulus or a loop count. `+20` and `+40` are read nowhere; `+4` and `+24` head two four-value groups, one per stream, that the scheduler walks in its two passes. |
 | 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}`; `+28` is code-25 `+4` and `+36` is code-25 `+24`, each multiplied by 50 and divided by 50 again (0x82d214c4-0x82d214d4), so both are zero as long as the kernel answers only code-25 `+36`. `+24` is 2 from the configuration | set timing; last step of the state-4 configuration (0x82d24268) and also sent by the exposure scheduler (0x82d21f38). Nothing acts on the values; the kernel completes it asynchronously, which is what clears the runtime's "a timing change is in flight" flag `g+1452` |
-| 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`; `+92` buffer again, `+96` offset of the slot in the ring | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and call `completion(request, 0, bytes)`. `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
+| 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`, where the frame's 16-byte result goes: `+64 u32` sequence number, `+68 u32` the kernel does not write, `+72 u64` timestamp; `+92` buffer again, `+96` offset of the slot in the ring. The block is 8 bytes into a 128-byte descriptor (see "Buffers and rings") | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and its timestamp to `request+72`, and call `completion(request, 0, bytes)`. The frame processing (0x82d22ef0) makes `+64` the skeleton frame's `dwFrameNumber` and `+72` its `liTimeStamp` (0x82d2324c-0x82d2325c), and the image frames take their timestamps from the same word. xenia writes the guest's uptime in **milliseconds**, big-endian and never 0, into depth and colour frames alike, and leaves `+68` as the runtime left it (`WriteNuiCameraFrameResult`, `nui_camera_request.h`); it checks that the 80 bytes through the timestamp are writable when the request is queued and again when a frame is delivered. The unit is inferred from what the title does with it, and a stamp that never changes keeps the avatar's limbs still (see "The avatar"). `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
 | 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
 | 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
 | anything else | no run has produced one | -- | answered `X_STATUS_NOT_SUPPORTED` (0xC00000BB) with a device present, and `X_STATUS_DEVICE_NOT_CONNECTED` without one like every other non-zero code. Not `DEVICE_NOT_CONNECTED` while a device is there: the runtime maps that status to "camera went away" (above), so a request code xenia has not learned yet would tell the runtime its sensor had vanished. |
@@ -1386,9 +1387,11 @@ What to tell a user setting one up, then:
   on the raft moved with them, that the raft steered with sideways steps and
   that everything went well; the game saved too. Rally Ball was not reached:
   the session ended early because the Kinect Guide opened by accident (see
-  "The Kinect Guide"). Why the flag matters is **[inference]**: the title's
-  player pawn is built on an avatar skeletal mesh, whose bones exist only
-  once the avatar system has started.
+  "The Kinect Guide"). In session 14 (the flag on) the raft steered and
+  jumped with the player too, but the avatar never moved its arms and 20,000
+  Leaks ignored the hands, until xenia stamped the camera frames with their
+  time. "The avatar" below says why the flag matters and how the stamp moves
+  the limbs.
 * **Sign a profile in if you want to save.** The title saves only to a
   signed-in profile: create or pick one in xenia's Profiles menu, and the game
   then picks the hard drive by itself (`XamShowNuiDeviceSelectorUI`, which
@@ -1415,6 +1418,83 @@ evidence of anything.
 Once in the menus, the hand cursor follows the hand from left to right; a
 cursor that moves against the hand means the guest's depth image is missing its
 row mirror (see "Pixel format").
+
+#### The avatar
+
+**The games see the player through the avatar, not through the joints.**
+Kinect Adventures moves the player's avatar pawn from the tracked skeleton,
+and its games play with the pawn and its mesh: River Rush steers the raft from
+the pawn's position, and 20,000 Leaks counts a leak as plugged when a line
+trace through it hits one of the per-bone collision bodies of the pawn's mesh,
+the hands being the two wrist bodies (`LF_W` and `RT_W`, joints 33 and 36 of
+the avatar skeleton). That is why `--allow_avatar_initialization=true` is
+needed to play. Without it `XamAvatarInitialize` fails, the title shuts its
+avatar system down, and in session 10 the raft did not steer; with it the raft
+steered with sideways steps in sessions 12 and 14 and jumped with the player
+in session 14. The pawn's avateering engine (below) also cannot be created
+until the avatar system's ready byte is set (0x82a4e3c0-0x82a4e4cc), which
+**[inference]** needs the flag too.
+
+**How the body reaches the avatar [read].** On every tick the pawn's poser
+(`UMCMDPoser`, 0x82b33748) copies the tracked skeleton of the latest NUI
+skeleton frame into a frame of its own and, **only when that frame's
+`liTimeStamp` differs from the last one it fed**, hands it to the avatar
+library's avateering engine (0x82b34400-0x82b34488), which solves rotations
+for the avatar's 71 joints from the joint positions. The poser's own
+camera-to-avatar solve then builds a pose from the 20 NUI joints, blends in
+the engine's joints, places the root at the NUI hip, and pushes the result
+into the pawn's AnimTree, whose "AvateeringPose" node carries it. The tree
+takes each body region from that pose or from a fallback pose by the poser's
+per-limb confidences (root, upper body, head, each arm, each leg), which rise
+while the limb's NUI joints are tracked and the engine gives the limb's
+joints a positive weight.
+
+**The frame's timestamp is what makes the limbs follow.** The runtime takes
+`liTimeStamp` from the depth frame's request block (`request+72`, see request
+code 5), and xenia used to leave it at 0. Every skeleton frame's stamp was then
+0 (201 of 201 frames on a replay), so the engine was never fed: its
+fade-to-bind-pose weight stayed at its maximum, 0.3, and all 71 joints came
+back as the bind pose, while the root still followed the hip. The avatar moved
+and ducked with the player and never moved its arms or torso. xenia now
+stamps every camera frame with the guest's uptime in milliseconds: 33.0 ms
+apart on a replay, which feeds 30 frames a second. The title processes fewer
+skeleton frames than that, so between the frames it sees the stamp advances
+about 51 ms in the menus and 83 ms in the leak game (medians). Over 20,000
+Leaks on replays of `play_14.xdepth` **[measured]** (without the stamp, four
+replays: the wrists from three and the fade weight from one; with it, seven):
+
+| over the leak level | without the stamp | with it |
+|---|---|---|
+| the engine's fade-to-bind-pose weight | 0.3 in every sample | 0 in 84-88 % of samples |
+| spread (sd) of the separation of the two wrists, mesh units (x, y, z) | (0.4-1.2, 0.7-1.4, 1.6-2.0) | (8.2-9.2, 16.8-18.9, 19.6-20.9) |
+| that spread as a share of the NUI hands' spread, at 88 mesh units per metre | 0.03-0.10 | 0.58-0.73 |
+| correlation of the wrists' separation with the NUI hands', per axis | 0.12 or less | 0.41-0.75 |
+| samples with a wrist in the leak pawn's touching list, per replay | 2-22 on level e03, 0 and 9 on e01 | 33-68 on e03, 17 on e01 |
+
+The replay picks the leak game's level e01, the one played in session 14, or
+e03, apparently at random. On the stamped replay that reached e01, a wrist
+touched a leak during each of the recorded player's two reaches (recording
+frames 10,756-10,992 and 11,386-11,689): the right wrist at frame 10,836 and
+the left at 11,392. The two unstamped e01 replays managed one such touch
+between them.
+
+**What a player sees.** xenia has no avatar assets to give (open question
+11), so the title keeps its loading stand-in, `AvatarLoading_skelMesh`: the
+blank, semi-transparent figure, a 104-bone rig. With the stamp its arms and
+torso follow the player's. The engine works from the title's own default
+skeleton (71 joints at 0x82130900, which the poser installs), so no asset is
+needed for that. An answer to the asset requests built from that default
+skeleton was tried and is parked: the limbs do not need it.
+
+**Limits.**
+
+* The console's unit for the stamp is inferred, not measured. It is
+  milliseconds because the poser scales the difference between two stamps by
+  0.001 into seconds and clamps it to 0.008-0.066 s (0x82b3442c-0x82b34470),
+  and the engine does the same and clamps it to 1/60-1 s (0x82bfa6b8,
+  0x82c0d6e0). Only differences are used, so the clock's origin does not
+  matter.
+* Whether a hand plugs a leak in a live game has not been tried yet.
 
 #### The Kinect Guide
 
@@ -1652,7 +1732,10 @@ Nothing else closes the guide, apart from the title ending.
   the gesture nor the hover can close it any more, because a player who comes
   back gets a new id. Press Escape.
 * The recogniser times the hold with the host's clock, not with the frame's own
-  timestamp (`+2736`), whose unit has not been measured.
+  timestamp (`+2736`). That stamp is the guest's uptime in milliseconds, which
+  xenia writes into every camera frame (request code 5); the unit a console
+  uses is inferred from the title's own use of it (see "The avatar"), not
+  measured on one.
 * While the guide is up, typed characters (character events) do not reach the
   keyboard input driver: the overlay's ImGui layer takes them. Key presses and
   releases still reach it.

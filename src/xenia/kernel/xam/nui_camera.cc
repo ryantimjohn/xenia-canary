@@ -15,6 +15,7 @@
 #include <memory>
 #include <type_traits>
 
+#include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
@@ -419,8 +420,8 @@ X_STATUS NuiCamera::HandleUnpackFrame(uint32_t request_ptr) {
 }
 
 X_STATUS NuiCamera::HandleQueueBuffer(uint32_t request_ptr) {
-  // The block has to reach the sequence number the feed writes past the end
-  // of the common header, and all of it is written.
+  // The block has to reach the end of the frame's result, which the feed
+  // writes past the end of the common header, and all of it is written.
   if (!nui_state_->IsGuestRangeWritable(
           request_ptr, NuiCameraRequestSize(kNuiCameraRequestQueueBuffer))) {
     XELOGW("NUI: queued frame request at {:08X} is not writable", request_ptr);
@@ -850,9 +851,13 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
 
   const uint32_t sequence =
       depth_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
-  xe::store_and_swap<uint32_t>(
-      memory->TranslateVirtual(request.request + kNuiCameraFrameSequenceOffset),
-      sequence);
+  // The runtime makes the timestamp the skeleton frame's liTimeStamp, and the
+  // title's avatar poser feeds its avateering engine only a frame whose stamp
+  // has changed: without one, the avatar's limbs never move (docs/nui.md,
+  // "The avatar").
+  WriteNuiCameraFrameResult(
+      memory->TranslateVirtual<uint8_t*>(request.request), sequence,
+      NuiCameraFrameTimestampMillis(Clock::QueryGuestUptimeMillis()));
   if (cvars::nui_log_messages) {
     XELOGD("NUI: depth frame {} (host {}) fed to request {:08X}", sequence,
            frame.sequence, request.request);
@@ -882,9 +887,11 @@ void NuiCamera::FeedColourFrame() {
 
   const uint32_t sequence =
       colour_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
-  xe::store_and_swap<uint32_t>(
-      memory->TranslateVirtual(request.request + kNuiCameraFrameSequenceOffset),
-      sequence);
+  // Stamped from the same clock as the depth frames, as a camera stamps both
+  // of its streams.
+  WriteNuiCameraFrameResult(
+      memory->TranslateVirtual<uint8_t*>(request.request), sequence,
+      NuiCameraFrameTimestampMillis(Clock::QueryGuestUptimeMillis()));
   CompleteRequest(request, X_STATUS_SUCCESS, request.length);
 }
 
@@ -897,11 +904,13 @@ bool NuiCamera::IsRequestStillWritable(const NuiPendingRequest& request) {
   const bool ring_writable =
       nui_state_->IsGuestRangeWritable(request.buffer, request.length);
   // The request block is a separate allocation from the ring and carries the
-  // sequence number the completion routine reads back, so it can go away on
-  // its own and has to be checked on its own.
-  const bool sequence_writable = nui_state_->IsGuestRangeWritable(
-      request.request + kNuiCameraFrameSequenceOffset, sizeof(uint32_t));
-  if (ring_writable && sequence_writable) {
+  // frame's result the runtime reads back, the sequence number and the
+  // timestamp, so it can go away on its own and has to be checked on its own.
+  const bool result_writable = nui_state_->IsGuestRangeWritable(
+      request.request + kNuiCameraFrameSequenceOffset,
+      NuiCameraRequestSize(kNuiCameraRequestQueueBuffer) -
+          kNuiCameraFrameSequenceOffset);
+  if (ring_writable && result_writable) {
     return true;
   }
   // Rate-limited to one line: a ring that has gone would otherwise report
@@ -911,7 +920,7 @@ bool NuiCamera::IsRequestStillWritable(const NuiPendingRequest& request) {
         "NUI: {} of queued frame request {:08X} is no longer writable; the "
         "frame is dropped and the request failed. Further occurrences are "
         "not logged.",
-        ring_writable ? "the sequence number" : "the frame buffer",
+        ring_writable ? "the frame's result" : "the frame buffer",
         request.request);
   }
   return false;

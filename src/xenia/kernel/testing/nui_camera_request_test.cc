@@ -135,13 +135,71 @@ TEST_CASE("NuiCameraRequestSize covers the blocks the kernel writes",
         sizeof(NuiCameraDepthParametersRequest));
   CHECK(NuiCameraRequestSize(kNuiCameraRequestGetExposure) ==
         sizeof(NuiCameraGetExposureRequest));
-  // A queued frame has to reach the sequence number the kernel writes past
-  // the end of the common header.
+  // A queued frame has to reach the end of the result the kernel writes past
+  // the end of the common header, which is the timestamp.
   CHECK(NuiCameraRequestSize(kNuiCameraRequestQueueBuffer) ==
-        kNuiCameraFrameSequenceOffset + sizeof(uint32_t));
+        kNuiCameraFrameTimestampOffset + sizeof(uint64_t));
   // Anything the kernel only reads is sized by the common header.
   CHECK(NuiCameraRequestSize(kNuiCameraRequestConfigure) ==
         sizeof(NuiCameraRequest));
+}
+
+TEST_CASE("A queued frame's result sits where the NUI runtime reads it",
+          "[nui][camera]") {
+  // The runtime's frame processing reads the sequence number from +64 as the
+  // skeleton frame's dwFrameNumber and the timestamp from +72 as its
+  // liTimeStamp (0x82d2324c-0x82d2325c, docs/nui.md, request code 5).
+  CHECK(kNuiCameraFrameSequenceOffset == 64);
+  CHECK(kNuiCameraFrameTimestampOffset == 72);
+  // Both have to be inside the bytes the kernel checks are writable, when the
+  // request is queued and again when a frame is delivered into it.
+  CHECK(NuiCameraRequestSize(kNuiCameraRequestQueueBuffer) == 80);
+}
+
+TEST_CASE("A delivered frame's result is written big-endian and alone",
+          "[nui][camera]") {
+  // A block with a byte pattern everywhere, so that a stray write anywhere
+  // shows, and 16 bytes past the result for a write that runs over.
+  uint8_t block[96];
+  for (size_t i = 0; i < sizeof(block); ++i) {
+    block[i] = static_cast<uint8_t>(0xA0 + i);
+  }
+  uint8_t expected[sizeof(block)];
+  std::memcpy(expected, block, sizeof(block));
+  const uint8_t sequence_bytes[4] = {0x01, 0x02, 0x03, 0x04};
+  const uint8_t timestamp_bytes[8] = {0x11, 0x22, 0x33, 0x44,
+                                      0x55, 0x66, 0x77, 0x88};
+  std::memcpy(expected + 64, sequence_bytes, sizeof(sequence_bytes));
+  std::memcpy(expected + 72, timestamp_bytes, sizeof(timestamp_bytes));
+
+  WriteNuiCameraFrameResult(block, 0x01020304u, 0x1122334455667788ull);
+
+  // The sequence number at +64 and the timestamp at +72, most significant
+  // byte first; +0..+63, the word at +68 the runtime owns, and everything
+  // past +80 are as they were.
+  for (size_t i = 0; i < sizeof(block); ++i) {
+    CAPTURE(i);
+    CHECK(block[i] == expected[i]);
+  }
+}
+
+TEST_CASE("A frame is never stamped 0", "[nui][camera]") {
+  // A clock that reads 0 still gives a stamp the title counts as a new frame.
+  CHECK(NuiCameraFrameTimestampMillis(0) == 1);
+  // Anything else is the clock's own reading.
+  CHECK(NuiCameraFrameTimestampMillis(1) == 1);
+  CHECK(NuiCameraFrameTimestampMillis(33) == 33);
+  CHECK(NuiCameraFrameTimestampMillis(0xFFFFFFFFull) == 0xFFFFFFFFull);
+
+  // A clock that does not go backwards gives stamps that do not either.
+  uint64_t previous = 0;
+  for (uint64_t uptime_ms : {0ull, 0ull, 1ull, 2ull, 2ull, 35ull, 68ull}) {
+    CAPTURE(uptime_ms);
+    const uint64_t stamp = NuiCameraFrameTimestampMillis(uptime_ms);
+    CHECK(stamp != 0);
+    CHECK(stamp >= previous);
+    previous = stamp;
+  }
 }
 
 TEST_CASE("NuiPendingRequestQueue hands frames back oldest first",

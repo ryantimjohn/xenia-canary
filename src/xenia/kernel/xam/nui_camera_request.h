@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XAM_NUI_CAMERA_REQUEST_H_
 #define XENIA_KERNEL_XAM_NUI_CAMERA_REQUEST_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/base/memory.h"
 
 namespace xe {
 namespace kernel {
@@ -52,11 +54,41 @@ static_assert(sizeof(NuiCameraRequest) == 36, "Size matters");
 // arg0; the runtime builds it on its stack with nothing after those 8 bytes.
 constexpr uint32_t kNuiCameraQueryStateRequestSize = 8;
 
-// A queued frame request (code 5) carries the sequence number of the frame
-// that was delivered here, past the end of the common header. The runtime's
-// completion routine reads it from this offset and counts dropped frames from
-// the gaps.
+// A queued frame request (code 5) carries the result of the frame that was
+// delivered into it, past the end of the common header, in 16 bytes:
+//
+//   +64 u32 the frame's sequence number;
+//   +68 u32 not written by the kernel, so it keeps what the runtime left;
+//   +72 u64 the frame's timestamp, in milliseconds.
+//
+// The runtime's completion routine reads the sequence number and counts
+// dropped frames from the gaps. Its frame processing (0x82d2324c-0x82d2325c)
+// makes the sequence number the skeleton frame's dwFrameNumber and the
+// timestamp its liTimeStamp; the image frames take their timestamps from the
+// same word of their own blocks.
 constexpr uint32_t kNuiCameraFrameSequenceOffset = 64;
+constexpr uint32_t kNuiCameraFrameTimestampOffset = 72;
+
+// The timestamp a delivered frame carries, given the guest's uptime in
+// milliseconds. Only the differences between stamps matter to the title, but
+// a stamp of 0 is not one it can use: its avatar poser feeds a frame to its
+// avateering engine only when the stamp differs from the last one fed, which
+// starts at 0, and both it and the engine take a previous stamp of 0 to mean
+// that there was no previous frame (0x82b342cc, 0x82c0d6dc). So a clock that
+// reads 0 gives a stamp of 1.
+inline uint64_t NuiCameraFrameTimestampMillis(uint64_t guest_uptime_ms) {
+  return std::max<uint64_t>(guest_uptime_ms, 1);
+}
+
+// Writes the result of a delivered frame into a queued frame request, given
+// the host address of the block's first byte: the sequence number at +64 and
+// the timestamp at +72, both big-endian. Nothing else in the block changes.
+inline void WriteNuiCameraFrameResult(uint8_t* block, uint32_t sequence,
+                                      uint64_t timestamp_ms) {
+  xe::store_and_swap<uint32_t>(block + kNuiCameraFrameSequenceOffset, sequence);
+  xe::store_and_swap<uint64_t>(block + kNuiCameraFrameTimestampOffset,
+                               timestamp_ms);
+}
 
 // Image types a queued frame request (code 5) asks for.
 enum NuiCameraImageType : uint32_t {
@@ -263,7 +295,14 @@ inline uint32_t NuiCameraRequestSize(uint32_t code) {
     case kNuiCameraRequestQueryState:
       return kNuiCameraQueryStateRequestSize;
     case kNuiCameraRequestQueueBuffer:
-      return kNuiCameraFrameSequenceOffset + sizeof(uint32_t);
+      // Through the end of the frame's result, the timestamp. The runtime
+      // builds each block 8 bytes into a 128-byte descriptor (docs/nui.md,
+      // "Buffers and rings"), so there is room for it. The kernel sees only
+      // whether these bytes are writable, not where a block ends: a title
+      // whose block were shorter would be refused only where the bytes past
+      // its end are not writable, as with the 68 bytes checked before the
+      // timestamp was written.
+      return kNuiCameraFrameTimestampOffset + sizeof(uint64_t);
     case kNuiCameraRequestGetVersion:
       return static_cast<uint32_t>(sizeof(NuiCameraGetVersionRequest));
     case kNuiCameraRequestGetRawToDepthTable:

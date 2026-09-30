@@ -44,8 +44,10 @@ struct ISensor;
 // blocks for a second or so whether or not the head moves, and has been seen
 // to take over three beside the frame fetches, and the accelerometer sits on
 // the same device, so neither may hold up a depth frame. The pump starts the
-// tilt thread once the sensor is ready, never waits on it, and leaves it behind
-// if a call into the sensor stops returning.
+// tilt thread once the sensor is ready and a tilt call has asked for it, never
+// waits on it, and leaves it behind if a call into the sensor stops returning.
+// A title that makes no tilt call - any title but a Kinect one - never has the
+// motor or the accelerometer touched.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();
@@ -78,6 +80,13 @@ class KinectNuiSystem : public NuiSystem {
   bool GetGravityVector(float* xyz) override;
   bool IsTiltMotorMoving() override;
 
+ protected:
+  // Whether a tilt call has asked for the tilt thread (tilt_wanted_). Only a
+  // test needs it: without a sensor there is no thread to see start.
+  bool tilt_wanted() const {
+    return tilt_wanted_.load(std::memory_order_acquire);
+  }
+
  private:
   // How often the pump says that it is still alive, in frames.
   static constexpr uint64_t kFrameLogInterval = 300;
@@ -107,9 +116,10 @@ class KinectNuiSystem : public NuiSystem {
   void ReadTiltAngle();
 
   // Pump side of the tilt thread. StartTiltThread starts it once the sensor
-  // is ready, unless the motor is unavailable for the session or a stop has
-  // been asked for; it decides then whether the thread reads the
-  // accelerometer too. StopTiltThread stops it before the sensor closes,
+  // is ready and a tilt call has asked for it (tilt_wanted_), unless the
+  // motor is unavailable for the session or a stop has been asked for; it
+  // decides then whether the thread reads the accelerometer too, and logs
+  // the first start. StopTiltThread stops it before the sensor closes,
   // waiting at most 3 s for a call in flight and 1 s more for a thread taken
   // over between calls - well short of a motor command's 10 s due time,
   // because the pump's own join is bounded at 5 s, so a command still in
@@ -158,6 +168,10 @@ class KinectNuiSystem : public NuiSystem {
   // rest of the session.
   void TurnAccelerometerOff();
 
+  // Asks the pump for the tilt thread (tilt_wanted_). Every tilt call makes it
+  // first, whatever it goes on to answer.
+  void WantTiltThread() { tilt_wanted_.store(true, std::memory_order_release); }
+
   // Kinect10.dll, as an HMODULE. Kept opaque so that this header does not drag
   // <windows.h> into everything that creates a backend.
   void* library_ = nullptr;
@@ -197,6 +211,18 @@ class KinectNuiSystem : public NuiSystem {
   // requests - it was abandoned, or could not be started. Tilt requests are
   // then refused rather than left waiting.
   std::atomic<bool> tilt_motor_unavailable_ = {false};
+  // Set by the first tilt call - any of the four above, on whichever thread
+  // makes it, the depth preview's reading of the angle included - and never
+  // cleared. The pump starts the tilt thread once it is set and the sensor is
+  // ready, and again each time the sensor opens after that. The calls only
+  // ask: they run on the title's threads, and starting the thread, like
+  // watching it, is the pump's. Until the thread's first reading they answer
+  // as they do without an accelerometer, with the angle read when the sensor
+  // opened or the one the motor last accepted.
+  std::atomic<bool> tilt_wanted_ = {false};
+  // Whether the first start of the tilt thread has been logged. The pump's
+  // alone.
+  bool tilt_start_logged_ = false;
 
   // The tilt thread, and the event that gets it out of its wait between
   // readings. The thread object is the pump's alone.

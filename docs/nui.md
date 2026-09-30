@@ -579,8 +579,21 @@ elevation the title sets, rather than where it was last told to go.
   either answer is wrong, one line says so and the requested-angle model below
   stays for the session.
 * **Its own thread.** Everything the tilt motor does runs on `NUI Kinect
-  Tilt`, which the depth pump starts once the sensor is ready and depth is
-  flowing: the pump makes no motor call after the one
+  Tilt`. The depth pump starts it on the title's first tilt call -- the first
+  `XamNuiCameraTiltGetStatus`, `XamNuiCameraElevationGetAngle`,
+  `XamNuiCameraElevationSetAngle` or `XamNuiCameraRememberFloor` to find a
+  sensor present -- once the sensor is ready and depth is flowing, says so
+  once at Info (`NUI: tilt thread started on the title's first tilt call`),
+  and starts it again each time the sensor opens after that. A title that
+  makes no tilt call, which is any title but a Kinect one, never has the
+  motor or the accelerometer touched; the depth preview overlay, which shows
+  the angle, counts as a tilt call. The calls only ask, because they run on
+  the title's threads: starting the thread, like watching it, is the pump's.
+  Until the first reading they are answered as without an accelerometer
+  (below), from the angle read at open: Kinect Adventures' first status
+  poll, just before its first command (-25), gets a block made from that
+  angle, and the first reading follows once the thread has applied the
+  command. The pump makes no motor call after the one
   `NuiCameraElevationGetAngle` at open. The thread applies the title's tilt
   requests as they come -- it looks every 50 ms, and a command blocks it, not
   the depth frames, for the second or so the motor takes -- and reads the
@@ -628,7 +641,7 @@ elevation the title sets, rather than where it was last told to go.
   for the sensor's interface -- no `NuiCreateSensorByIndex` -- and leaves the
   requested-angle model: every question is answered with the angle the motor
   last accepted, and the block is synthesised from it. It is read each time
-  the sensor opens, and is the thing to reach for if an accelerometer read is
+  the thread starts, and is the thing to reach for if an accelerometer read is
   the call the Warning above names.
 * **The tilt loop.** A measured block settles the runtime's auto-tilt driver
   only when the head really is within 2 degrees of its target. The block's
@@ -2394,6 +2407,15 @@ the title; each is a place where the evidence runs out.
   command is in flight, and up to 1 s more if the thread then fails to leave,
   inside the pump's own 5 s bound. After a hang the sensor is not shut down at
   all (see the hang guard).
+* **Under `--nui=any` an attached sensor is opened for every title.** The
+  Kinect backend opens the depth stream as soon as the sensor is ready,
+  whatever is running: its frames are published whether anything reads them
+  or not, the angle is read once at open, `KinectInitialized` is set and the
+  guest is told that a sensor is ready. Only the tilt motor and the
+  accelerometer wait for a title to ask for them (see "Where the angle comes
+  from"). Opening the sensor on a title's first use instead is left open: a
+  title asks whether a sensor is present before it uses one, and opening one
+  takes seconds. `--nui=nop` keeps the sensor closed.
 * **On a replay, whether and when the player binds depends on the tilt.**
   Without `--nui_tilt_override`, the reported angle follows the title's own
   commands while the recording's pitch is fixed, so the bind comes and goes:

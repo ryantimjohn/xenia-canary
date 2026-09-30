@@ -247,15 +247,19 @@ void KinectNuiSystem::ReleaseRuntime() {
 
 void KinectNuiSystem::WorkerThreadMain() {
   while (worker_running_.load(std::memory_order_acquire)) {
-    if (!stream_handle_) {
-      if (!OpenSensor()) {
-        continue;
-      }
-      // Only now, with the sensor ready and depth flowing, are the tilt
-      // motor and the accelerometer touched, and then on a thread of their
-      // own: a motor command blocks for a second or so, and has been seen to
-      // take over three beside the frame fetches, which the depth frames
-      // cannot spare.
+    if (!stream_handle_ && !OpenSensor()) {
+      continue;
+    }
+
+    // Only with the sensor ready and depth flowing, and only once a tilt call
+    // has asked for them, are the tilt motor and the accelerometer touched,
+    // and then on a thread of their own: a motor command blocks for a second
+    // or so, and has been seen to take over three beside the frame fetches,
+    // which the depth frames cannot spare. A title that makes no tilt call
+    // never gets the thread. One that asked before the sensor was ready gets
+    // it as soon as the sensor is, and once asked for, it starts again each
+    // time the sensor opens.
+    if (!tilt_thread_ && tilt_wanted_.load(std::memory_order_acquire)) {
       StartTiltThread();
     }
 
@@ -379,7 +383,7 @@ bool KinectNuiSystem::OpenSensor() {
   // motor for rather than one read back from it - unless the accelerometer
   // can be read, in which case what it measures is reported instead. The
   // accelerometer is left alone here: the tilt thread reads it once the
-  // sensor is ready.
+  // sensor is ready and a tilt call has asked for it.
   ReadTiltAngle();
 
   SetDeviceStatus(DeviceStatus::kReady);
@@ -524,7 +528,7 @@ void KinectNuiSystem::StartTiltThread() {
     return;
   }
   // Whether this run of the thread reads the accelerometer, decided once each
-  // time the sensor opens. Off, the sensor's interface is never even asked
+  // time the thread starts. Off, the sensor's interface is never even asked
   // for, and the thread only applies tilt requests.
   tilt_reads_accelerometer_ = false;
   if (exports_->NuiCreateSensorByIndex &&
@@ -558,6 +562,12 @@ void KinectNuiSystem::StartTiltThread() {
     return;
   }
   tilt_thread_->set_name("NUI Kinect Tilt");
+  // Said once: a start after the sensor has closed and opened again is not
+  // the title's doing.
+  if (!tilt_start_logged_) {
+    tilt_start_logged_ = true;
+    XELOGI("NUI: tilt thread started on the title's first tilt call");
+  }
 }
 
 void KinectNuiSystem::StopTiltThread() {
@@ -968,6 +978,7 @@ void KinectNuiSystem::TurnAccelerometerOff() {
 }
 
 bool KinectNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
+  WantTiltThread();
   if (!out_degrees) {
     return false;
   }
@@ -994,6 +1005,7 @@ bool KinectNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
 }
 
 bool KinectNuiSystem::GetGravityVector(float* xyz) {
+  WantTiltThread();
   if (!xyz) {
     return false;
   }
@@ -1010,12 +1022,14 @@ bool KinectNuiSystem::GetGravityVector(float* xyz) {
 }
 
 bool KinectNuiSystem::IsTiltMotorMoving() {
+  WantTiltThread();
   return IsDevicePresent() &&
          !tilt_motor_unavailable_.load(std::memory_order_acquire) &&
          tilt_requests_.IsMoving();
 }
 
 bool KinectNuiSystem::SetTiltDegrees(int32_t degrees) {
+  WantTiltThread();
   if (!IsDevicePresent() || !cvars::nui_allow_tilt ||
       tilt_motor_unavailable_.load(std::memory_order_acquire)) {
     return false;

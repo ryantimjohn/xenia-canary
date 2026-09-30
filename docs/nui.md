@@ -70,7 +70,7 @@ The keep-alive result is not even stored. `NuiInitialize` (0x82d26c58):
      title uses; bit 0x40 selects 640x480 colour, bit 0x2/0x40 enable colour
      at all, bits 0x1/0x8 mean depth/player index and skeleton, 0x80000000 is
      audio) and `maxPlayers` (must be < 6, -1 means 5);
-   - `EtxProducerRegister` (unimplemented in xenia; result ignored);
+   - `EtxProducerRegister` (result ignored; see the export table);
    - `XamXStudioRequest(1, ...)` (X_E_FAIL in xenia, which is fine: success
      would route camera requests through XStudio playback instead);
    - `NtCreateEvent` for the worker's idle wait;
@@ -221,6 +221,7 @@ never again, because the answer marks all four values valid.
 | `XamShowNuiGamerCardUIForXUID(tracking_id, user_index, xuid, 0)` | 0x82aabac8 through 0x831af930, which adds `li r6, 0` (meaning unknown); `r5` is the XUID, loaded with `ld` from a pointer the caller holds | logs the four and returns success; there is no controller export to forward to. No run has called it. |
 | `XamReadBiometricData(u64 xuid, u32* stamp, void* data, u32* size, XAM_OVERLAPPED*)` | 0x82d34318, between 0x2A008 and 0x2A007 (see the message table) once a profile is signed in, and 0x82d329f8 on the enrolment path: the profile's XUID, a 0x32000-byte buffer with its size in and out, and no overlapped. Both callers treat any non-zero result as "no data" | xenia stores no biometric data: it logs the arguments at Debug and answers `X_ERROR_NOT_FOUND` (through the overlapped when one is given) without writing the outputs, so the runtime hands xam its one-byte placeholder with 0x2A007, as it did when the export was missing |
 | `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
+| `EtxProducerRegister(provider id, description, 3, 0, 64, registration block)` (xboxkrnl) | NuiInitialize (0x82d26630): a 16-byte provider id at 0x82017cf4, the runtime's event description at 0x8381e258 and the 64-byte block at `g+8424` (0x838985f8), which it zeroes just before; the result is ignored. The runtime's logging helper (0x82d27410) tests the enabled mask at `+8` of that block before every `EtxProducerLog` | logs the arguments at Debug and answers success without writing the block, so nothing is ever enabled and `EtxProducerLog` is never reached. `EtxProducerUnregister` is called only from the runtime's teardown (0x82d22a1c), which no run has reached, and is still missing |
 | `PsCamDeviceRequest(request)` | see below | camera transport |
 
 Exports the title imports but has not called in any run (`play_1` to `play_12`
@@ -2035,9 +2036,9 @@ history, and no line number here points into it.
 Errors and warnings are compared against a baseline run of the same recipe, not
 against zero. xenia prefixes error lines with `!>` (not `e>`), and the criterion
 everywhere in this document is **no new kind and no changed count** against the
-baseline. This replay carries 5 pre-existing error lines of 4 kinds -- two
+baseline. This replay carries 4 pre-existing error lines of 3 kinds -- two
 `ResolvePath(UPDATE:\) failed` from the guest's own update-directory probe and
-three `undefined extern call` lines -- and 8 warning lines of 6 kinds.
+two `undefined extern call` lines -- and 8 warning lines of 6 kinds.
 
 Reverse-engineering helpers live in the Kinect plan workspace
 (`.superpowers/sdd/.../xex_tools.py`, `ppcdis.py`, `stfs_list.py`) and are not

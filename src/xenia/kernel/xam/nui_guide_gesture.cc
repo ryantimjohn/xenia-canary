@@ -84,7 +84,7 @@ constexpr std::array<RuleName, 11> kRuleNames = {{
     {kNuiGuideRuleOtherArmOutOfBand, "other-arm-out-of-band"},
     {kNuiGuideRuleOtherArmAtRest, "other-arm-at-rest"},
     {kNuiGuideRuleOtherHandLowered, "other-hand-lowered"},
-    {kNuiGuideRuleHandStill, "hand-still"},
+    {kNuiGuideRuleArmStill, "arm-still"},
     {kNuiGuideRuleHipStill, "hip-still"},
 }};
 
@@ -142,6 +142,19 @@ bool IsArmTracked(const ArmJoints& arm, TrackingStates tracking_states) {
   return tracking_states[arm.shoulder] == kJointTracked &&
          tracking_states[arm.elbow] == kJointTracked &&
          tracking_states[arm.hand] == kJointTracked;
+}
+
+// Returns the angle between a and b, in degrees, or not a number when either
+// is too short to have a direction.
+float AngleBetween(const NuiGuideVector& a, const NuiGuideVector& b) {
+  const float length_a = Length(a);
+  const float length_b = Length(b);
+  if (!(length_a >= kMinimumLength && length_b >= kMinimumLength)) {
+    return kNotANumber;
+  }
+  const float cosine =
+      std::clamp(Dot(a, b) / (length_a * length_b), -1.0f, 1.0f);
+  return std::acos(cosine) * kDegreesPerRadian;
 }
 
 // Returns the angle between v and the unit vector axis, in degrees, or not a
@@ -455,18 +468,17 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
     trace.hold_broken = true;
   }
 
-  // While a hold is under way the hand, measured from its shoulder, and the
-  // hip centre must stay near where they were on its first frame. A frame on
-  // which either has gone further does not qualify, so a hand or a body that
-  // moves and stays moved ends the hold once the gap tolerance has gone by,
-  // the way an arm out of the band does. The comparisons fail for a distance
-  // that is not a number.
+  // While a hold is under way the arm's direction and the hip centre must
+  // stay near where they were on its first frame. A frame on which either has
+  // gone further does not qualify, so an arm or a body that moves and stays
+  // moved ends the hold once the gap tolerance has gone by, the way an arm out
+  // of the band does. The comparisons fail for a value that is not a number.
   if (arm.holding) {
     if (measurement.seen) {
-      trace.hand_moved = Length(Subtract(measurement.hand_from_shoulder,
-                                         arm.hold_hand_from_shoulder));
-      if (!(trace.hand_moved <= kMaximumHandMovement)) {
-        trace.failed |= kNuiGuideRuleHandStill;
+      trace.arm_turned_degrees = AngleBetween(measurement.hand_from_shoulder,
+                                              arm.hold_hand_from_shoulder);
+      if (!(trace.arm_turned_degrees <= kMaximumArmTurnDegrees)) {
+        trace.failed |= kNuiGuideRuleArmStill;
         qualifies = false;
       }
     }
@@ -488,7 +500,7 @@ bool NuiGuideGesture::AdvanceArm(ArmState& arm, ArmView view, bool qualifies,
       arm.hold_hand_from_shoulder = measurement.hand_from_shoulder;
       arm.hold_hip = measurement.hip;
       trace.hold_started = true;
-      trace.hand_moved = 0.0f;
+      trace.arm_turned_degrees = 0.0f;
       trace.hip_moved = 0.0f;
     }
     arm.last_qualified_us = timestamp_us;

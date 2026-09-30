@@ -208,6 +208,19 @@ TestSkeleton ArmOut(Side side, float angle_degrees,
   return skeleton;
 }
 
+// Returns the standing player with the left arm out at angle_degrees and its
+// hand reach_offset metres further from the shoulder, along the arm, than the
+// arm is long: the tracker's hand joint jitters so along an arm held still.
+TestSkeleton JitteredArm(float angle_degrees, float reach_offset) {
+  TestSkeleton skeleton = ArmOut(Side::kLeft, angle_degrees);
+  const NuiGuideVector shoulder = skeleton.joints[kShoulderLeft];
+  const NuiGuideVector reach =
+      Add(skeleton.joints[kHandLeft], Scale(shoulder, -1.0f));
+  skeleton.joints[kHandLeft] =
+      Add(shoulder, Scale(reach, (kArmLength + reach_offset) / kArmLength));
+  return skeleton;
+}
+
 // Returns the skeleton with every joint moved by offset, as when the player
 // steps.
 TestSkeleton Shifted(const TestSkeleton& skeleton,
@@ -747,10 +760,10 @@ TEST_CASE("The rest angle comes from the settings", "[nui][guide_gesture]") {
   CHECK(FiresWith(settings, skeleton));
 }
 
-TEST_CASE("A hand that moves too far in a hold breaks it and starts again",
+TEST_CASE("An arm that turns too far in a hold breaks it and starts again",
           "[nui][guide_gesture]") {
-  // Raised from 40 to 55 degrees, the hand moves 0.14 m, more than the
-  // 0.10 m allowed; both angles are in the band.
+  // Raised from 40 to 55 degrees, the arm turns 15 degrees, more than the 10
+  // allowed; both angles are in the band.
   const TestSkeleton first = ArmOut(Side::kLeft, 40.0f);
   const TestSkeleton moved = ArmOut(Side::kLeft, 55.0f);
   constexpr uint64_t kMoveUs = 510000;
@@ -762,20 +775,19 @@ TEST_CASE("A hand that moves too far in a hold breaks it and starts again",
   // tolerance.
   REQUIRE_FALSE(Feed(gesture, moved, kMoveUs));
   CHECK(left.in_band);
-  CHECK(left.failed == kNuiGuideRuleHandStill);
-  CHECK(left.hand_moved > NuiGuideGesture::kMaximumHandMovement);
-  CHECK(left.hand_moved ==
-        Approx(2.0f * kArmLength * std::sin(Radians(7.5f))).margin(0.001f));
+  CHECK(left.failed == kNuiGuideRuleArmStill);
+  CHECK(left.arm_turned_degrees > NuiGuideGesture::kMaximumArmTurnDegrees);
+  CHECK(left.arm_turned_degrees == Approx(15.0f).margin(0.01f));
   CHECK(left.holding);
 
-  // Then it ends, and the same frame starts a hold from where the hand is.
+  // Then it ends, and the same frame starts a hold from where the arm is.
   const uint64_t restart_us =
       FirstFrameAfterGap(kMoveUs, LastFrameBefore(kMoveUs));
   REQUIRE(FireTimes(gesture, moved, kMoveUs + kFrameUs, restart_us).empty());
   REQUIRE_FALSE(Feed(gesture, moved, restart_us));
   CHECK(left.hold_broken);
   CHECK(left.hold_started);
-  CHECK(left.hand_moved == 0.0f);
+  CHECK(left.arm_turned_degrees == 0.0f);
   CHECK(left.failed == 0);
 
   const std::vector<uint64_t> fire_times = FireTimes(
@@ -784,14 +796,14 @@ TEST_CASE("A hand that moves too far in a hold breaks it and starts again",
   CHECK(FiredOnTime(fire_times[0], restart_us));
 }
 
-TEST_CASE("A hand that moves a little, or briefly, keeps the hold",
+TEST_CASE("An arm that turns a little, or briefly, keeps the hold",
           "[nui][guide_gesture]") {
   constexpr uint64_t kMoveUs = 510000;
   NuiGuideGesture gesture(DefaultSettings());
   REQUIRE(FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), 0, kMoveUs).empty());
 
   SECTION("A little") {
-    // From 45 to 50 degrees the hand moves 0.05 m.
+    // From 45 to 50 degrees the arm turns 5 degrees.
     const std::vector<uint64_t> fire_times =
         FireTimes(gesture, ArmOut(Side::kLeft, 50.0f), kMoveUs, 3 * kHoldUs);
     REQUIRE(fire_times.size() == 1);
@@ -799,7 +811,7 @@ TEST_CASE("A hand that moves a little, or briefly, keeps the hold",
   }
 
   SECTION("Too far, and back within the gap tolerance") {
-    // At 57 degrees the hand is 0.115 m away, for 100 ms.
+    // At 57 degrees the arm has turned 12 degrees, for 100 ms.
     constexpr uint64_t kBackUs = kMoveUs + 100000;
     CHECK(FireTimes(gesture, ArmOut(Side::kLeft, 57.0f), kMoveUs, kBackUs)
               .empty());
@@ -810,7 +822,7 @@ TEST_CASE("A hand that moves a little, or briefly, keeps the hold",
   }
 }
 
-TEST_CASE("A hand that keeps moving never completes the hold",
+TEST_CASE("An arm that keeps turning never completes the hold",
           "[nui][guide_gesture]") {
   // The arm rises steadily from 31 to 59 degrees over 1.9 s, in the band all
   // the way; held still that long, it would have fired.
@@ -825,8 +837,8 @@ TEST_CASE("A hand that keeps moving never completes the hold",
 
 TEST_CASE("A hip that moves too far in a hold breaks it",
           "[nui][guide_gesture]") {
-  // A step of 0.2 m moves the hip past the 0.15 m allowed; the arm, measured
-  // from its shoulder, stays where it was.
+  // A step of 0.2 m moves the hip past the 0.15 m allowed; the arm keeps its
+  // direction.
   const TestSkeleton first = ArmOut(Side::kLeft, 45.0f);
   const TestSkeleton stepped = Shifted(first, {0.2f, 0.0f, 0.0f});
   constexpr uint64_t kStepUs = 510000;
@@ -836,7 +848,7 @@ TEST_CASE("A hip that moves too far in a hold breaks it",
 
   REQUIRE_FALSE(Feed(gesture, stepped, kStepUs));
   CHECK(left.failed == kNuiGuideRuleHipStill);
-  CHECK(left.hand_moved == Approx(0.0f).margin(0.0001f));
+  CHECK(left.arm_turned_degrees == Approx(0.0f).margin(0.1f));
   CHECK(left.hip_moved == Approx(0.2f).margin(0.0001f));
 
   const uint64_t restart_us =
@@ -848,10 +860,39 @@ TEST_CASE("A hip that moves too far in a hold breaks it",
   CHECK(FiredOnTime(fire_times[0], restart_us));
 }
 
-TEST_CASE("A small step keeps the hold: the hand is measured from its shoulder",
+TEST_CASE("A still arm whose hand joint jitters keeps the hold",
           "[nui][guide_gesture]") {
-  // A step of 0.12 m is inside the hip's limit; the hand moves as far, which
-  // would be past its own limit if it were not measured from its shoulder.
+  // On the user's recording the tracker's hand joint jumps 0.05-0.17 m from
+  // one frame to the next along an arm whose angle changes by less than a
+  // degree. Here the hold's first frame is one of those outliers, 0.09 m
+  // further out than the frames after it, which scatter 0.02-0.08 m short of
+  // the arm's length.
+  constexpr std::array<float, 6> kReachOffsets = {-0.03f, -0.06f, -0.02f,
+                                                  -0.08f, -0.04f, -0.07f};
+  constexpr std::array<float, 6> kAngleOffsets = {-0.3f, 0.2f,  -0.4f,
+                                                  0.1f,  -0.2f, 0.3f};
+  NuiGuideGesture gesture(DefaultSettings());
+  std::vector<uint64_t> fire_times;
+  if (Feed(gesture, JitteredArm(45.4f, 0.09f), 0)) {
+    fire_times.push_back(0);
+  }
+  size_t i = 0;
+  for (uint64_t t = kFrameUs; t < 3 * kHoldUs; t += kFrameUs, ++i) {
+    const TestSkeleton skeleton =
+        JitteredArm(45.0f + kAngleOffsets[i % kAngleOffsets.size()],
+                    kReachOffsets[i % kReachOffsets.size()]);
+    if (Feed(gesture, skeleton, t)) {
+      fire_times.push_back(t);
+    }
+  }
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
+}
+
+TEST_CASE("A small step keeps the hold: it does not turn the arm",
+          "[nui][guide_gesture]") {
+  // A step of 0.12 m is inside the hip's limit, and moves the hand as far
+  // without turning the arm.
   const TestSkeleton first = ArmOut(Side::kLeft, 45.0f);
   constexpr uint64_t kStepUs = 510000;
   NuiGuideGesture gesture(DefaultSettings());
@@ -1078,8 +1119,8 @@ TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
         "sideways,tracked,other-arm-out-of-band");
   CHECK(FormatNuiGuideRules(kNuiGuideRuleHipStill | kNuiGuideRuleArm |
                             kNuiGuideRuleOtherArmAtRest |
-                            kNuiGuideRuleHandStill) ==
-        "arm,other-arm-at-rest,hand-still,hip-still");
+                            kNuiGuideRuleArmStill) ==
+        "arm,other-arm-at-rest,arm-still,hip-still");
 }
 
 TEST_CASE("The trace reports the numbers the rules read",
@@ -1112,7 +1153,7 @@ TEST_CASE("The trace reports the numbers the rules read",
   CHECK(left.holding);
   CHECK(left.held_us == 0);
   CHECK(left.armed);
-  CHECK(left.hand_moved == 0.0f);
+  CHECK(left.arm_turned_degrees == 0.0f);
   CHECK(left.hip_moved == 0.0f);
 
   // The right arm points straight down, so it has no heading, and is not the
@@ -1131,7 +1172,7 @@ TEST_CASE("The trace reports the numbers the rules read",
          kNuiGuideRuleOtherHandLowered));
   CHECK_FALSE(right.hold_started);
   CHECK_FALSE(right.holding);
-  CHECK(std::isnan(right.hand_moved));
+  CHECK(std::isnan(right.arm_turned_degrees));
   CHECK(std::isnan(right.hip_moved));
 }
 
@@ -1243,24 +1284,23 @@ TEST_CASE("The trace says when a hold breaks", "[nui][guide_gesture]") {
   CHECK(breaks == 1);
 }
 
-TEST_CASE("The trace measures how far the hand and the hip move in a hold",
+TEST_CASE("The trace measures how far the arm turns and the hip moves",
           "[nui][guide_gesture]") {
   NuiGuideGesture gesture(DefaultSettings());
   const NuiGuideArmTrace& left = gesture.last_trace().arms[0];
   REQUIRE_FALSE(Feed(gesture, ArmOut(Side::kLeft, 45.0f), 0));
 
-  // Raised to 50 degrees, the hand moves along a chord of the arm's circle.
+  // Raised to 50 degrees, the arm has turned 5 degrees.
   REQUIRE_FALSE(Feed(gesture, ArmOut(Side::kLeft, 50.0f), kFrameUs));
-  const float chord = 2.0f * kArmLength * std::sin(Radians(2.5f));
   CHECK(left.holding);
-  CHECK(left.hand_moved == Approx(chord).margin(0.001f));
+  CHECK(left.arm_turned_degrees == Approx(5.0f).margin(0.01f));
   CHECK(left.hip_moved == Approx(0.0f).margin(0.0001f));
 
-  // A step moves the hip, but the hand is measured from its shoulder.
+  // A step moves the hip but does not turn the arm.
   REQUIRE_FALSE(Feed(gesture,
                      Shifted(ArmOut(Side::kLeft, 45.0f), {0.05f, 0.0f, 0.02f}),
                      2 * kFrameUs));
-  CHECK(left.hand_moved == Approx(0.0f).margin(0.0001f));
+  CHECK(left.arm_turned_degrees == Approx(0.0f).margin(0.1f));
   CHECK(left.hip_moved ==
         Approx(std::sqrt(0.05f * 0.05f + 0.02f * 0.02f)).margin(0.0001f));
 }

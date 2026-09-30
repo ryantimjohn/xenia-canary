@@ -66,9 +66,9 @@ enum NuiGuideRule : uint32_t {
   kNuiGuideRuleOtherArmAtRest = 1u << 7,
   // The other hand is lower than the hip centre.
   kNuiGuideRuleOtherHandLowered = 1u << 8,
-  // While a hold is under way, the hand has stayed near where it was, relative
-  // to its shoulder, on the hold's first frame.
-  kNuiGuideRuleHandStill = 1u << 9,
+  // While a hold is under way, the arm has kept its direction, shoulder to
+  // hand, near the one it had on the hold's first frame.
+  kNuiGuideRuleArmStill = 1u << 9,
   // While a hold is under way, the hip centre has stayed near where it was on
   // the hold's first frame.
   kNuiGuideRuleHipStill = 1u << 10,
@@ -104,7 +104,7 @@ struct NuiGuideArmMeasurement {
   // An arm that points straight down has no heading, and this is then not a
   // number.
   float sideways = 0.0f;
-  // Where the hand is, relative to its own shoulder.
+  // Where the hand is, relative to its own shoulder: the arm's direction.
   NuiGuideVector hand_from_shoulder = {};
   // The other arm's shoulder-to-hand angle from straight down, measured when
   // the other shoulder and the other hand are tracked or inferred.
@@ -143,10 +143,11 @@ struct NuiGuideArmTrace {
   // completion until the arm has been seen out of the band for longer than
   // the gap tolerance.
   bool armed = true;
-  // While a hold is under way, how far the hand, measured from its shoulder,
-  // and the hip centre are from where they were on the hold's first frame.
-  // Each is not a number when there is no hold or the frame does not show it.
-  float hand_moved = std::numeric_limits<float>::quiet_NaN();
+  // While a hold is under way, how far the arm's direction, shoulder to hand,
+  // has turned from the one it had on the hold's first frame, in degrees, and
+  // how far the hip centre is from where it was then. Each is not a number
+  // when there is no hold or the frame does not show it.
+  float arm_turned_degrees = std::numeric_limits<float>::quiet_NaN();
   float hip_moved = std::numeric_limits<float>::quiet_NaN();
 };
 
@@ -220,9 +221,9 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // other's hold. It is pure and deterministic: it reads no clock or cvar and
 // logs nothing; the caller passes the time and the thresholds, and may log
 // what each call measured, which last_trace() holds. The positions are in
-// metres, as a NUI skeleton's are: the stillness rules are distances, and the
-// others angles and ratios. A joint counts as tracked only in state 2; state 1
-// is inferred and state 0 not tracked.
+// metres, as a NUI skeleton's are: the hip's stillness rule is a distance, and
+// the others are angles and ratios. A joint counts as tracked only in state 2;
+// state 1 is inferred and state 0 not tracked.
 //
 // An arm is in the gesture's band on a frame when all of these hold:
 // - The shoulder-to-hand vector's angle from the gravity axis, that is from
@@ -249,11 +250,14 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 //   of them tracked or inferred. This keeps a hand raised to steer a cursor
 //   from being taken for the gesture, and the rule before it keeps both arms
 //   held out together from completing it with each arm in turn.
-// - While a hold is under way, the arm is still: the hand, measured from its
-//   shoulder, is within kMaximumHandMovement of where it was on the hold's
+// - While a hold is under way, the arm is still: its direction, shoulder to
+//   hand, is within kMaximumArmTurnDegrees of the one it had on the hold's
 //   first frame, and the hip centre within kMaximumHipMovement of where it
 //   was. A player moving through a game can hold an arm the way the gesture
 //   does for a moment, but seldom keeps it and the body still for a second.
+//   The arm's direction is measured rather than the hand's position, because
+//   the tracker's arm joints jitter in length: along a still arm the hand
+//   can jump by as much as 0.25 m from one frame to the next.
 //
 // An arm completes the gesture once its frames have qualified for hold_us with
 // no stretch longer than gap_us of missing or non-qualifying frames; a longer
@@ -277,9 +281,10 @@ class NuiGuideGesture {
   // Seen from above, the sideways part of the arm must be at least this
   // fraction of its whole horizontal part: 0.5 is cos 60 degrees.
   static constexpr float kMinimumSidewaysFraction = 0.5f;
-  // While a hold is under way, the hand, measured from its shoulder, must stay
-  // within this many metres of where it was on the hold's first frame.
-  static constexpr float kMaximumHandMovement = 0.10f;
+  // While a hold is under way, the arm's direction, shoulder to hand, must
+  // stay within this many degrees of the one it had on the hold's first frame:
+  // 0.10 m at the hand of a 0.55 m arm.
+  static constexpr float kMaximumArmTurnDegrees = 10.0f;
   // While a hold is under way, the hip centre must stay within this many
   // metres of where it was on the hold's first frame.
   static constexpr float kMaximumHipMovement = 0.15f;

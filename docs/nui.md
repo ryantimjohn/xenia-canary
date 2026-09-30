@@ -235,8 +235,11 @@ result is that it played well.
 **Reflex Ridge needs a title patch.** Its `MiniObstaclePawn` never reaches the
 stand-in. `ReinitializeCharacterModel` (0x82b63a48) takes the stand-in branch at
 the `beq` at 0x82B63F18 only while avatar metadata is unset. Otherwise it
-requests `LoadAvatar`, which always fails because `XamAvatarGetAssets` always
-fails; `LoadAvatarComplete` installs no mesh on failure. The other games set
+requests `LoadAvatar`, which always fails on the title's overlapped
+`XamAvatarGetAssets` path: the export returns `X_ERROR_IO_PENDING` and completes
+the request with `X_ERROR_FUNCTION_FAILED` / `X_E_FAIL`. Without an overlapped,
+the export returns `X_STATUS_SUCCESS`, but supplies no assets.
+`LoadAvatarComplete` installs no mesh on failure. The other games set
 their avatar template in `PreBeginPlay` or `PostBeginPlay`, before possession
 sets metadata. Reflex Ridge sets it later, in
 `MiniObstaclePlayerPlatform.AttachToPlatform`. Without a mesh, the pawn tick
@@ -1881,7 +1884,9 @@ tracker reports no player at all.
    `XamAvatarManifestGetBodyType`, `XamAvatarSetCustomAsset`,
    `XamAvatarGetMetadataRandom`, `XamAvatarGetMetadataSignedOutProfile` and
    `XamAvatarGetMetadataSignedOutProfileCount`. xenia supplies no system avatar
-   assets; `GetAssetsResultSize` returns zeros and `GetAssets` fails. Console
+   assets; `GetAssetsResultSize` returns zeros and the title's overlapped
+   `GetAssets` request completes with failure, while a call without an
+   overlapped returns success without supplying assets. Console
    packages supplied by their owner, or independently created assets in the
    required format, would need a separate implementation.
 7. **Backend lifetime and recording format.** Can sensor opening be deferred

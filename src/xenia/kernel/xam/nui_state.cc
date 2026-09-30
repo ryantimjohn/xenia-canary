@@ -740,9 +740,11 @@ bool NuiState::UpdateGuideFromFrame(const NuiMsg2B002& guest_frame,
       guide_gesture_ =
           std::make_unique<NuiGuideGesture>(NuiGuideGestureSettingsFromCvars());
     }
-    // The recogniser times holds with the host's clock. The frame's own
-    // timestamp (+2736) is the one the kernel stamped its depth frame with,
-    // the guest's uptime in milliseconds (NuiCamera::FeedDepthFrame).
+    // The recogniser times holds with the host's clock. It predates the
+    // kernel's frame stamp, and its hold and gap timing was tuned and tested
+    // against that clock, so it stays there: the frame's own timestamp
+    // (+2736, the guest's uptime in milliseconds that
+    // NuiCamera::FeedDepthFrame writes) has not been tried in its place.
     result = AdvanceNuiGuide(guide_session_,
                              recognise ? guide_gesture_.get() : nullptr,
                              guide_frame_, NowUs());

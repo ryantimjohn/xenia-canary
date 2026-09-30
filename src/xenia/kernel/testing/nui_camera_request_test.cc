@@ -179,7 +179,7 @@ TEST_CASE("A delivered frame's result is written big-endian and alone",
   // past +80 are as they were.
   for (size_t i = 0; i < sizeof(block); ++i) {
     CAPTURE(i);
-    CHECK(block[i] == expected[i]);
+    CHECK(static_cast<int>(block[i]) == static_cast<int>(expected[i]));
   }
 }
 

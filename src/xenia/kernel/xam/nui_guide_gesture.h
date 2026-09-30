@@ -262,15 +262,15 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // An arm completes the gesture once its frames have qualified for hold_us with
 // no stretch longer than gap_us of missing or non-qualifying frames; a longer
 // stretch ends the hold, and the next qualifying frame starts a new one, from
-// wherever the hand and the hip then are. So a hand that moves and stays
-// moved starts the hold again. After completing, the arm cannot complete
-// again until it has been seen out of the band for longer than gap_us, counted
-// from the first frame that showed it out, with inferred joints good enough to
-// see it by. A frame that shows the arm in the band, even on inferred joints,
-// ends that count; frames that do not show the arm and frames missing from the
-// feed neither end the count nor re-arm the arm. So holding the pose on
-// through a tracking flicker or a pause in the feed, or raising the other hand,
-// does not re-arm it.
+// wherever the arm's direction and the hip then are. So an arm that turns and
+// stays turned, or a hip that moves and stays moved, starts the hold again.
+// After completing, the arm cannot complete again until it has been seen out
+// of the band for longer than gap_us, counted from the first frame that showed
+// it out, with inferred joints good enough to see it by. A frame that shows
+// the arm in the band, even on inferred joints, ends that count; frames that
+// do not show the arm and frames missing from the feed neither end the count
+// nor re-arm the arm. So holding the pose on through a tracking flicker or a
+// pause in the feed, or raising the other hand, does not re-arm it.
 //
 // Not thread-safe; the caller serialises the calls.
 class NuiGuideGesture {

@@ -887,7 +887,7 @@ is made.
 | 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration" |
 | 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32, in microseconds | timing parameters, multiplied by 50 into `g+1160..g+1212` in order (0x82d20d90-0x82d20e34). **Only `+36` (`g+1192`) is ever tested**, and a zero there skips the tail of the state-4 configuration and with it code 15 (0x82d24118), the whole body of the per-frame graphics callback (0x82d259e0), the exposure scheduler (0x82d21580) and a branch of the colour completion (0x82d24b38). The kernel answers `+36` with 33,333 - one 30 Hz frame, x50 = 1,666,650 ticks, the runtime's own hard-coded modulus at 0x82d241f0 - and zero everywhere else: on those four paths every division is by a constant (10, 50, or that 1,666,666), so no other value is a divisor, a modulus or a loop count. `+20` and `+40` are read nowhere; `+4` and `+24` head two four-value groups, one per stream, that the scheduler walks in its two passes. |
 | 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}`; `+28` is code-25 `+4` and `+36` is code-25 `+24`, each multiplied by 50 and divided by 50 again (0x82d214c4-0x82d214d4), so both are zero as long as the kernel answers only code-25 `+36`. `+24` is 2 from the configuration | set timing; last step of the state-4 configuration (0x82d24268) and also sent by the exposure scheduler (0x82d21f38). Nothing acts on the values; the kernel completes it asynchronously, which is what clears the runtime's "a timing change is in flight" flag `g+1452` |
-| 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`, where the frame's 16-byte result goes: `+64 u32` sequence number, `+68 u32` the kernel does not write, `+72 u64` timestamp; `+92` buffer again, `+96` offset of the slot in the ring. The block is 8 bytes into a 128-byte descriptor (see "Buffers and rings") | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and its timestamp to `request+72`, and call `completion(request, 0, bytes)`. The frame processing (0x82d22ef0) makes `+64` the skeleton frame's `dwFrameNumber` and `+72` its `liTimeStamp` (0x82d2324c-0x82d2325c), and the image frames take their timestamps from the same word. xenia writes the guest's uptime in **milliseconds**, big-endian and never 0, into depth and colour frames alike, and leaves `+68` as the runtime left it (`WriteNuiCameraFrameResult`, `nui_camera_request.h`); it checks that the 80 bytes through the timestamp are writable when the request is queued and again when a frame is delivered. The unit is inferred from what the title does with it, and a stamp that never changes keeps the avatar's limbs still (see "The avatar"). `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
+| 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`, where the frame's 16-byte result goes: `+64 u32` sequence number, `+68 u32` the kernel does not write, `+72 u64` timestamp; `+92` buffer again, `+96` offset of the slot in the ring. The block is 8 bytes into a 128-byte descriptor (see "Buffers and rings") | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and its timestamp to `request+72`, and call `completion(request, 0, bytes)`. The frame processing (0x82d22ef0) makes `+64` the skeleton frame's `dwFrameNumber` and `+72` its `liTimeStamp` (0x82d2324c-0x82d2325c), and the image frames take their timestamps from the same word. xenia writes the guest's uptime in **milliseconds**, big-endian and never 0, into depth and colour frames alike, and leaves `+68` as the runtime left it (`WriteNuiCameraFrameResult`, `nui_camera_request.h`); it checks that the 80 bytes through the timestamp are writable when the request is queued, and the 16-byte result area (and the frame buffer) again when a frame is delivered. The unit is inferred from what the title does with it, and a stamp that never changes keeps the avatar's limbs still (see "The avatar"). `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
 | 30 | 0x82d24598 | `{30, buffer, 0x67200, buffer, &out}` with `out = 0x96000` | unpack a packed 11-bit frame in place; success and `out == 0x96000` clears the packed flag |
 | 2 | 0x82d242c8 | ~0x30 bytes | stop after device states 6/7 |
 | anything else | no run has produced one | -- | answered `X_STATUS_NOT_SUPPORTED` (0xC00000BB) with a device present, and `X_STATUS_DEVICE_NOT_CONNECTED` without one like every other non-zero code. Not `DEVICE_NOT_CONNECTED` while a device is there: the runtime maps that status to "camera went away" (above), so a request code xenia has not learned yet would tell the runtime its sensor had vanished. |
@@ -1389,9 +1389,9 @@ What to tell a user setting one up, then:
   the session ended early because the Kinect Guide opened by accident (see
   "The Kinect Guide"). In session 14 (the flag on) the raft steered and
   jumped with the player too, but the avatar never moved its arms and 20,000
-  Leaks ignored the hands, until xenia stamped the camera frames with their
-  time. "The avatar" below says why the flag matters and how the stamp moves
-  the limbs.
+  Leaks ignored the hands. On replays with the frames stamped the wrists now
+  reach the leaks (see "The avatar" below for why the flag matters and how the
+  stamp moves the limbs); a live game has not been tried.
 * **Sign a profile in if you want to save.** The title saves only to a
   signed-in profile: create or pick one in xenia's Profiles menu, and the game
   then picks the hard drive by itself (`XamShowNuiDeviceSelectorUI`, which
@@ -1461,15 +1461,21 @@ apart on a replay, which feeds 30 frames a second. The title processes fewer
 skeleton frames than that, so between the frames it sees the stamp advances
 about 51 ms in the menus and 83 ms in the leak game (medians). Over 20,000
 Leaks on replays of `play_14.xdepth` **[measured]** (without the stamp, four
-replays: the wrists from three and the fade weight from one; with it, seven):
+replays: one gives the fade weight, the wrists and the 9 touches on e01, two
+give the wrists and the 22 and 2 touches on e03, and the fourth gives only the
+0 touches on e01; with it, seven):
 
-| over the leak level | without the stamp | with it |
+| over the first leak level of each replay | without the stamp | with it |
 |---|---|---|
 | the engine's fade-to-bind-pose weight | 0.3 in every sample | 0 in 84-88 % of samples |
 | spread (sd) of the separation of the two wrists, mesh units (x, y, z) | (0.4-1.2, 0.7-1.4, 1.6-2.0) | (8.2-9.2, 16.8-18.9, 19.6-20.9) |
 | that spread as a share of the NUI hands' spread, at 88 mesh units per metre | 0.03-0.10 | 0.58-0.73 |
 | correlation of the wrists' separation with the NUI hands', per axis | 0.12 or less | 0.41-0.75 |
 | samples with a wrist in the leak pawn's touching list, per replay | 2-22 on level e03, 0 and 9 on e01 | 33-68 on e03, 17 on e01 |
+
+One stamped replay went on from e01 to a second leak level, e02. Over its 112
+samples the share was 0.53-0.59 and the correlation 0.29 on one axis (0.46 and
+0.75 on the other two), the weakest correlation measured with the stamp.
 
 The replay picks the leak game's level e01, the one played in session 14, or
 e03, apparently at random. On the stamped replay that reached e01, a wrist
@@ -1612,7 +1618,11 @@ keeps every accidental hold under 0.6 s, and the hip rule stops them.
 The other thresholds are constants of `NuiGuideGesture`: the 0.9 extension
 (`kMinimumExtension`), the 60-degree heading (`kMinimumSidewaysFraction`, its
 cosine) and the stillness limits, 10 degrees for the arm's direction and
-0.15 m for the hip (`kMaximumArmTurnDegrees`, `kMaximumHipMovement`).
+0.15 m for the hip (`kMaximumArmTurnDegrees`, `kMaximumHipMovement`). On
+`user_record_1` the holds that completed turned the arm by at most 7.6 degrees
+against the limit of 10, at the second opening (the first opening turned 5.6
+and the close 3.4), so the smallest margin is 2.4 degrees. A deliberate hold
+that turns past the limit costs one restart of the hold, not a miss.
 
 **The trace.** With `--nui_log_messages=true` and Debug logging
 (`--log_level=3`), xam logs what the recogniser measured: one line for each

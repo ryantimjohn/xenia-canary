@@ -356,12 +356,11 @@ DECLARE_XAM_EXPORT1(XamNuiCameraRememberFloor, kNone, kStub);
 // 0x82D2D150, so the export takes one argument and taking none read the
 // title's callback pointer as nothing at all. The channel runs the other way -
 // xam calls the title when something outside it moves the sensor - so xenia,
-// which never moves a sensor behind the title's back, records the registration
-// and never invokes it.
+// which never moves a sensor behind the title's back, logs the registration
+// and neither keeps the address nor invokes it.
 dword_result_t XamNuiCameraTiltSetCallback_entry(dword_t callback) {
   LogNuiCall("NUI: XamNuiCameraTiltSetCallback({:08X})", callback.value());
 
-  nui_state()->set_tilt_callback(callback);
   return nui_state()->IsDevicePresent() ? X_ERROR_SUCCESS
                                         : X_E_DEVICE_NOT_CONNECTED;
 }

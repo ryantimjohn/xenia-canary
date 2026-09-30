@@ -145,7 +145,7 @@ constexpr uint32_t kNuiTiltStatusSignature = 0x58745373;
 // The tilt-status block, as the runtime's auto-tilt driver at 0x82d2dd3c uses
 // it. The caller fills in the first two fields; xam writes the whole 0x50
 // bytes back and re-stamps those two with the same constants, so the caller
-// sees the values it wrote (FillNuiTiltStatus in nui_tilt_status.h). The
+// sees the values it wrote (FillNuiTiltStatusLegs in nui_tilt_status.h). The
 // runtime reads everything from +0x20 on back out: the three accelerometer
 // longs and the flags word say where the sensor is now, and the tail from
 // +0x30 hands back the floor the title last gave XamNuiCameraRememberFloor,

@@ -187,7 +187,6 @@ void NuiState::OnTitleTerminated() {
   st_version_build_.store(0, std::memory_order_relaxed);
   engaged_tracking_id_.store(0, std::memory_order_relaxed);
   identity_callback_.store(0, std::memory_order_relaxed);
-  tilt_callback_.store(0, std::memory_order_relaxed);
   hud_initialized_.store(false, std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> lock(remembered_floor_mutex_);

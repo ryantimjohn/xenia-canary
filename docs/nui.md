@@ -204,7 +204,7 @@ never again, because the answer marks all four values valid.
 | `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The title only looks at bits 0x2 and 0x4 of `status` (see below), which xenia never sets, so the call can land before or after the sensor becomes ready with the same outcome. |
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see startup | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header); every failure is `X_ERROR_FILE_NOT_FOUND` -- a path that does not resolve, a root that is already in use, a missing root name or path, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a directory, or a copy that could not be staged (`xam_content.cc:554-617`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
-| `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, keeps it in `NuiState` (`tilt_callback()`) and logs it under `nui_log_messages`, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
+| `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, logs it under `nui_log_messages` without keeping it, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
 | `XamNuiCameraTiltGetStatus(X_NUI_TILT_STATUS* block)` | 0x82d2d4b8 and the auto-tilt driver's poll at 0x82d2dd3c; the block is 0x50 bytes with `+0 = 0x50` and `+4 = 'XtSs'` (0x58745373) written by the caller before the call | fills the block with the host sensor's own accelerometer reading when the Kinect backend has one, and otherwise with an accelerometer synthesised from the reported tilt angle; the flags word says the motor is moving while a tilt is in progress; the tail (`+0x30..+0x4C`) hands back the floor the title last gave `XamNuiCameraRememberFloor`, with the accelerometer legs of that moment, once there is one, and is zero before; the caller's size and signature are kept (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without one or when the angle cannot be read, in which case nothing is written |
 | `XamNuiCameraTiltReportStatus(id, block)` | see message table | routed into `NuiState::DispatchNuiMessage` |
 | `XamNuiCameraElevationGetAngle(LONG* angle_degrees, DWORD* status_flags)` | the runtime's tilt driver (0x82d2cd4c) through the forwarder 0x82d2c648, and the title's engagement state machine every frame (0x82a5f85c, 0x82a596ac, 0x82a5fbd0) | on success writes the host sensor's angle to the **first** argument and the tilt status word to the **second** (see below); `X_ERROR_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without, in which case neither is written. Either pointer may be null. |
@@ -352,13 +352,13 @@ xenia therefore never blanks the block. It fills it one of two ways
 (`src/xenia/kernel/xam/nui_tilt_status.h`), always keeping the caller's size
 and signature:
 
-* **From the sensor's measured accelerometer** (`FillNuiTiltStatusFromGravity`)
+* **From the sensor's measured accelerometer** (`NuiTiltStatusLegsFromGravity`)
   whenever the Kinect backend has a reading (see "Where the angle comes from"
   below): `accel_y = round(981 * -y)` and
   `accel_z = round(981 * kAccelerometerElevationSign * z)` for the host
   reading `(x, y, z)` in g, which points at the floor. The driver's `atan2`
   then yields the elevation xenia reports, to a fraction of a degree.
-* **From the reported angle** (`FillNuiTiltStatus`) otherwise -- no
+* **From the reported angle** (`NuiTiltStatusLegsForAngle`) otherwise -- no
   accelerometer, `--nui_accelerometer=false`, `--nui_tilt_override` set, or a
   replay: `accel_y = round(981 * cos(angle))`,
   `accel_z = round(981 * sin(angle))`.

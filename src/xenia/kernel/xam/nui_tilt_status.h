@@ -128,9 +128,8 @@ inline NuiTiltStatusLegs NuiTiltStatusLegsFromGravity(const float* xyz) {
 }
 
 // Fills the block XamNuiCameraTiltGetStatus hands back, for a sensor whose
-// accelerometer legs are given. FillNuiTiltStatus and
-// FillNuiTiltStatusFromGravity below are this for an angle and for a
-// measured reading.
+// accelerometer legs are given: NuiTiltStatusLegsForAngle makes them for an
+// angle, and NuiTiltStatusLegsFromGravity for a measured reading.
 //
 // The NUI runtime's auto-tilt driver does not believe the angle it is told:
 // it works out where the camera is pointing from the block's accelerometer,
@@ -177,21 +176,6 @@ inline void FillNuiTiltStatusLegs(X_NUI_TILT_STATUS* block,
   block->status_flags = moving ? kNuiTiltBlockMoving : 0;
 }
 
-// The block for a sensor at the given angle, as above; moving says whether
-// its motor is still on its way.
-inline void FillNuiTiltStatus(X_NUI_TILT_STATUS* block, int32_t degrees,
-                              bool moving = false) {
-  FillNuiTiltStatusLegs(block, NuiTiltStatusLegsForAngle(degrees), moving);
-}
-
-// The same block from a gravity vector the sensor's accelerometer measured
-// (see NuiTiltStatusLegsFromGravity).
-inline void FillNuiTiltStatusFromGravity(X_NUI_TILT_STATUS* block,
-                                         const float* xyz,
-                                         bool moving = false) {
-  FillNuiTiltStatusLegs(block, NuiTiltStatusLegsFromGravity(xyz), moving);
-}
-
 // A floor the title handed XamNuiCameraRememberFloor, with what the block
 // said about the sensor when it did.
 struct NuiRememberedFloor {
@@ -212,12 +196,12 @@ struct NuiRememberedFloor {
 // millimetres - the runtime aims from d with millimetre constants, and the
 // same floor in metres would aim it 17-21 degrees above level - then a
 // flags word of zero, then the legs of the moment the floor was remembered.
-// Nothing before +0x30 is touched, so the call goes after one of the fills
-// above. Returns false and writes nothing, which leaves the tail as the fill
-// cleared it, when there is no floor the runtime could aim from: no legs, or
-// a d that is not a finite, positive height, or a plane that is not finite.
-// A d of zero is the runtime's own "no floor", which is what it sees from a
-// block with a clear tail.
+// Nothing before +0x30 is touched, so the call goes after the fill,
+// FillNuiTiltStatusLegs. Returns false and writes nothing, which leaves the
+// tail as the fill cleared it, when there is no floor the runtime could aim
+// from: no legs, or a d that is not a finite, positive height, or a plane that
+// is not finite. A d of zero is the runtime's own "no floor", which is what it
+// sees from a block with a clear tail.
 //
 // The tail holds the plane and the legs as one pair, and nothing here checks
 // that they still describe the room. The runtime aims from d as it stands,

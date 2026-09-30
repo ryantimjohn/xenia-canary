@@ -167,23 +167,6 @@ class NuiState {
     return st_version_build_.load(std::memory_order_relaxed);
   }
 
-  // The routine the title registered with message 0x2C009 for identity
-  // events. Nothing calls it yet: no identity event has a sender.
-  uint32_t identity_callback() const {
-    return identity_callback_.load(std::memory_order_relaxed);
-  }
-
-  // The routine the NUI runtime registered with XamNuiCameraTiltSetCallback.
-  // It is xam's inbound "the sensor is being moved" channel, so nothing calls
-  // it: xenia never moves a sensor behind the title's back. Kept because the
-  // registration is part of what a Kinect trace has to show.
-  uint32_t tilt_callback() const {
-    return tilt_callback_.load(std::memory_order_relaxed);
-  }
-  void set_tilt_callback(uint32_t callback) {
-    tilt_callback_.store(callback, std::memory_order_relaxed);
-  }
-
   // The floor the title last handed XamNuiCameraRememberFloor while a sensor
   // was present (see NuiRememberedFloor), which XamNuiCameraTiltGetStatus
   // hands back in the tilt status block's tail. Empty until the title has
@@ -357,8 +340,10 @@ class NuiState {
   std::atomic<uint64_t> st_version_major_ = {0};
   std::atomic<uint64_t> st_version_build_ = {0};
   std::atomic<uint32_t> engaged_tracking_id_ = {0};
+  // The routine the title registered with message 0x2C009 for identity
+  // events. Kept for the sender of those events, which does not exist yet:
+  // nothing reads it until one does.
   std::atomic<uint32_t> identity_callback_ = {0};
-  std::atomic<uint32_t> tilt_callback_ = {0};
   std::atomic<bool> hud_initialized_ = {false};
   std::atomic<bool> readback_enabled_for_tracker_ = {false};
   // Which of the two read-back settings this title's registration raised, so

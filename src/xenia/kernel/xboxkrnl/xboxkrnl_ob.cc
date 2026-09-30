@@ -16,6 +16,7 @@
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/util/guest_range.h"
 #include "xenia/kernel/xboxkrnl/guest_object_type.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
@@ -31,21 +32,11 @@ namespace {
 // Whether every byte of a guest range can be read, and whether it can also be
 // written.
 bool IsGuestRangeReadable(uint32_t address, uint32_t length) {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = kernel_memory()->LookupHeap(address);
-  return heap && heap->QueryRangeAccess(address, address + length - 1) !=
-                     xe::memory::PageAccess::kNoAccess;
+  return util::IsGuestRangeReadable(kernel_memory(), address, length);
 }
 
 bool IsGuestRangeWritable(uint32_t address, uint32_t length) {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = kernel_memory()->LookupHeap(address);
-  return heap && heap->QueryRangeAccess(address, address + length - 1) ==
-                     xe::memory::PageAccess::kReadWrite;
+  return util::IsGuestRangeWritable(kernel_memory(), address, length);
 }
 
 // The object type pointer in the X_OBJECT_HEADER in front of an object's guest

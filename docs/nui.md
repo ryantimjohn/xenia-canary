@@ -165,7 +165,8 @@ Guide, the title stays on its `START` page to the end of the run.
 gesture, and with `nui_guide_gesture` on, as it is by default, the same
 recipe runs differently (`t9d1`, 2026-09-27). The guide opens over the
 title's `GUIDE GESTURE` page at about 109 s and pauses the title until the
-same player's gesture closes it at about 113 s, so the cursor reaches the
+same player's gesture closes it at about 113 s (about 114 s since the
+stricter gesture; see "The Kinect Guide"), so the cursor reaches the
 `START` page at about 130 s rather than 110-120 s. At about 166 s the player
 makes the gesture again and the guide opens a second time; the player then
 leaves the view, so nothing but Escape could close it, and it stays open,
@@ -1449,16 +1450,20 @@ as the left arm. An arm counts on a frame when all of these hold:
   itself, and its hand is below the hip centre. So both arms held out together
   do not count, whatever the band makes of the second one, and neither does a
   hand raised to steer the cursor.
-* While a hold is under way, the body is still: the hand, measured from its
-  shoulder, stays within **0.10 m** of where it was when the hold began, and
-  the hip centre within **0.15 m** of where it was. A frame that has moved
-  further counts as off-pose. So a player who steps, leans into a turn or
-  swings an arm through the band during a game does not hold the gesture,
-  however like it the pose looks for a moment.
+* While a hold is under way, the body is still: the arm's direction,
+  shoulder to hand, turns at most **10 degrees** from the one it had when the
+  hold began (0.10 m at the hand of a 0.55 m arm), and the hip centre stays
+  within **0.15 m** of where it was. A frame that has moved further counts as
+  off-pose. So a player who steps, leans into a turn or swings an arm through
+  the band during a game does not hold the gesture, however like it the pose
+  looks for a moment. The direction is measured rather than the hand's
+  position because the tracker's arm joints jitter in length: on
+  `user_record_1` the hand jumps 0.05-0.25 m from one frame to the next with
+  the arm held still, its angle changing by less than a degree.
 
 The pose has to be held for `nui_guide_hold_ms`, and a stretch of missed or
 off-pose frames longer than `nui_guide_gap_ms` ends the hold; the next frame in
-the pose starts a new one, from wherever the hand and the hip then are. An arm
+the pose starts a new one, from wherever the arm and the hip then are. An arm
 that has completed the gesture counts again only after it has been *seen* out
 of the band for longer than the gap tolerance. A tracking flicker or a pause in
 the frame feed does not count as leaving.
@@ -1480,26 +1485,37 @@ both recordings on the build that added it, which still had the old rules:
 `play_12.xdepth` twice (`--nui_tilt_override=-11`, the avatar flag on) and
 `user_record_1.xdepth` once (`-9`).
 
-| | accidental (`play_12`, 5 completions) | deliberate (`user_record_1`, 3) |
+| | accidental (`play_12`, 4 holds: 5 completions over two runs, one movement completing in both) | deliberate (`user_record_1`, 3) |
 |---|---|---|
-| arm | left 4, right 1 | left 3 |
+| arm | left 3, right 1 | left 3 |
 | other arm, degrees from straight down | 22.4-36.8 (left-arm holds, first second) | 6.7-13.6 (16.6 at most while the arm was held on afterwards) |
-| hip centre moved in the first second | 0.20-0.30 m, past 0.15 m after 0.34-0.61 s | 0.02-0.08 m |
-| trunk lean | 4-22 degrees | 6-9 degrees |
+| hip centre moved in the first second | 0.18-0.30 m, past 0.15 m after 0.34-0.61 s | 0.02-0.08 m |
+| trunk lean (first second) | 4-22 degrees | 6-9 degrees |
 | arm angle, held | 30-45 degrees, 1.0-2.6 s | 30-59 degrees, 1.3-6.4 s |
 
-The other arm's angle is what tells the two apart, so
-`nui_guide_rest_angle_max` defaults to 20, between them: 6 degrees above the
-deliberate gestures (3 above the arm held on afterwards), and below every
-frame of the first second of the accidental left-arm holds. Replaying the
-three logs' traces with only the arm and rest rules, none of the accidental
-holds lasts longer than 0.22 s at 20 (0.58 s at 25), and every deliberate one
-completes. Stillness is the second line: the hip passed 0.15 m in every
-accidental hold. The hand's own limit keeps a hand that sweeps through the
-band from completing, but the accidental holds' hands stayed within 0.07 m in
-two of them, so it is not what stops those. The band and the hold time are
+In the holds that completed, the other arm's angle is what tells the two
+apart, so `nui_guide_rest_angle_max` defaults to 20, between them: 6 degrees
+above the deliberate gestures (3 above the arm held on afterwards), and below
+every frame of the first second of the accidental left-arm holds. Replaying
+the three logs' traces with only the arm and rest rules, none of the
+accidental holds lasts longer than 0.22 s at 20 (0.58 s at 25), and every
+deliberate one completes. It is not the only thing that tells them apart:
+during River Rush the other arm also dips to 18-20 degrees for a few frames
+with the left arm in the band, and those holds end because the arm leaves the
+band first or the hip moves. Stillness is the second line: the hip passed
+0.15 m in every accidental hold. The arm's direction limit keeps an arm that
+sweeps through the band from completing, but it stops no accidental hold on
+its own: the other rules end each one first. The hand's position would have
+been a poor measure: in one accidental hold (the movement seen in both runs)
+the hand stayed within 0.07 m of where it started, while the deliberate
+gestures' hands jittered by more than that. The band and the hold time are
 unchanged: both kinds sit low in the band and last well over a second. The
 lean separates the two as well, but no rule reads it.
+
+If a deliberate gesture will not open the guide and the trace shows
+`fails other-arm-at-rest` with `other arm` between 20 and 25,
+`--nui_guide_rest_angle_max=25` is the fallback. On both recordings that still
+keeps every accidental hold under 0.6 s, and the hip rule stops them.
 
 **The cvars** are all in the Kinect category:
 
@@ -1515,8 +1531,8 @@ lean separates the two as well, but no rule reads it.
 
 The other thresholds are constants of `NuiGuideGesture`: the 0.9 extension
 (`kMinimumExtension`), the 60-degree heading (`kMinimumSidewaysFraction`, its
-cosine) and the stillness limits, 0.10 m for the hand and 0.15 m for the hip
-(`kMaximumHandMovement`, `kMaximumHipMovement`).
+cosine) and the stillness limits, 10 degrees for the arm's direction and
+0.15 m for the hip (`kMaximumArmTurnDegrees`, `kMaximumHipMovement`).
 
 **The trace.** With `--nui_log_messages=true` and Debug logging
 (`--log_level=3`), xam logs what the recogniser measured: one line for each
@@ -1526,9 +1542,9 @@ out of the band with nothing happening to its hold, so a run without the
 gesture logs few of these lines.
 
 ```
-NUI: guide trace frame 1610: id 70 left arm: angle 30.0 extension 1.00 sideways 0.99 other arm 13.6 other hand -0.284 lean 7.1 hand moved 0.000 hip moved 0.000 held 0 ms; fails none; hold started
-NUI: guide trace frame 1630: id 70 left arm: angle 36.2 extension 1.00 sideways 1.00 other arm 11.5 other hand -0.282 lean 7.6 hand moved 0.072 hip moved 0.041 held 1016 ms; fails none; completed; disarmed
-NUI: guide trace frame 3346: id 15 left arm: angle 31.9 extension 0.97 sideways 0.97 other arm 21.3 other hand -0.352 lean 9.3 hand moved nan hip moved nan held 0 ms; fails other-arm-at-rest
+NUI: guide trace frame 1832: id 78 left arm: angle 30.8 extension 1.00 sideways 0.99 other arm 13.4 other hand -0.283 lean 7.1 arm turned 0.0 hip moved 0.000 held 0 ms; fails none; hold started
+NUI: guide trace frame 1853: id 78 left arm: angle 36.1 extension 1.00 sideways 1.00 other arm 11.2 other hand -0.280 lean 7.4 arm turned 5.6 hip moved 0.038 held 1028 ms; fails none; completed; disarmed
+NUI: guide trace frame 3800: id 13 left arm: angle 35.7 extension 0.94 sideways 1.00 other arm 27.6 other hand -0.331 lean 19.5 arm turned nan hip moved nan held 0 ms; fails other-arm-at-rest
 ```
 
 The first two are the deliberate gesture on `user_record_1`'s tutorial page;
@@ -1549,24 +1565,27 @@ the old rules opened the guide.
 * `lean` is the trunk's lean from vertical, hip centre to shoulder centre, in
   degrees. No rule reads it; it is there because leaning is what a player in a
   game does and a player making the gesture does not.
-* `hand moved` and `hip moved` are how far the hand, measured from its
-  shoulder, and the hip centre are from where they were when the hold began,
-  in metres (at most 0.10 and 0.15), and `nan` without a hold. `held` is how
-  long the hold has lasted, in milliseconds.
+* `arm turned` is how far the arm's direction, shoulder to hand, has turned
+  since the hold began, in degrees (at most 10), and `hip moved` how far the
+  hip centre is from where it was then, in metres (at most 0.15); both are
+  `nan` without a hold. `held` is how long the hold has lasted, in
+  milliseconds.
 * `fails` lists the rules the frame broke for the arm, or says `none` when it
   qualified: `seen` (the frame does not show the arm), `angle`, `extension`,
   `sideways`, `tracked` (a joint of the arm is only inferred), `arm` (not the
   arm `nui_guide_arm` names), `other-arm-out-of-band`, `other-arm-at-rest`,
-  `other-hand-lowered`, `hand-still` and `hip-still`.
+  `other-hand-lowered`, `arm-still` and `hip-still`.
 * Last come what happened to the hold: `hold broken` (the gap tolerance went
   by without a qualifying frame), `hold started`, `completed`, and `disarmed`
   while an arm that has completed waits to be seen out of the band.
 
-A value the frame does not show reads `nan`. A guide opening shows as about 30
-lines of `fails none` for one arm, from a `hold started` to a `completed`, with
-`held` reaching 1000; a near miss as a run that ends in `hold broken` first.
-The rule that stopped it is in the `fails` of the lines after its last
-`fails none`.
+A value the frame does not show reads `nan`. There is one line per HUD frame,
+about 30 a second live and 12-20 on a replay, so a guide opening shows as a
+second's worth of lines of `fails none` for one arm, from a `hold started` to a
+`completed`, with `held` reaching 1000. A line or two failing a rule inside
+the gap tolerance does not break the hold. A near miss is a run that ends in
+`hold broken` first; the rule that stopped it is in the `fails` of the lines
+after its last `fails none`.
 
 **Opening.** When a player completes the gesture while the guide is closed,
 the guide opens for that player:
@@ -1646,10 +1665,10 @@ signed in (without one the title stops at its SIGN IN? prompt, while the
 recorded player goes on moving through the game). On the old rules the guide
 opened in River Rush at 186.9 s and 211.4 s (`t9i-replay12`, at -10), as it
 did live. Now River Rush runs from about 170 s until the recorded player
-leaves the view at about 217 s, where the title pauses itself, and the guide
-never opens: at 182.8-188.1 s and 208.3-213.1 s the trace shows the left arm
-in the band on 116 frames, of which 109 fail `other-arm-at-rest` and the other
-7 start three holds that end in less than 0.3 s. Without a profile, the old
+leaves the view at about 216 s, where the title pauses itself, and the guide
+never opens: at 182.5-188.0 s and 208.0-212.8 s the trace shows the left arm
+in the band on 135 frames, of which 126 fail `other-arm-at-rest` and the other
+9 start three holds that end within 0.35 s. Without a profile, the old
 rules completed one accidental hold in a 240 s run and four in a 320 s run;
 the new ones complete none in 320 s.
 
@@ -1658,10 +1677,10 @@ Take `user_record_1.xdepth`, the recording of the live session, with
 
 * At about 109 s the player holds the gesture on the title's GUIDE GESTURE
   page, and the guide opens over it.
-* At about 113-115 s the same player's gesture closes it. The arm is still
-  rising when its hold begins, so the stillness rule starts the hold again
-  once it settles, and the close can come a second or two later than it did
-  before (115.3 s on 2026-09-29).
+* At about 113-115 s the same player's gesture closes it (114.4 s on
+  2026-09-29). The arm is still rising into place when its hold begins, so
+  the stillness rule starts the hold again once, a few tenths of a second
+  later, when the arm stops turning.
 * The title goes on to its START page, and its own hand cursor comes back.
 * At about 166 s the player makes the gesture again, and the guide opens a
   second time.

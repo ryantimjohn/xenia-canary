@@ -12,26 +12,14 @@
 #include <cstdint>
 
 #include "third_party/catch/include/catch.hpp"
-#include "xenia/nui/nui_flags.h"
+#include "xenia/nui/testing/scoped_tilt_override.h"
 
 namespace xe {
 namespace nui {
 namespace kinect {
 namespace test {
 
-// Sets nui_tilt_override for one case and puts it back, so that the other
-// cases in the process find it as they expect.
-class ScopedTiltOverride {
- public:
-  explicit ScopedTiltOverride(int32_t degrees)
-      : saved_(cvars::nui_tilt_override) {
-    cvars::nui_tilt_override = degrees;
-  }
-  ~ScopedTiltOverride() { cvars::nui_tilt_override = saved_; }
-
- private:
-  int32_t saved_;
-};
+using xe::nui::test::ScopedTiltOverride;
 
 // A Kinect backend that is never set up, so it loads no runtime and starts no
 // pump: nothing here needs Kinect10.dll or a sensor. Starting the tilt thread

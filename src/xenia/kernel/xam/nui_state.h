@@ -134,6 +134,8 @@ class NuiState {
   void FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const;
 
   X_RESULT GetTiltDegrees(int32_t* out_degrees);
+  // Reads the angle without requesting the backend's tilt thread.
+  X_RESULT PeekTiltDegrees(int32_t* out_degrees);
   X_RESULT SetTiltDegrees(int32_t degrees);
   // The accelerometer legs the tilt status block carries for the sensor as it
   // is now, and the angle it reports: from the gravity its accelerometer

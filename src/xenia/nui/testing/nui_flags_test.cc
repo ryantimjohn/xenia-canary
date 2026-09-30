@@ -13,29 +13,13 @@
 #include <string_view>
 
 #include "xenia/nui/nui_guide_defaults.h"
+#include "xenia/nui/testing/scoped_tilt_override.h"
 
 #include "third_party/catch/include/catch.hpp"
 
 namespace xe {
 namespace nui {
 namespace test {
-
-namespace {
-
-// Puts nui_tilt_override back the way the test found it.
-class ScopedTiltOverride {
- public:
-  explicit ScopedTiltOverride(int32_t degrees)
-      : saved_(cvars::nui_tilt_override) {
-    cvars::nui_tilt_override = degrees;
-  }
-  ~ScopedTiltOverride() { cvars::nui_tilt_override = saved_; }
-
- private:
-  int32_t saved_;
-};
-
-}  // namespace
 
 TEST_CASE("The tilt range is the motor's travel", "[nui][nui_flags]") {
   CHECK(kTiltMinimumDegrees == -27);

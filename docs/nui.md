@@ -541,10 +541,10 @@ trace, described above.
 0x2B002 frame, at Info, one group of lines; 30 is about one group a second. With
 it off nothing is read or logged, and the answer to the message, the Kinect
 Guide and the `HUD skeleton frame` lines are the same either way. With it on,
-its read of the tilt angle asks the Kinect backend for its tilt thread, as a
-title's tilt call does (see "Where the angle comes from"). The lines carry the
-frame's number, the same one the `HUD skeleton frame` lines count. There is one
-line for each skeleton the tracker holds as tracked, then the floor's, the
+its read of the tilt angle uses `NuiState::PeekTiltDegrees` without requesting
+the Kinect backend's tilt thread (see "Where the angle comes from"). The lines carry
+the frame's number, the same one the `HUD skeleton frame` lines count. There is
+one line for each skeleton the tracker holds as tracked, then the floor's, the
 player mask's and the depth's:
 
 ```
@@ -1073,8 +1073,8 @@ elevation the title sets, rather than where it was last told to go.
   `NUI Kinect Tilt` thread, and only once something has asked for it: the first
   xam tilt call that finds a sensor present (`XamNuiCameraTiltGetStatus`,
   `XamNuiCameraElevationGetAngle`, `XamNuiCameraElevationSetAngle` or
-  `XamNuiCameraRememberFloor`), or the angle read of a `--nui_log_play_frames`
-  line. The depth preview overlay reads the angle without asking
+  `XamNuiCameraRememberFloor`). The depth preview overlay and
+  `--nui_log_play_frames` read the angle without asking
   (`NuiSystem::PeekTiltDegrees`). The calls only ask, because they run on the
   title's threads; starting the thread, like watching it, is the pump's, which
   starts it once the sensor is ready and depth is flowing, says so once at Info
@@ -1759,8 +1759,8 @@ tracker reports no player at all.
   attached sensor for every title, publishes depth frames, reads its angle once
   at open, sets `KinectInitialized` and reports readiness even if the title
   never uses it. The tilt thread starts on demand, but its request remains set
-  for the process: a later title inherits it. At present,
-  `--nui_log_play_frames` also requests the thread; the depth preview does not.
+  for the process: a later title inherits it. The depth preview and
+  `--nui_log_play_frames` peek at the angle without requesting the thread.
   Use `--nui=nop` to keep the hardware closed.
 * **Tilt fallback.** Real measurements require the Kinect backend and a
   compatible 1.8 per-sensor interface. Without it, with

@@ -271,6 +271,15 @@ X_RESULT NuiState::GetTiltDegrees(int32_t* out_degrees) {
   return X_ERROR_SUCCESS;
 }
 
+X_RESULT NuiState::PeekTiltDegrees(int32_t* out_degrees) {
+  *out_degrees = 0;
+  auto* system = nui_system();
+  if (!IsDevicePresent() || !system->PeekTiltDegrees(out_degrees)) {
+    return X_E_DEVICE_NOT_CONNECTED;
+  }
+  return X_ERROR_SUCCESS;
+}
+
 bool NuiState::GetTiltStatusLegs(NuiTiltStatusLegs* legs, int32_t* degrees) {
   if (GetTiltDegrees(degrees) != X_ERROR_SUCCESS) {
     return false;
@@ -617,7 +626,7 @@ void NuiState::LogPlayFrame(const NuiMsg2B002& guest_frame,
   }
 
   int32_t tilt_degrees = 0;
-  const std::string tilt = GetTiltDegrees(&tilt_degrees) == X_ERROR_SUCCESS
+  const std::string tilt = PeekTiltDegrees(&tilt_degrees) == X_ERROR_SUCCESS
                                ? std::to_string(tilt_degrees)
                                : "unavailable";
   const X_NUI_VECTOR4& floor = guest_frame.floor_clip_plane;

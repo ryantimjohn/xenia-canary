@@ -50,8 +50,8 @@ struct ISensor;
 // and the accelerometer is not read: a title that makes no tilt call - any
 // title but a Kinect one - gets only the angle read when the sensor opens. The
 // request lasts for the process, so a title opened after one that asked finds
-// the thread running. The calls that ask are the title's tilt calls and the
-// play frame log's (nui_log_play_frames); PeekTiltDegrees does not.
+// the thread running. The title's tilt calls ask; PeekTiltDegrees, used by the
+// depth preview and play frame log, does not.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();

@@ -34,7 +34,14 @@ class TestNuiSystem : public NuiSystem {
  public:
   std::string name() const override { return "Test"; }
 
-  bool GetTiltDegrees(int32_t* out_degrees) override { return false; }
+  bool GetTiltDegrees(int32_t* out_degrees) override {
+    ++tilt_reads;
+    *out_degrees = tilt_degrees;
+    return tilt_success;
+  }
+  int32_t tilt_degrees = -13;
+  bool tilt_success = false;
+  int tilt_reads = 0;
   bool SetTiltDegrees(int32_t degrees) override { return false; }
 
   using NuiSystem::PublishFrame;
@@ -51,6 +58,17 @@ std::shared_ptr<DepthFrame> MakeFrame() {
 }
 
 }  // namespace
+
+TEST_CASE("NuiSystem tilt peek delegates the angle and result",
+          "[nui][nui_system][tilt]") {
+  TestNuiSystem system;
+  SECTION("Successful read") { system.tilt_success = true; }
+  SECTION("Failed read") { system.tilt_success = false; }
+  int32_t degrees = 99;
+  CHECK(system.PeekTiltDegrees(&degrees) == system.tilt_success);
+  CHECK(degrees == -13);
+  CHECK(system.tilt_reads == 1);
+}
 
 TEST_CASE("NuiSystem publishes frames with increasing sequences",
           "[nui][nui_system]") {

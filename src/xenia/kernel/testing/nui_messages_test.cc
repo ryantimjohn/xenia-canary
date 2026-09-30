@@ -213,6 +213,32 @@ TEST_CASE("NuiMessageBufferFits treats a zero length as unknown",
   CHECK(NuiMessageBufferFits(4, sizeof(NuiMsg2B001)));
 }
 
+TEST_CASE("xam hands the Kinect ranges and the identity requests to NUI",
+          "[nui][messages]") {
+  CHECK(IsNuiXamMessage(0x0002B001));
+  CHECK(IsNuiXamMessage(0x0002B00C));
+  CHECK(IsNuiXamMessage(0x0002C009));
+  CHECK(IsNuiXamMessage(0x0002C00C));
+  // The identity I/O requests the runtime starts with XMsgStartIORequest:
+  // 0x2A005 and 0x2A006 while it sets itself up, then 0x2A008 and 0x2A007 for
+  // each signed-in profile's biometric data.
+  CHECK(IsNuiXamMessage(0x0002A005));
+  CHECK(IsNuiXamMessage(0x0002A006));
+  CHECK(IsNuiXamMessage(0x0002A007));
+  CHECK(IsNuiXamMessage(0x0002A008));
+}
+
+TEST_CASE("xam keeps the messages NUI does not own", "[nui][messages]") {
+  // XEnumerateCrossTitle is xam's own.
+  CHECK_FALSE(IsNuiXamMessage(0x0002000E));
+  // The runtime has wrappers for 0x2A004 and 0x2A009 too, but no run has sent
+  // either, so they still fail as unhandled XAM messages, where they will be
+  // noticed.
+  CHECK_FALSE(IsNuiXamMessage(0x0002A004));
+  CHECK_FALSE(IsNuiXamMessage(0x0002A009));
+  CHECK_FALSE(IsNuiXamMessage(0x0002D000));
+}
+
 TEST_CASE("DecodeNuiFloorPlane splits the two qwords into four floats",
           "[nui][messages]") {
   // 0.05, 0.99, -0.07 and 1.31 as IEEE 754 single-precision bit patterns: the

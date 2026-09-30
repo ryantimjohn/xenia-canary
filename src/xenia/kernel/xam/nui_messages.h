@@ -214,9 +214,12 @@ static_assert(offsetof(X_NUI_TILT_STATUS, floor_accel_z) == 0x4C,
 // Payloads of the identity messages, which the NUI runtime sends while it
 // brings up player recognition.
 
-// 0x0002A005 and 0x0002A006: started with XMsgStartIORequest during identity
-// initialization. What xam does with them is not known; the layout is only
-// what the runtime fills in, so that the handler can check the buffer.
+// 0x0002A005 to 0x0002A008: started with XMsgStartIORequest and no overlapped,
+// 0x2A005 and 0x2A006 during identity initialization and 0x2A008 and 0x2A007
+// for each profile whose biometric data the runtime brings up to date. What
+// xam does with them is not known; the layout is only what the runtime fills
+// in, so that the handler can check the buffer. 0x2A007 and 0x2A008 store the
+// profile's XUID where unk0 and unk4 are.
 struct NuiMsgIdentityIoRequest {
   xe::be<uint32_t> unk0;
   xe::be<uint32_t> unk4;
@@ -272,6 +275,16 @@ inline void DecodeNuiFloorPlane(uint64_t plane_ab, uint64_t plane_cd,
 // for pointer-style messages, so zero means "unknown size" rather than "empty".
 inline bool NuiMessageBufferFits(uint32_t buffer_length, size_t needed) {
   return buffer_length == 0 || buffer_length >= needed;
+}
+
+// Returns true for the app 0xFE messages xam hands to the NUI state rather
+// than to its own handlers: the two Kinect ranges, 0x0002Bxxx and 0x0002Cxxx,
+// and the identity I/O requests 0x0002A005 to 0x0002A008, which the NUI
+// runtime starts with XMsgStartIORequest outside them.
+constexpr bool IsNuiXamMessage(uint32_t message) {
+  return (message & 0xFFFFF000) == 0x0002B000 ||
+         (message & 0xFFFFF000) == 0x0002C000 ||
+         (message >= 0x0002A005 && message <= 0x0002A008);
 }
 
 }  // namespace xam

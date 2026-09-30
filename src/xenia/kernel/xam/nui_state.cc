@@ -415,7 +415,9 @@ X_HRESULT NuiState::DispatchNuiMessage(uint32_t message, uint32_t buffer_ptr,
       result = HandleTiltStatusReport(message, buffer_ptr, buffer_length);
     } break;
     case 0x0002A005:
-    case 0x0002A006: {
+    case 0x0002A006:
+    case 0x0002A007:
+    case 0x0002A008: {
       result = HandleIdentityIoRequest(message, buffer_length);
     } break;
     case 0x0002C009: {
@@ -870,9 +872,17 @@ X_HRESULT NuiState::HandleTiltStatusReport(uint32_t message,
 
 X_HRESULT NuiState::HandleIdentityIoRequest(uint32_t message,
                                             uint32_t buffer_length) {
-  // The identity subsystem starts these two requests while it sets itself up
-  // and carries on whatever they answer; what xam does with the buffer is not
-  // known, so nothing is read out of it beyond the log's hex dump.
+  // The identity subsystem starts 0x2A005 and 0x2A006 while it sets itself up
+  // and carries on whatever they answer. Later, for each profile whose
+  // biometric data it keeps in step (0x82d34270), it asks with 0x2A008 whether
+  // xam already holds that data: xam answers with a 64-bit stamp written
+  // through a pointer in the buffer, which the runtime zeroes first. While the
+  // stamp is 0 the runtime reads its own copy with XamReadBiometricData and
+  // hands it over with 0x2A007, whose answer it ignores. Leaving the stamp
+  // alone says that xam holds nothing, which is true here, so the runtime goes
+  // on exactly as it did when both requests failed. What xam does with the
+  // buffers is not known, so nothing is read out of them beyond the log's hex
+  // dump.
   if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsgIdentityIoRequest))) {
     return X_E_INVALIDARG;
   }

@@ -189,7 +189,8 @@ never again, because the answer marks all four values valid.
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
 | 0x2B005–0x2B00B | **xam → title**: ids passed to the tilt callback registered with `XamNuiCameraTiltSetCallback` (`callback(id, float* data)`, 0x82d2d150 switches on `id - 0x2B005`) | 0x2B005: `data[0]` = requested angle (0x82d2d2f8); 0x2B00A: `data[0..2]` floats and an index (0x82d2d3fc) | tilt requests from the system to the title's tilt driver | never sent by xenia |
 | 0x2B006, 0x2B00C | `XamNuiCameraTiltReportStatus(id, block)` from the title (0x82d2c49c, 0x82d2d20c, ...) | block `{u32 status (values 3, 5, 6, 7 seen in the code), ..., +12/+16 float angle}` at 0x83898e70 / 0x83898e80 | the title reporting tilt progress/completion back to xam | `NuiState::HandleTiltStatusReport` logs the first dword |
-| 0x2A004, 0x2A005, 0x2A006 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b6988, 0x831b6918; sent during identity init) | 24 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity/biometric profile data | `NuiState::HandleIdentityIoRequest` answers 0x2A005 and 0x2A006 with `X_E_SUCCESS` without reading the buffer; 0x2A004 has never been sent |
+| 0x2A004, 0x2A005, 0x2A006 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b6988, 0x831b6918, 0x831b68c8; sent during identity init) | 24 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity/biometric profile data | `NuiState::HandleIdentityIoRequest` answers 0x2A005 and 0x2A006 with `X_E_SUCCESS` without reading the buffer; 0x2A004 has never been sent |
+| 0x2A008, 0x2A007 | `XMsgStartIORequest(0xFE, id, 0, buf, 0x18)` (wrappers 0x831b67f0 and 0x831b6860), sent in that order, with `XamReadBiometricData` between them, for each profile whose biometric data the runtime brings up to date (0x82d34270, once a profile is signed in) | 24 bytes. 0x2A008: `{u64 XUID, u64 address of a u64 stamp (a 32-bit pointer, sign-extended), u32 0, u32 address of a u32}`; 0x2A007: `{u64 XUID, u64 stamp, u32 data address, u32 data size}` | 0x2A008 asks whether xam already holds the profile's biometric data: a non-zero stamp written through the pointer at +8 ends the exchange. While the stamp is 0 the runtime reads its own copy with `XamReadBiometricData` and hands it to xam with 0x2A007 (stamp 0x80000000 and one byte when that read fails), ignoring the answer | `NuiState::HandleIdentityIoRequest` answers both with `X_E_SUCCESS` without reading the buffer. The runtime zeroes the stamp before asking, so leaving it alone says that xam holds nothing, and the runtime goes on as it did when both failed. On the enrolment path (0x82d32a70) the answer to 0x2A007 is checked before `XamUserNuiEnableBiometric`; no run has taken that path. 0x2A009 (wrapper 0x831b67a0, `{u64 XUID}`, sent from 0x82d32a58 on the same path) has never been sent |
 | 0x2C001 | `XMsgSystemProcessCall` (0x831b31c0) | 16 bytes `{u32 a, ...}` | identity | unhandled |
 | 0x2C003, 0x2C004 | `XMsgSystemProcessCall` (0x831b31f0, 0x831b3238) | 24 bytes `{u32, u32, u32, u32, u64}` | identity | unhandled |
 | 0x2C005 | `XMsgSystemProcessCall` (0x831b3280) | 12 bytes `{u32, u32, u32}` | identity | unhandled |
@@ -2456,10 +2457,11 @@ the title; each is a place where the evidence runs out.
 6. Whether the colour ring must be fed for the title to progress (the runtime
    queues it but the ST path only consumes depth); xenia feeds it a constant
    black YUV 4:2:2 image.
-7. What xam answers to 0x2C00C, 0x2A005/0x2A006 and 0x2C009 beyond "success",
-   and whether the identity thread needs anything else before the title
-   tolerates a running NUI (the identity callback registered with 0x2C009 is
-   0x82d31f18; it has not been exercised).
+7. What xam answers to 0x2C00C, 0x2A005 to 0x2A008 and 0x2C009 beyond
+   "success" (for 0x2A008, what stamp a console hands back once it holds a
+   profile's biometric data), and whether the identity thread needs anything
+   else before the title tolerates a running NUI (the identity callback
+   registered with 0x2C009 is 0x82d31f18; it has not been exercised).
 8. Whether the hardware packs a partly covered block row of a one-bit
    destination. The FGDataHi L1 and L2 destinations are packed as **20x7**
    blocks because the guest's own `RB_COPY_DEST_PITCH` says pitch 32 by height

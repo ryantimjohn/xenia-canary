@@ -1,0 +1,13 @@
+title_name = "Kinect Adventures!"
+title_id = "4D5308ED"
+hash = "FEF1C9FF272B3BD9"
+
+[[patch]]
+    name = "Reflex Ridge: use the loading figure while the avatar cannot load"
+    desc = "ReinitializeCharacterModel always takes its loading-figure branch (0x82B63F18 beq -> b), so the obstacle pawn gets a mesh when XamAvatarGetAssets fails."
+    author = "Tim Ryan"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x82B63F18
+        value = 0x48000048

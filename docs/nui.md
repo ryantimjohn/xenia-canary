@@ -1391,7 +1391,18 @@ What to tell a user setting one up, then:
   jumped with the player too, but the avatar never moved its arms and 20,000
   Leaks ignored the hands. On replays with the frames stamped the wrists now
   reach the leaks (see "The avatar" below for why the flag matters and how the
-  stamp moves the limbs); a live game has not been tried.
+  stamp moves the limbs); session 16 then played it live (the next bullet).
+* **Four of the five mini-games have been played on the live sensor; the fifth
+  needs a title patch.** In session 16 (2026-09-30, the build with the frame
+  stamp) the user played 20,000 Leaks, River Rush, Rally Ball and Space Pop, and
+  in each of them the game followed the body, with the translucent stand-in
+  figure visible **[the user's report]**. **Reflex Ridge** showed no figure and
+  could not be started: it waits on "GRAB BARS" for both hands to take the two
+  start bars, and on xenia its pawn has no mesh to grab with. It needs the
+  title patch described under "The avatar" (a 4-byte change in Kinect
+  Adventures' own code, installed by copying one file). With the patch it grabs
+  the bars, starts and plays to its finish on a replay of the session-17
+  recording; **the live check of Reflex Ridge is still pending**.
 * **Sign a profile in if you want to save.** The title saves only to a
   signed-in profile: create or pick one in xenia's Profiles menu, and the game
   then picks the hard drive by itself (`XamShowNuiDeviceSelectorUI`, which
@@ -1485,12 +1496,73 @@ the left at 11,392. The two unstamped e01 replays managed one such touch
 between them.
 
 **What a player sees.** xenia has no avatar assets to give (open question
-11), so the title keeps its loading stand-in, `AvatarLoading_skelMesh`: the
-blank, semi-transparent figure, a 104-bone rig. With the stamp its arms and
-torso follow the player's. The engine works from the title's own default
-skeleton (71 joints at 0x82130900, which the poser installs), so no asset is
-needed for that. An answer to the asset requests built from that default
-skeleton was tried and is parked: the limbs do not need it.
+11), so in four of the five games the title keeps its loading stand-in,
+`AvatarLoading_skelMesh`: the blank, semi-transparent figure, a 104-bone rig.
+With the stamp its arms and torso follow the player's. The engine works from
+the title's own default skeleton (71 joints at 0x82130900, which the poser
+installs), so no asset is needed for that. An answer to the asset requests
+built from that default skeleton was tried and is parked: the limbs do not
+need it, and it would replace the stand-in in every game with a figure that
+has no body, so River Rush's raft would go empty **[measured]**.
+
+**Reflex Ridge is the one game that needs a title patch [read + measured].**
+Its pawn (`MiniObstaclePawn`) is left with no mesh, because it reaches the
+stand-in by a different route from the other games'. The title's
+`ReinitializeCharacterModel` (0x82b63a48) installs the stand-in only when the
+pawn's avatar metadata is still unset; when the metadata is set (the branch at
+0x82b63f10) it fires `LoadAvatar` instead, and that is the request that fails
+here, because `XamAvatarGetAssets` fails on every level. The failure path
+(`LoadAvatarComplete`) installs no mesh, and nothing else in the title does.
+The other four games give the pawn its avatar template in `PreBeginPlay` or
+`PostBeginPlay`, before possession sets the metadata, so they take the
+stand-in branch. Reflex Ridge sets its template in
+`MiniObstaclePlayerPlatform.AttachToPlatform`, after possession. On xenia its
+pawn therefore had no mesh in 98 of 98 samples on a replay; the native pawn
+tick, which does nothing while the mesh is null, never ran the poser, so
+`SkeletonLost` stayed set; and the two arm IK controls (`LeftArmIK` and
+`RightArmIK`, which the title finds by name in the mesh's AnimTree) that must
+attach to the start bars never existed. The level waited on "GRAB BARS"
+through every reach the recording makes and never started, although the
+player's body was tracked all the while.
+
+**The patch.** `docs/patches/4D5308ED - Kinect Adventures.patch.toml` is one
+patch in xenia's patch format with one word in it: the `beq cr6,0x82b63f60` at
+0x82B63F18 (0x419A0048) becomes `b 0x82b63f60` (0x48000048), so
+`ReinitializeCharacterModel` always takes its stand-in branch and no longer
+fires `LoadAvatar` itself. Its callers are `ASpringfieldPawn::PostBeginPlay`,
+`AttachToPlatform` and a debug exec, and at `PostBeginPlay` the metadata is
+unset in every game measured, so only Reflex Ridge's pawn behaves differently.
+With it on replays of `play_17.xdepth` **[measured]**, the pawn gets the
+104-bone stand-in carrying the level's AnimTree, both bars are grabbed on the
+first recorded reach (recording frames 4612-4621), and the level counts down,
+starts on the recorded pull and plays to its finish with a score (58, 60 and 61
+on three replays), while River Rush keeps its figure on the raft and the error
+kinds are the same 13 as without it (the patcher's own line apart).
+Without the file the same replay sits on "GRAB BARS" through every recorded
+reach. What is lost is the obstacle pawn's own avatar request, which always
+fails on xenia. A player sees the same faint figure as in the other games,
+"GRAB BARS" until both hands reach forward at about chest height and half a
+metre in front of the hips, then the hands snapping to the bars, "GET READY",
+a four-second countdown and "PULL"; a pull back starts the platform, and
+without one it starts by itself 20 seconds later **[read]**.
+
+This is a game patch, not emulation: it rewrites one instruction of Kinect
+Adventures' own code, it is bound to this XEX by the title id 4D5308ED and the
+module hash FEF1C9FF272B3BD9 (the Rev 2 disc; another dump does not get it),
+and no emulator code is involved. **Drop the file when xenia can serve real
+avatar assets (open question 11)**: the title would then load Reflex Ridge's
+avatar as the console does, and the patch would only keep it on the stand-in.
+
+**Installing it.** Copy the file to `<storage_root>\patches\`, creating the
+directory if it is missing; `<storage_root>` is the `Storage root:` the log
+names on its second line, or the `--storage_root` given. xenia reads every
+`*.patch.toml` there whose name starts with eight hex digits, unless
+`--apply_patches=false`. Three things confirm it: the log's
+`PatchDB: Loaded patches for 1 titles` at start-up, the
+`Patcher: Applying patch for: Kinect Adventures!(4D5308ED) - Reflex Ridge: ...`
+line when the title loads, and `[Patches Applied]` in the window title.
+Without the file nothing changes: the game runs as before and Reflex Ridge
+stays on "GRAB BARS".
 
 **Limits.**
 
@@ -1500,7 +1572,16 @@ skeleton was tried and is parked: the limbs do not need it.
   and the engine does the same and clamps it to 1/60-1 s (0x82bfa6b8,
   0x82c0d6e0). Only differences are used, so the clock's origin does not
   matter.
-* Whether a hand plugs a leak in a live game has not been tried yet.
+* That a hand plugs a leak is measured on replays only (the touching lists
+  above). 20,000 Leaks played well on the live sensor in session 16 by the
+  user's report, but no probe ran there.
+* The Reflex Ridge patch has been verified on replays of `play_17.xdepth`, not
+  on the live sensor; **that live check is pending**. The level's other
+  variants (`h`, `m`) and its second-player path were not run; they use the
+  same pawn class and the same `AttachToPlatform` **[inference]**.
+* The figure is judged from half-size screenshots only, and is faint there
+  (light streaks and two foot shadows on the platform), as it is on River
+  Rush's raft.
 
 #### The Kinect Guide
 
@@ -2433,7 +2514,8 @@ the title; each is a place where the evidence runs out.
     SetCustomAsset, GetMetadataRandom, GetMetadataSignedOutProfile and its
     Count). Either the user's own console's packages or clean-room assets in
     that format would do; both are a project of their own and are not
-    attempted here.
+    attempted here. Serving real assets would also retire the title patch
+    that Reflex Ridge needs today (see "The avatar" under "Playing").
 12. **Answered: the development sensor's tilt drive is broken**, not the
     runtime and not xenia. Through 26 commands from -25 to +23 the head
     stayed at about -20 degrees by both the accelerometer and the tracker's

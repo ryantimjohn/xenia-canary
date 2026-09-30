@@ -219,6 +219,7 @@ never again, because the answer marks all four values valid.
 | `XamShowNuiDirtyDiscErrorUI(tracking_id, user_index)` | eight call sites through 0x831af958 (0x8234d730 and others), all with `r3 = 0`, `r4 = 255` | logs both and forwards the user index to `XamShowDirtyDiscErrorUI`, which puts up its message and exits xenia and ignores the argument, so the shift changed nothing here. No run has called it. |
 | `XamShowNuiFriendsUI(tracking_id, user_index)`, `XamShowNuiControllerRequiredUI(tracking_id, user_index)` | 0x82aaba6c through 0x831af928 (user index checked to be 0-3), and 0x82b7a478 through 0x831af918 (`r3` the tracking id, 0 when the title has none looked up, `r4 = 255`) | log both arguments. Friends returns success; controller-required puts up an OK message box unless headless and returns success. Neither has a controller export to forward to and neither has been called in a run. |
 | `XamShowNuiGamerCardUIForXUID(tracking_id, user_index, xuid, 0)` | 0x82aabac8 through 0x831af930, which adds `li r6, 0` (meaning unknown); `r5` is the XUID, loaded with `ld` from a pointer the caller holds | logs the four and returns success; there is no controller export to forward to. No run has called it. |
+| `XamReadBiometricData(u64 xuid, u32* stamp, void* data, u32* size, XAM_OVERLAPPED*)` | 0x82d34318, between 0x2A008 and 0x2A007 (see the message table) once a profile is signed in, and 0x82d329f8 on the enrolment path: the profile's XUID, a 0x32000-byte buffer with its size in and out, and no overlapped. Both callers treat any non-zero result as "no data" | xenia stores no biometric data: it logs the arguments at Debug and answers `X_ERROR_NOT_FOUND` (through the overlapped when one is given) without writing the outputs, so the runtime hands xam its one-byte placeholder with 0x2A007, as it did when the export was missing |
 | `LDICreateDecompression`, `LDIDecompress`, `LDIDestroyDecompression`, `LDIResetDecompression` (xboxkrnl) | ST database loader (0x82d65600, 0x82d64d90) and the game's own asset code (0x82c08060, 0x82c1f3c4) | implemented on mspack's LZX decoder, see "Block decompression" |
 | `PsCamDeviceRequest(request)` | see below | camera transport |
 
@@ -233,8 +234,7 @@ log line 399834), `XamShowNuiTroubleshooterUI(255, 0, 0)` (`play_9`, line
 358287), `XamShowNuiSigninUI(2, 255, 0)` (`play_10`, line 196296) and
 `XamShowNuiDeviceSelectorUI` (`play_10`, `play_12`). `XamReadBiometricData` is
 called once a profile is signed in (`play_11`, `play_12`, and a replay with the
-profile): it is not implemented, so xenia logs an undefined extern call and the
-title goes on.
+profile) and answered as the table above says.
 
 ### The `XamShowNui*UI` family: the leading argument
 

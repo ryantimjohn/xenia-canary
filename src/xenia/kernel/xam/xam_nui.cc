@@ -712,6 +712,29 @@ dword_result_t XamUserNuiEnableBiometric_entry(dword_t user_index,
 }
 DECLARE_XAM_EXPORT1(XamUserNuiEnableBiometric, kNone, kStub);
 
+dword_result_t XamReadBiometricData_entry(
+    qword_t xuid, lpdword_t version_ptr, lpvoid_t buffer_ptr,
+    lpdword_t size_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // The NUI runtime reads a profile's stored biometric data with this once the
+  // profile is signed in (0x82d34318, and 0x82d329f8 on the enrolment path),
+  // into a 0x32000-byte buffer whose size it passes in and out, with no
+  // overlapped. Xenia stores none. Any failure makes the runtime give xam a
+  // one-byte placeholder with 0x2A007 and carry on, so the outputs are left
+  // alone and the answer is "not found".
+  XELOGD(
+      "NUI: XamReadBiometricData({:016X}, {:08X}, {:08X}, {:08X}, {:08X}): no "
+      "biometric data",
+      xuid.value(), version_ptr.guest_address(), buffer_ptr.guest_address(),
+      size_ptr.guest_address(), overlapped_ptr.guest_address());
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                X_ERROR_NOT_FOUND);
+    return X_ERROR_IO_PENDING;
+  }
+  return X_ERROR_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamReadBiometricData, kNone, kStub);
+
 void XamNuiPlayerEngagementUpdate_entry(qword_t unk1, unknown_t unk2,
                                         lpunknown_t unk3) {
   /* Notes:

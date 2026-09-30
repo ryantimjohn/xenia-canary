@@ -10,11 +10,34 @@
 #include "xenia/kernel/xam/apps/xlivebase_app.h"
 
 #include "xenia/base/logging.h"
+#include "xenia/kernel/xam/apps/xlivebase_messages.h"
+#include "xenia/kernel/xam/xam_state.h"
+#include "xenia/memory.h"
+#include "xenia/xbox.h"
 
 namespace xe {
 namespace kernel {
 namespace xam {
 namespace apps {
+
+namespace {
+
+// Whether the guest can write `length` bytes at `address`, so that a request
+// with a bad pointer is refused instead of written through.
+bool IsGuestRangeWritable(Memory* memory, uint32_t address, uint32_t length) {
+  if (!address || !length) {
+    return false;
+  }
+  auto* heap = memory->LookupHeap(address);
+  if (!heap) {
+    return false;
+  }
+  const auto access = heap->QueryRangeAccess(address, address + length - 1);
+  return access == xe::memory::PageAccess::kReadWrite ||
+         access == xe::memory::PageAccess::kExecuteReadWrite;
+}
+
+}  // namespace
 
 XLiveBaseApp::XLiveBaseApp(KernelState* kernel_state)
     : App(kernel_state, 0xFC) {}
@@ -71,6 +94,11 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
              buffer_length);
       return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
     }
+    case 0x0005800E: {
+      // XUserMuteListQuery. The second argument is the address of the
+      // caller's BOOL, not a length.
+      return UserMuteListQuery(buffer_ptr, buffer_length);
+    }
     case 0x00058020: {
       // 0x00058004 is called right before this.
       // We should create a XamEnumerate-able empty list here, but I'm not
@@ -105,6 +133,38 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
   return X_E_FAIL;
+}
+
+X_HRESULT XLiveBaseApp::UserMuteListQuery(uint32_t buffer_ptr,
+                                          uint32_t on_mute_list_ptr) {
+  // Xenia keeps no mute list, so nobody is on it. Kinect Adventures' voice
+  // code asks about each talker in its table for each signed-in user, many
+  // times a second for as long as a profile is signed in, and reads only the
+  // BOOL: FALSE leaves the talker audible. Its XLive library drops the
+  // message's own result and returns the buffer's, which none of its three
+  // callers looks at.
+  if (!IsGuestRangeWritable(memory_, buffer_ptr,
+                            sizeof(X_USER_MUTE_LIST_QUERY)) ||
+      !IsGuestRangeWritable(memory_, on_mute_list_ptr, sizeof(uint32_t))) {
+    XELOGD("XUserMuteListQuery({:08X}, {:08X}): not a writable request",
+           buffer_ptr, on_mute_list_ptr);
+    return X_E_INVALIDARG;
+  }
+  auto* query = memory_->TranslateVirtual<X_USER_MUTE_LIST_QUERY*>(buffer_ptr);
+  const uint32_t user_index = query->user_index;
+  uint32_t result = X_ERROR_SUCCESS;
+  if (user_index >= XUserMaxUserCount) {
+    result = X_ERROR_INVALID_PARAMETER;
+  } else if (!kernel_state_->xam_state()->IsUserSignedIn(user_index)) {
+    result = X_ERROR_NO_SUCH_USER;
+  } else {
+    xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(on_mute_list_ptr),
+                                 0);
+  }
+  query->result = result;
+  XELOGD("XUserMuteListQuery({}, {:016X}, {:08X}) = {:08X}", user_index,
+         query->remote_xuid.get(), on_mute_list_ptr, result);
+  return X_E_SUCCESS;
 }
 
 }  // namespace apps

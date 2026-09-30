@@ -1171,6 +1171,14 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
     y0 = 0;
     x1 = int32_t(rb_copy_dest_pitch.copy_dest_pitch);
     y1 = int32_t(rb_copy_dest_pitch.copy_dest_height);
+    // This stays a warning, once per process, because the extent is inferred:
+    // the real rectangle is whatever that vertex shader draws, and xenia does
+    // not run it for a resolve. It serves 4D5308ED's skeletal tracker, whose
+    // resolves fill their destinations. A pipeline whose shader draws less
+    // than its destination, or away from the origin, would instead get the
+    // destination's whole pitch by height from the top left of the render
+    // target, clipped to the scissor - texels it never resolved overwritten
+    // with the wrong pixels.
     static bool destination_extent_reported = false;
     if (!destination_extent_reported) {
       destination_extent_reported = true;

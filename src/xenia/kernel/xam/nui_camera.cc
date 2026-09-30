@@ -64,16 +64,6 @@ constexpr uint8_t kColourBlackChroma = 0x80;
 // modulus of 1,666,666 ticks already describes.
 constexpr uint32_t kDepthFramePeriodUs = 33333;
 
-// The ninth of the fourteen code-25 values is the only one the runtime tests:
-// a zero there makes it skip the tail of its configuration - the code-15 "set
-// timing" request included - the whole body of its per-frame graphics
-// callback, its exposure scheduler and one branch of its colour completion.
-// The other thirteen are only added, subtracted, compared or handed straight
-// back with code 15; not one of them is a divisor, a modulus or a loop count,
-// so a zero in them changes no control flow and the camera answers only what
-// the kernel can account for.
-constexpr size_t kTimingFramePeriodIndex = 8;
-
 // The exposure settings code 36 reads back, as the title's own code-35 block
 // sends them (docs/nui.md, "Request codes"): its 0x80000000 stream flag with
 // the four "value valid" bits set, the 640x480 resolution, the four limits it
@@ -304,7 +294,8 @@ X_STATUS NuiCamera::HandleGetTiming(uint32_t request_ptr) {
   }
   // The runtime multiplies each of the fourteen values by 50 and keeps them as
   // its timing state; the first and the sixth also go back to the camera with
-  // code 15. Only the frame period is answered, for the reasons above.
+  // code 15. Only the frame period is answered, for the reasons given with
+  // kTimingFramePeriodIndex.
   auto* block =
       kernel_state_->memory()->TranslateVirtual<NuiCameraGetTimingRequest*>(
           request_ptr);

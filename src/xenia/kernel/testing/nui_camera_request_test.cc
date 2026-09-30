@@ -80,10 +80,11 @@ TEST_CASE("The per-code request blocks match the runtime's builders",
   CHECK(offsetof(NuiCameraGetTimingRequest, values) == 4);
   CHECK(sizeof(NuiCameraGetTimingRequest) == 60);
   // The frame period is the only one of the fourteen values the handler
-  // answers, and nui_camera.cc writes it at kTimingFramePeriodIndex 8, which
-  // is byte 36 of the block - the word the runtime reads it back from. The
+  // answers, and nui_camera.cc writes it at kTimingFramePeriodIndex, which has
+  // to be byte 36 of the block - the word the runtime reads it back from. The
   // two rows above pin the array's start and the block's size but not that.
-  CHECK(offsetof(NuiCameraGetTimingRequest, values) + 8 * sizeof(uint32_t) ==
+  CHECK(offsetof(NuiCameraGetTimingRequest, values) +
+            kTimingFramePeriodIndex * sizeof(uint32_t) ==
         36);
 
   CHECK(offsetof(NuiCameraSetTimingRequest, context) == 16);

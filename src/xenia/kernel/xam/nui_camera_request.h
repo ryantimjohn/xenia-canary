@@ -150,6 +150,16 @@ struct NuiCameraGetTimingRequest {
 };
 static_assert(sizeof(NuiCameraGetTimingRequest) == 60, "Size matters");
 
+// The ninth of the fourteen code-25 values is the only one the runtime tests:
+// a zero there makes it skip the tail of its configuration - the code-15 "set
+// timing" request included - the whole body of its per-frame graphics
+// callback, its exposure scheduler and one branch of its colour completion.
+// The other thirteen are only added, subtracted, compared or handed straight
+// back with code 15; not one of them is a divisor, a modulus or a loop count,
+// so a zero in them changes no control flow and the camera answers only what
+// the kernel can account for.
+constexpr size_t kTimingFramePeriodIndex = 8;
+
 // Code 15: set the timing, asynchronously. The runtime leaves its "a timing
 // change is in flight" flag set until the completion routine runs, so this
 // request has to be completed even though nothing acts on the values.

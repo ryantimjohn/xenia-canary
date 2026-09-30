@@ -46,8 +46,12 @@ struct ISensor;
 // the same device, so neither may hold up a depth frame. The pump starts the
 // tilt thread once the sensor is ready and a tilt call has asked for it, never
 // waits on it, and leaves it behind if a call into the sensor stops returning.
-// A title that makes no tilt call - any title but a Kinect one - never has the
-// motor or the accelerometer touched.
+// Until a tilt call asks, there is no tilt thread, so the motor is not moved
+// and the accelerometer is not read: a title that makes no tilt call - any
+// title but a Kinect one - gets only the angle read when the sensor opens. The
+// request lasts for the process, so a title opened after one that asked finds
+// the thread running. The calls that ask are the title's tilt calls and the
+// play frame log's (nui_log_play_frames); PeekTiltDegrees does not.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();
@@ -74,8 +78,10 @@ class KinectNuiSystem : public NuiSystem {
 
   // The angle the accelerometer measures once it has been read, and the angle
   // the motor last accepted (or the one read back when the sensor opened)
-  // until then.
+  // until then. PeekTiltDegrees gives the same angle without asking for the
+  // tilt thread.
   bool GetTiltDegrees(int32_t* out_degrees) override;
+  bool PeekTiltDegrees(int32_t* out_degrees) override;
   bool SetTiltDegrees(int32_t degrees) override;
   bool GetGravityVector(float* xyz) override;
   bool IsTiltMotorMoving() override;
@@ -212,13 +218,13 @@ class KinectNuiSystem : public NuiSystem {
   // then refused rather than left waiting.
   std::atomic<bool> tilt_motor_unavailable_ = {false};
   // Set by the first tilt call - any of the four above, on whichever thread
-  // makes it, the depth preview's reading of the angle included - and never
-  // cleared. The pump starts the tilt thread once it is set and the sensor is
-  // ready, and again each time the sensor opens after that. The calls only
-  // ask: they run on the title's threads, and starting the thread, like
-  // watching it, is the pump's. Until the thread's first reading they answer
-  // as they do without an accelerometer, with the angle read when the sensor
-  // opened or the one the motor last accepted.
+  // makes it; PeekTiltDegrees is not one - and never cleared. The pump starts
+  // the tilt thread once it is set and the sensor is ready, and again each
+  // time the sensor opens after that. The calls only ask: they run on the
+  // title's threads, and starting the thread, like watching it, is the
+  // pump's. Until the thread's first reading they answer as they do without
+  // an accelerometer, with the angle read when the sensor opened or the one
+  // the motor last accepted.
   std::atomic<bool> tilt_wanted_ = {false};
   // Whether the first start of the tilt thread has been logged. The pump's
   // alone.

@@ -77,8 +77,10 @@ void NuiDepthPreviewDialog::OnDraw(ImGuiIO& io) {
           .c_str());
   ImGui::TextUnformatted(
       fmt::format("Frame: {}", nui_system->latest_sequence()).c_str());
+  // Only shown, so read without asking the backend for its tilt thread: this
+  // overlay is no title's tilt call.
   int32_t tilt_degrees = 0;
-  if (nui_system->GetTiltDegrees(&tilt_degrees)) {
+  if (nui_system->PeekTiltDegrees(&tilt_degrees)) {
     ImGui::TextUnformatted(
         fmt::format("Tilt: {} degrees", tilt_degrees).c_str());
   } else {

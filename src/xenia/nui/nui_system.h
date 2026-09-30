@@ -81,6 +81,14 @@ class NuiSystem {
   // Reads the current tilt angle of the sensor. Returns false when there is no
   // device to read it from.
   virtual bool GetTiltDegrees(int32_t* out_degrees) = 0;
+  // The same reading, for a caller that only shows it, such as a debug
+  // overlay, and so is no title's tilt call. A backend that starts its tilt
+  // machinery when a title first asks for the angle must not start it for this
+  // call. By default it is GetTiltDegrees, which is right for a backend with
+  // nothing to start.
+  virtual bool PeekTiltDegrees(int32_t* out_degrees) {
+    return GetTiltDegrees(out_degrees);
+  }
   // Moves the sensor's tilt motor, clamping the angle to the [-27, 27] degrees
   // the hardware can reach. Returns false when there is no device or when the
   // user has forbidden tilting with the nui_allow_tilt cvar.

@@ -252,13 +252,14 @@ void KinectNuiSystem::WorkerThreadMain() {
     }
 
     // Only with the sensor ready and depth flowing, and only once a tilt call
-    // has asked for them, are the tilt motor and the accelerometer touched,
-    // and then on a thread of their own: a motor command blocks for a second
-    // or so, and has been seen to take over three beside the frame fetches,
-    // which the depth frames cannot spare. A title that makes no tilt call
-    // never gets the thread. One that asked before the sensor was ready gets
-    // it as soon as the sensor is, and once asked for, it starts again each
-    // time the sensor opens.
+    // has asked for it, is the tilt thread started. It is where the motor is
+    // moved and the accelerometer read, on a thread of its own: a motor
+    // command blocks for a second or so, and has been seen to take over three
+    // beside the frame fetches, which the depth frames cannot spare. A title
+    // that makes no tilt call never gets the thread, and all it sees of the
+    // tilt is the angle read when the sensor opened. One that asked before the
+    // sensor was ready gets it as soon as the sensor is, and once asked for,
+    // it starts again each time the sensor opens, whichever title is loaded.
     if (!tilt_thread_ && tilt_wanted_.load(std::memory_order_acquire)) {
       StartTiltThread();
     }
@@ -979,6 +980,10 @@ void KinectNuiSystem::TurnAccelerometerOff() {
 
 bool KinectNuiSystem::GetTiltDegrees(int32_t* out_degrees) {
   WantTiltThread();
+  return PeekTiltDegrees(out_degrees);
+}
+
+bool KinectNuiSystem::PeekTiltDegrees(int32_t* out_degrees) {
   if (!out_degrees) {
     return false;
   }

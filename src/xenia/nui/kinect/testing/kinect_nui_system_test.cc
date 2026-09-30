@@ -12,11 +12,26 @@
 #include <cstdint>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/nui/nui_flags.h"
 
 namespace xe {
 namespace nui {
 namespace kinect {
 namespace test {
+
+// Sets nui_tilt_override for one case and puts it back, so that the other
+// cases in the process find it as they expect.
+class ScopedTiltOverride {
+ public:
+  explicit ScopedTiltOverride(int32_t degrees)
+      : saved_(cvars::nui_tilt_override) {
+    cvars::nui_tilt_override = degrees;
+  }
+  ~ScopedTiltOverride() { cvars::nui_tilt_override = saved_; }
+
+ private:
+  int32_t saved_;
+};
 
 // A Kinect backend that is never set up, so it loads no runtime and starts no
 // pump: nothing here needs Kinect10.dll or a sensor. Starting the tilt thread
@@ -53,6 +68,34 @@ TEST_CASE("Every tilt call asks the Kinect backend for its tilt thread",
     CHECK_FALSE(system.GetGravityVector(xyz));
   }
   SECTION("IsTiltMotorMoving") { CHECK_FALSE(system.IsTiltMotorMoving()); }
+  CHECK(system.tilt_wanted());
+}
+
+TEST_CASE("Peeking at the tilt angle does not ask for the tilt thread",
+          "[nui][kinect][tilt]") {
+  // The depth preview overlay shows the angle on every draw. That is no
+  // title's tilt call, so it must not get the thread started for a title that
+  // never asked for it.
+  UnsetKinectNuiSystem system;
+  int32_t degrees = 0;
+  CHECK_FALSE(system.PeekTiltDegrees(&degrees));
+  CHECK_FALSE(system.PeekTiltDegrees(nullptr));
+  CHECK_FALSE(system.tilt_wanted());
+}
+
+TEST_CASE("Peeking at the tilt angle gives the angle a title's read does",
+          "[nui][kinect][tilt]") {
+  // With no sensor, nui_tilt_override is the one angle there is to give.
+  ScopedTiltOverride override_degrees(-9);
+  UnsetKinectNuiSystem system;
+  int32_t peeked = 0;
+  REQUIRE(system.PeekTiltDegrees(&peeked));
+  CHECK(peeked == -9);
+  CHECK_FALSE(system.tilt_wanted());
+
+  int32_t read = 0;
+  REQUIRE(system.GetTiltDegrees(&read));
+  CHECK(read == peeked);
   CHECK(system.tilt_wanted());
 }
 

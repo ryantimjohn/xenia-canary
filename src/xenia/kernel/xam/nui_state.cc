@@ -20,6 +20,7 @@
 #include "xenia/emulator.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/util/guest_range.h"
 #include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_guide_frame.h"
 #include "xenia/kernel/xam/nui_messages.h"
@@ -974,29 +975,16 @@ void NuiState::RememberFloor(const std::array<float, 4>& plane, uint32_t flag) {
   remembered_floor_ = floor;
 }
 
+// The checks themselves live in util/guest_range.h, where the XLIVEBASE app
+// uses them too. These members only fill in this state's memory, and stay
+// because the camera transport and the handlers above ask through the state
+// they hold.
 bool NuiState::IsGuestRangeReadable(uint32_t address, uint32_t length) const {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = kernel_state_->memory()->LookupHeap(address);
-  if (!heap) {
-    return false;
-  }
-  return heap->QueryRangeAccess(address, address + length - 1) !=
-         xe::memory::PageAccess::kNoAccess;
+  return util::IsGuestRangeReadable(kernel_state_->memory(), address, length);
 }
 
 bool NuiState::IsGuestRangeWritable(uint32_t address, uint32_t length) const {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = kernel_state_->memory()->LookupHeap(address);
-  if (!heap) {
-    return false;
-  }
-  const auto access = heap->QueryRangeAccess(address, address + length - 1);
-  return access == xe::memory::PageAccess::kReadWrite ||
-         access == xe::memory::PageAccess::kExecuteReadWrite;
+  return util::IsGuestRangeWritable(kernel_state_->memory(), address, length);
 }
 
 std::string NuiState::ReadGuestString(uint32_t address, uint32_t length) const {

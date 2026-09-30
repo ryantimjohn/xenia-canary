@@ -10,6 +10,7 @@
 #include "xenia/kernel/xam/apps/xlivebase_app.h"
 
 #include "xenia/base/logging.h"
+#include "xenia/kernel/util/guest_range.h"
 #include "xenia/kernel/xam/apps/xlivebase_messages.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/memory.h"
@@ -19,25 +20,6 @@ namespace xe {
 namespace kernel {
 namespace xam {
 namespace apps {
-
-namespace {
-
-// Whether the guest can write `length` bytes at `address`, so that a request
-// with a bad pointer is refused instead of written through.
-bool IsGuestRangeWritable(Memory* memory, uint32_t address, uint32_t length) {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = memory->LookupHeap(address);
-  if (!heap) {
-    return false;
-  }
-  const auto access = heap->QueryRangeAccess(address, address + length - 1);
-  return access == xe::memory::PageAccess::kReadWrite ||
-         access == xe::memory::PageAccess::kExecuteReadWrite;
-}
-
-}  // namespace
 
 XLiveBaseApp::XLiveBaseApp(KernelState* kernel_state)
     : App(kernel_state, 0xFC) {}
@@ -143,27 +125,27 @@ X_HRESULT XLiveBaseApp::UserMuteListQuery(uint32_t buffer_ptr,
   // BOOL: FALSE leaves the talker audible. Its XLive library drops the
   // message's own result and returns the buffer's, which none of its three
   // callers looks at.
-  if (!IsGuestRangeWritable(memory_, buffer_ptr,
-                            sizeof(X_USER_MUTE_LIST_QUERY)) ||
-      !IsGuestRangeWritable(memory_, on_mute_list_ptr, sizeof(uint32_t))) {
+  if (!util::IsGuestRangeWritable(memory_, buffer_ptr,
+                                  sizeof(X_USER_MUTE_LIST_QUERY)) ||
+      !util::IsGuestRangeWritable(memory_, on_mute_list_ptr,
+                                  sizeof(uint32_t))) {
     XELOGD("XUserMuteListQuery({:08X}, {:08X}): not a writable request",
            buffer_ptr, on_mute_list_ptr);
     return X_E_INVALIDARG;
   }
   auto* query = memory_->TranslateVirtual<X_USER_MUTE_LIST_QUERY*>(buffer_ptr);
   const uint32_t user_index = query->user_index;
-  uint32_t result = X_ERROR_SUCCESS;
-  if (user_index >= XUserMaxUserCount) {
-    result = X_ERROR_INVALID_PARAMETER;
-  } else if (!kernel_state_->xam_state()->IsUserSignedIn(user_index)) {
-    result = X_ERROR_NO_SUCH_USER;
-  } else {
+  const UserMuteListAnswer answer =
+      AnswerUserMuteListQuery(user_index, [this](uint32_t index) {
+        return kernel_state_->xam_state()->IsUserSignedIn(index);
+      });
+  if (answer.on_mute_list) {
     xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(on_mute_list_ptr),
-                                 0);
+                                 *answer.on_mute_list);
   }
-  query->result = result;
+  query->result = answer.result;
   XELOGD("XUserMuteListQuery({}, {:016X}, {:08X}) = {:08X}", user_index,
-         query->remote_xuid.get(), on_mute_list_ptr, result);
+         query->remote_xuid.get(), on_mute_list_ptr, answer.result);
   return X_E_SUCCESS;
 }
 

@@ -166,8 +166,10 @@ On a live Xbox 360 Kinect through the Kinect for Windows 1.8 runtime:
   disabled (the default), `XamShowNuiDeviceSelectorUI` supplies the first
   storage device, the hard drive.
 
-The title has been observed to start in River Rush on subsequent boots. Leave
-the activity through the guide gesture or controller Start, then choose "Leave
+The title has been observed to start directly in River Rush on subsequent boots.
+This is not expected behaviour and remains unresolved; the evidence does not
+establish a damaged image or a particular disc revision as the cause. Leave the
+activity through the guide gesture or controller Start, then choose "Leave
 Activity" to select another game.
 
 ### Placement and joining
@@ -496,6 +498,10 @@ at a stable tilt: one override cannot reproduce a moving sensor's entire
 recording. Start each comparison with the same saved-game data and compare the
 actual screen or level reached, since menu replay timing can vary.
 
+Keep the window restored when a recording navigates the host Kinect Guide by
+hovering: its hover timer advances in `NuiGuideDialog::OnDraw`, and a minimized
+window can prevent the recorded hover from closing the guide.
+
 What to look for needs no instrumented build: each item is a committed log line
 or the screen.
 
@@ -517,13 +523,15 @@ or the screen.
    searches nor steps up: no start-up 0 and no +4 or +12 of the no-floor branch
    (see "The block's tail: the remembered floor"). The framing's cut-at-top
    command, the pinned angle plus 34.2, can still repeat.
-6. **With a Debug build, close the title and launch it again** in the same
-   process (File > Close, or a save-state restore; both exist only in a build
-   with `DEBUG` defined). The log shows `NUI: title terminated: frame feed
-   stopped, N depth and M colour requests dropped.`, no completion runs after
-   it, and the second launch reaches the same screen as the first: the camera is
-   probed at state 4 again rather than at 2, so the runtime runs its
-   configuration and builds its depth table a second time.
+6. **With a Debug build, check title close and camera reinitialization** in the
+   same process. File > Close and save-state restore reach the termination path
+   only in a build with `DEBUG` defined. Check for `NUI: title terminated: frame
+   feed stopped, N depth and M colour requests dropped.` and no frame delivery
+   while the title is closed. On the second launch, the camera should be probed
+   at state 4 again rather than at 2, then configured with a new depth table and
+   feed. Check the rendered game separately: camera reinitialization succeeds in
+   the tested File > Close case, but full game restart fails as described under
+   "Camera stop and title termination" below.
 
 Compare errors and warnings with a baseline of the same recipe before the
 change. xenia prefixes errors with `!>` and warnings with `w>`; check for new
@@ -1790,6 +1798,12 @@ tracker reports no player at all.
   `--nui_tilt_override` at the recording's pitch. Menu timing remains
   nondeterministic: a replay may wait on START or enter a different level.
   Compare the actual screen or level reached, not elapsed time alone.
+* **Training movies.** The River Rush demonstration drawing plays substantially
+  slower than its source movie, with instruction text running ahead of it. One
+  measured interval advanced at about 15 source frames per second against the
+  authored 30 fps. Other samples show varying slowdown; a uniform exact
+  half-speed error has not been established, and the text clock's rate has not
+  been measured. The cause remains unresolved.
 * **Colour and identity.** The colour ring receives constant black YUV 4:2:2.
   Identity messages provide the success answers needed for startup, without
   biometric enrolment, matching or callback delivery.
@@ -1817,17 +1831,25 @@ tracker reports no player at all.
   A separate title-termination path brackets `KernelState::TerminateTitle`'s
   guest-thread kill loop. Before it, `NuiState::OnTitleTerminating` rejects new
   requests with `X_STATUS_DEVICE_NOT_READY` and stops and joins the feed while
-  guest threads can still release locks. The join has no timeout. After it,
+  guest threads can still release locks. Internal feed poll/join waits use the
+  host thread handle directly; the join has no timeout. After it,
   `NuiState::OnTitleTerminated` drops queued requests without calling into the
   dying module, resets camera/per-title state and restores raised GPU read-back
   settings. File > Close and save-state restore reach this path only in a Debug
-  build. This path has not yet been verified by closing and relaunching a title
-  at runtime.
-* **GPU validation.** The Vulkan one-bit packing path compiles but has not been
-  run with this title. Kinect Adventures is the only exercised workload for the
-  wide 1-D texture changes and preservation of memory-exporting pixel draws
-  under multipass. Boot checks of Halo 3, Halo: Reach, Perfect Dark Zero, Fuzion
-  Frenzy 2, Rio, GoldenEye 007, Hydro Thunder Hurricane, Raskulls and Doritos
+  build. A Debug File > Close check completed the reset without an assertion and
+  delivered no frames while the title was closed. Reopening in the same process
+  reprobed camera state 4, configured the camera, rebuilt its depth table and
+  delivered fresh frames. However, the rendered image remained frozen with
+  repeated GPU interrupt callback lookup errors: full game restart failed.
+  Restart the emulator process after File > Close. Save-state restore remains
+  unverified.
+* **GPU validation.** A Vulkan Kinect Adventures replay exercised the one-bit
+  packing path and displayed play-space detection, a hand cursor, a tracked
+  player and the Kinect Guide. This is menu/tracker coverage, not verification
+  of all five games on Vulkan. Kinect Adventures is the only exercised workload
+  for the wide 1-D texture changes and preservation of memory-exporting pixel
+  draws under multipass. Boot checks of Halo 3, Halo: Reach, Perfect Dark Zero,
+  Fuzion Frenzy 2, Rio, GoldenEye 007, Hydro Thunder Hurricane, Raskulls and Doritos
   Crash Course did not enter those changed paths. Thus they do not validate the
   paths for another title.
 * **GPU representation limits.** Wide 1-D point sampling is corrected to texel

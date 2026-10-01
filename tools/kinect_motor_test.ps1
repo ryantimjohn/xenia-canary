@@ -16,6 +16,12 @@
     * the accelerometer's elevation sampled every 250 ms through the settle
       window, so even a twitch shows up as a change in the trace.
 
+  The summary compares accepted targets with settled accelerometer readings
+  within 3 degrees. It needs at least two accepted targets more than 6 degrees
+  apart, three valid final samples per target, and no rejected commands or
+  failed readings. Otherwise it reports insufficient evidence. A mismatch
+  describes observed tracking, not a proven motor, gear or power-supply fault.
+
   Watch and listen while it runs: a healthy motor whines for about a second
   per command and the head visibly nods. Then compare with the printed trace.
 
@@ -141,25 +147,62 @@ function Format-Accel($a) {
   return ('({0,6:F3}, {1,6:F3}, {2,6:F3}) g -> {3,6:F1} deg' -f $a.x, $a.y, $a.z, $a.deg)
 }
 
+function Get-MotorSweepAssessment($rows) {
+  # Three degrees allows measurement noise; separated tolerance bands are
+  # needed to distinguish following commands from a stationary head.
+  $tolerance = 3.0
+  if (@($rows).Count -lt 2) {
+    return @{ Status = 'Inconclusive'; Message = 'insufficient sweep: need at least two usable targets.' }
+  }
+  foreach ($row in $rows) {
+    if (-not $row.SetAccepted) {
+      return @{ Status = 'Inconclusive'; Message = 'insufficient evidence: a command was rejected; inspect its HRESULT.' }
+    }
+    if ($null -eq $row.AccelAfter -or [double]::IsNaN($row.AccelAfter) -or
+        [double]::IsInfinity($row.AccelAfter) -or $row.SampleCount -lt 3 -or
+        $row.FailedSamples -gt 0 -or $null -eq $row.TailMin -or
+        $null -eq $row.TailMax -or ($row.TailMax - $row.TailMin) -gt $tolerance -or
+        [math]::Abs($row.AccelAfter - $row.TailMin) -gt $tolerance -or
+        [math]::Abs($row.AccelAfter - $row.TailMax) -gt $tolerance) {
+      return @{ Status = 'Inconclusive'; Message = 'insufficient evidence: missing, failed, too few or unsettled accelerometer readings.' }
+    }
+  }
+  $targets = $rows | Measure-Object -Property Commanded -Minimum -Maximum
+  if (($targets.Maximum - $targets.Minimum) -le (2 * $tolerance)) {
+    return @{ Status = 'Inconclusive'; Message = 'insufficient sweep: accepted targets must be more than 6 degrees apart.' }
+  }
+  $misses = @($rows | Where-Object {
+    [math]::Abs($_.AccelAfter - $_.Commanded) -gt $tolerance
+  })
+  if ($misses.Count -eq 0) {
+    return @{ Status = 'Tracked'; Message = 'settled accelerometer readings followed every accepted target within 3 degrees.' }
+  }
+  return @{ Status = 'Mismatch'; Message = ('settled accelerometer readings differed from {0} of {1} accepted targets by more than 3 degrees; this does not establish a hardware cause.' -f $misses.Count, @($rows).Count) }
+}
+
 function Sample-Accel([IntPtr] $sensor, [double] $seconds, [string] $label) {
   # Samples every 250 ms and prints a compact trace of the implied elevation.
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $trace = @()
   $vals = @()
+  $failed = 0
   while ($sw.Elapsed.TotalSeconds -lt $seconds) {
     $a = Read-Accel $sensor
-    if ($a.ok) {
+    if ($a.ok -and -not [double]::IsNaN($a.deg) -and -not [double]::IsInfinity($a.deg)) {
       $trace += ('{0:F1}' -f $a.deg)
       $vals += $a.deg
     } else {
-      $trace += ('ERR' + (Hr $a.hr))
+      $failed++
+      $trace += $(if ($a.ok) { 'INVALID' } else { 'ERR' + (Hr $a.hr) })
     }
     Start-Sleep -Milliseconds 250
   }
   Write-Host ("    accel trace {0} (every 250 ms): {1}" -f $label, ($trace -join ' '))
   if ($vals.Count -gt 0) {
     $m = $vals | Measure-Object -Minimum -Maximum
-    return @{ min = $m.Minimum; max = $m.Maximum; last = $vals[-1]; first = $vals[0] }
+    $tail = @($vals | Select-Object -Last 3) | Measure-Object -Minimum -Maximum
+    return @{ min = $m.Minimum; max = $m.Maximum; last = $vals[-1]; first = $vals[0]
+      count = $vals.Count; failed = $failed; tailMin = $tail.Minimum; tailMax = $tail.Maximum }
   }
   return $null
 }
@@ -227,26 +270,34 @@ try {
       Write-Host ("    API angle after: {0} deg (hr {1}); accelerometer {2} -> {3}, change {4}" -f $apiAfter, (Hr $hrGet), $beforeText, $afterText, $movedText)
       $rows += [pscustomobject]@{
         Commanded = $target; SetHr = (Hr $hrSet); SetMs = $ms; ApiAfter = $apiAfter
+        SetAccepted = ($hrSet -eq 0)
+        SampleCount = $(if ($s) { $s.count } else { 0 })
+        FailedSamples = $(if ($s) { $s.failed } else { 0 })
+        TailMin = $(if ($s) { $s.tailMin } else { $null })
+        TailMax = $(if ($s) { $s.tailMax } else { $null })
         AccelBefore = $(if ($before.ok) { [math]::Round($before.deg, 1) } else { $null })
-        AccelAfter = $(if ($after.ok) { [math]::Round($after.deg, 1) } else { $null })
+        AccelAfter = $(if ($after.ok) { $after.deg } else { $null })
         Change = $(if ([double]::IsNaN($moved)) { $null } else { [math]::Round($moved, 1) })
         TraceMin = $(if ($s) { [math]::Round($s.min, 1) } else { $null })
         TraceMax = $(if ($s) { [math]::Round($s.max, 1) } else { $null })
       }
     }
     Write-Host ""
-    Write-Host "SUMMARY (degrees, + = head up; a working motor makes AccelAfter track Commanded within a few degrees and SetMs about 500-1500):"
-    $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-    $span = ($rows | Where-Object { $_.AccelAfter -ne $null } | Measure-Object -Property AccelAfter -Minimum -Maximum)
-    if ($span.Count -gt 1) {
+    Write-Host "SUMMARY (degrees, + = head up; target agreement tolerance 3 degrees; SetMs is timing only):"
+    $rows | Select-Object Commanded, SetHr, SetMs, ApiAfter, AccelBefore,
+      AccelAfter, Change, TraceMin, TraceMax, SampleCount, FailedSamples |
+      Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+    $span = ($rows | Where-Object { $_.AccelAfter -ne $null -and
+      -not [double]::IsNaN($_.AccelAfter) -and
+      -not [double]::IsInfinity($_.AccelAfter) } |
+      Measure-Object -Property AccelAfter -Minimum -Maximum)
+    if ($span.Count -gt 0) {
       $range = $span.Maximum - $span.Minimum
-      $cmdMin = ($Angles | Measure-Object -Minimum).Minimum
-      $cmdMax = ($Angles | Measure-Object -Maximum).Maximum
-      Write-Host ("Across the sweep the accelerometer's elevation ranged {0:F1} .. {1:F1} deg ({2:F1} deg of travel) while the commands spanned {3} .. {4}." -f $span.Minimum, $span.Maximum, $range, $cmdMin, $cmdMax)
-      if ($range -lt 3) { Write-Host "VERDICT: the head did not move. Every command the runtime accepted left the accelerometer where it was: motor, gears, or the motor's supply." -ForegroundColor Yellow }
-      elseif ($range -lt 20) { Write-Host "VERDICT: the head moved, but far less than commanded: partial travel (stiff gears, a slipping drive, or a weak supply)." -ForegroundColor Yellow }
-      else { Write-Host "VERDICT: the motor works; the head followed the commands." -ForegroundColor Green }
+      Write-Host ("Across all available final readings the elevation ranged {0:F1} .. {1:F1} deg ({2:F1} deg of travel)." -f $span.Minimum, $span.Maximum, $range)
     }
+    $assessment = Get-MotorSweepAssessment $rows
+    $color = if ($assessment.Status -eq 'Tracked') { 'Green' } else { 'Yellow' }
+    Write-Host ("OBSERVATION: " + $assessment.Message) -ForegroundColor $color
   }
 
   [void][KinectMotor]::Release($sensor)

@@ -10,6 +10,7 @@
 #include "xenia/kernel/xam/nui_camera.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -19,6 +20,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
+#include "xenia/base/threading.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -683,12 +685,13 @@ NuiCameraTermination NuiCamera::OnTitleTerminated() {
 bool NuiCamera::HasFeedThreadEnded() {
   // XThread::is_running() is cleared as the thread leaves its entry point,
   // while it is still unwinding and still holds the reference to itself, so it
-  // says "gone" of a thread that is not gone yet. Waiting on the object with a
-  // zero timeout asks the host thread handle instead, which is signalled only
-  // once the thread has really ended, and a thread still winding down answers
-  // X_STATUS_TIMEOUT rather than success.
-  uint64_t timeout = 0;
-  return feed_thread_->Wait(0, 0, 0, &timeout) == X_STATUS_SUCCESS;
+  // says "gone" of a thread that is not gone yet. Poll the native thread
+  // handle, which is signalled only once the thread has really ended. These
+  // host lifecycle waits may run on the UI thread, where XObject::Wait's
+  // guest-thread wake bookkeeping is not valid.
+  return xe::threading::Wait(feed_thread_->thread(), false,
+                             std::chrono::milliseconds(0)) ==
+         xe::threading::WaitResult::kSuccess;
 }
 
 bool NuiCamera::StopAndJoinFeedThread() {
@@ -719,7 +722,9 @@ bool NuiCamera::StopAndJoinFeedThread() {
     feed_thread_abandoned_ = true;
     return true;
   }
-  thread->Wait(0, 0, 0, nullptr);
+  // Join the retained native thread without XObject::Wait's guest-thread
+  // wake bookkeeping: title close can reach here from the host UI thread.
+  xe::threading::Wait(thread->thread(), false);
   // Clearing the handle is what lets EnsureFeedThread start a feed again: it
   // refuses to while one it has already created is still remembered, so a
   // second title would otherwise never get a frame.

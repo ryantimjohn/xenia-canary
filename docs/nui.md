@@ -166,11 +166,14 @@ On a live Xbox 360 Kinect through the Kinect for Windows 1.8 runtime:
   disabled (the default), `XamShowNuiDeviceSelectorUI` supplies the first
   storage device, the hard drive.
 
-The title has been observed to start directly in River Rush on subsequent boots.
-This is not expected behaviour and remains unresolved; the evidence does not
-establish a damaged image or a particular disc revision as the cause. Leave the
-activity through the guide gesture or controller Start, then choose "Leave
-Activity" to select another game.
+The title can start directly in the introductory River Rush round on subsequent
+boots, even with saved progress. For the image identified below, the optional
+"Skip forced River Rush introduction" patch avoids this automatic selection.
+With unchanged console settings, an initial replay reached normal activity and
+Reflex Ridge level-selection menus, and a fresh-process restart reached the
+normal home menu. Neither required manual navigation. Without the workaround,
+leave the activity through the guide gesture or controller Start, then choose
+"Leave Activity" to select another game.
 
 ### Placement and joining
 
@@ -271,7 +274,22 @@ variants (`h`, `m`) and the second-player path have not been separately
 verified; they use the same pawn and attachment path **[inference]**: the same
 fix should apply. The stand-in remains faint.
 
-**Installing the patch.** xenia-canary ships no title patches with the emulator.
+**Optional menu-start workaround.** "Skip forced River Rush introduction"
+bypasses the console-derived part of the title's `IsBuildForOOBE` predicate. At
+`0x8237A5C8`, it replaces `bl 0x831ADD28` (`0x48E33761`) with `li r3,1`
+(`0x38600001`). The title's explicit `OOBE` and `LAUNCHEDFROMOOBE` command-line
+handling remains intact. This entry is limited to title `4D5308ED`, module hash
+`FEF1C9FF272B3BD9`, and is disabled by default. Enable it if you want the normal
+menu startup instead of the automatic introductory round.
+
+In bounded initial replay and fresh-process restart checks, the enabled entry
+reached normal menus and loaded no River Rush packages while the copied
+`xconfig.settings` remained byte-identical to its original value. This establishes
+a title-specific workaround; it does not define or change the console-wide
+setup-state lifecycle.
+The slow training movie remains a separate unresolved issue.
+
+**Installing the patches.** xenia-canary ships no title patches with the emulator.
 Its loader reads `<storage_root>\patches\*.patch.toml`, with filenames beginning
 with the title's eight hex digits. In a portable install the storage root is
 next to `xenia_canary.exe`; `--storage_root` overrides it, and the log's
@@ -281,7 +299,9 @@ repository](https://github.com/xenia-canary/game-patches): extract its
 `game-patches.7z` release and enable a desired patch with `is_enabled = true`.
 For this image, save the following as `patches\4D5308ED - Kinect
 Adventures!.patch.toml` next to the executable (or under your configured storage
-root), then set `is_enabled = true`.
+root), then set `is_enabled = true` for each entry you want to use. The menu-start
+workaround is independent of the Reflex Ridge avatar workaround. These entries
+are title patch payloads for game-patches, not hardcoded emulator behaviour.
 
 ```toml
 title_name = "Kinect Adventures!"
@@ -297,6 +317,15 @@ hash = "FEF1C9FF272B3BD9"
     [[patch.be32]]
         address = 0x82b63f18
         value = 0x48000048
+
+[[patch]]
+    name = "Skip forced River Rush introduction"
+    desc = "Avoid the automatic introductory River Rush round selected by console retail flags. Explicit OOBE launch options still work."
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x8237A5C8
+        value = 0x38600001
 ```
 
 Keep `apply_patches` enabled (the default). `[Patches Applied]` in the window

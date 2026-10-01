@@ -11,3 +11,12 @@ hash = "FEF1C9FF272B3BD9"
     [[patch.be32]]
         address = 0x82B63F18
         value = 0x48000048
+
+[[patch]]
+    name = "Skip forced River Rush introduction"
+    desc = "Avoid the automatic introductory River Rush round selected by console retail flags. Explicit OOBE launch options still work."
+    is_enabled = false
+
+    [[patch.be32]]
+        address = 0x8237A5C8
+        value = 0x38600001

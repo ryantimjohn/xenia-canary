@@ -8,9 +8,11 @@
 */
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <string>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -42,6 +44,14 @@ DEFINE_path(
     "per line, each side 32 hex characters; '#' or ';' begins a comment. When "
     "empty, keys passed to XeKeysSetKey are stored unchanged. The file is read "
     "at runtime and never shipped in the build.",
+    "Content");
+
+DEFINE_bool(
+    title_keys_log_fingerprints, false,
+    "Dev diagnostic: log non-reversible fingerprints (sha256 of \"fp:\"+bytes, "
+    "first 8 hex) of the key XeKeysSetKey receives and the key stored in the "
+    "slot. Confirms the game passes the expected title keys and that the "
+    "user-file substitution fired, without exposing any key bytes.",
     "Content");
 
 namespace xe {
@@ -1132,11 +1142,32 @@ static void EnsureTitleKeysLoaded() {
   });
 }
 
+// Non-reversible fingerprint: first 8 hex of sha256("fp:" + 16 bytes). Matches
+// the research scripts' fp(), so a logged value can be checked against the
+// disc's key-table entries without ever revealing a key byte.
+static std::string TitleKeyFingerprint(const uint8_t* bytes) {
+  sha256::SHA256 sha;
+  sha.add("fp:", 3);
+  sha.add(bytes, 16);
+  return sha.getHash().substr(0, 8);
+}
+
 dword_result_t XeKeysSetKey_entry(dword_t key_slot, lpvoid_t key_buffer,
                                   dword_t key_size) {
   EnsureTitleKeysLoaded();
-  return title_key_vault().SetKey(key_slot, key_buffer.as<const uint8_t*>(),
-                                  key_size);
+  const uint8_t* input = key_buffer.as<const uint8_t*>();
+  uint32_t result = title_key_vault().SetKey(key_slot, input, key_size);
+  if (cvars::title_keys_log_fingerprints && key_size == 16 && input) {
+    TitleKey stored{};
+    const bool have = title_key_vault().get_slot_key(key_slot, &stored);
+    XELOGI(
+        "XeKeys SetKey slot=0x{:X} status=0x{:08X} input-fp={} stored-fp={} "
+        "substituted={}",
+        static_cast<uint32_t>(key_slot), result, TitleKeyFingerprint(input),
+        have ? TitleKeyFingerprint(stored.data()) : "----",
+        have && std::memcmp(stored.data(), input, 16) != 0 ? "yes" : "no");
+  }
+  return result;
 }
 DECLARE_XBOXKRNL_EXPORT1(XeKeysSetKey, kNone, kImplemented);
 

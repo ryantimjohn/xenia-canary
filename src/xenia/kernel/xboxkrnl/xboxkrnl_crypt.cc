@@ -8,12 +8,17 @@
 */
 
 #include <algorithm>
+#include <fstream>
+#include <mutex>
+#include <sstream>
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+#include "xenia/kernel/xboxkrnl/xekeys_title_keys.h"
 
 #include "third_party/crypto/TinySHA1.hpp"
 #include "third_party/crypto/des/des.cpp"
@@ -29,6 +34,15 @@ extern "C" {
 #include "third_party/FFmpeg/libavutil/sha512.h"
 #include "third_party/aes_128/aes.h"
 }
+
+DEFINE_path(
+    title_keys_file, "",
+    "Path to a title-key file used by XeKeysSetKey / XeKeysAesCbc so Harmonix "
+    "titles (Dance Central) can decrypt their song keys. One 'set = use' pair "
+    "per line, each side 32 hex characters; '#' or ';' begins a comment. When "
+    "empty, keys passed to XeKeysSetKey are stored unchanged. The file is read "
+    "at runtime and never shipped in the build.",
+    "Content");
 
 namespace xe {
 namespace kernel {
@@ -1087,6 +1101,56 @@ dword_result_t XeKeysAesCbcUsingKey_entry(lpvoid_t obscured_key,
   return X_STATUS_SUCCESS;
 }
 DECLARE_XBOXKRNL_EXPORT1(XeKeysAesCbcUsingKey, kNone, kImplemented);
+
+// Title-key slots (0xE0..0xE7) used by Harmonix titles. On real hardware the
+// hypervisor derives each slot key from the bytes the game sets, mixing in
+// console/boot secrets that cannot be reproduced off-console, so we instead
+// substitute a user-supplied "use" key when the "set" bytes are recognised.
+// The logic and AES live in the host-only, unit-tested xekeys_title_keys
+// module; these wrappers only translate guest pointers and load the key file.
+static TitleKeyVault& title_key_vault() {
+  static TitleKeyVault vault;
+  return vault;
+}
+
+static void EnsureTitleKeysLoaded() {
+  static std::once_flag once;
+  std::call_once(once, []() {
+    if (cvars::title_keys_file.empty()) {
+      return;
+    }
+    std::ifstream file(cvars::title_keys_file, std::ios::binary);
+    if (!file) {
+      XELOGW("XeKeys: could not open the title-key file");
+      return;
+    }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    auto pairs = ParseTitleKeyPairs(buffer.str());
+    title_key_vault().set_pairs(pairs);
+    XELOGI("XeKeys: loaded {} title-key pair(s)", pairs.size());
+  });
+}
+
+dword_result_t XeKeysSetKey_entry(dword_t key_slot, lpvoid_t key_buffer,
+                                  dword_t key_size) {
+  EnsureTitleKeysLoaded();
+  return title_key_vault().SetKey(key_slot, key_buffer.as<const uint8_t*>(),
+                                  key_size);
+}
+DECLARE_XBOXKRNL_EXPORT1(XeKeysSetKey, kNone, kImplemented);
+
+dword_result_t XeKeysAesCbc_entry(dword_t key_slot, lpvoid_t inp_ptr,
+                                  dword_t inp_size, lpvoid_t out_ptr,
+                                  lpvoid_t feed_ptr, dword_t encrypt) {
+  EnsureTitleKeysLoaded();
+  // A null feed pointer means ECB; never dereference it.
+  uint8_t* feed = feed_ptr ? feed_ptr.as<uint8_t*>() : nullptr;
+  return title_key_vault().AesCbc(key_slot, inp_ptr.as<const uint8_t*>(),
+                                  inp_size, out_ptr.as<uint8_t*>(), feed,
+                                  encrypt != 0);
+}
+DECLARE_XBOXKRNL_EXPORT1(XeKeysAesCbc, kNone, kImplemented);
 
 dword_result_t XeKeysObscureKey_entry(lpvoid_t input, lpvoid_t output) {
   // Based on HvxKeysObscureKey

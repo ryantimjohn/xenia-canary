@@ -217,6 +217,11 @@ What changed for Kinect titles:
   and raises `readback_resolve_watch_fallback` while a tracker is registered.
   With upstream's code unchanged, Dance Central 3 delivered 96 to 98% of its
   audio frames; with both changes it delivers 99.8%, as before the merge.
+- Without the old waits for the GPU, the title draws as many frames as the
+  graphics card allows. On the test laptop that overheated the card, and Dance
+  Central 3 fell from 20 frames per second to between 9 and 20 during a song.
+  `--framerate_limit=20` gives a steady 20 there, at the same graphics load as
+  before the merge.
 - File > Stop Game is available in every build and stops the camera feed first.
   The title can be opened again in the same process. Before, its picture stayed
   frozen.

@@ -64,7 +64,7 @@ int32_t InitializeAndOpenAvCodec(std::span<uint8_t> song_data,
     return ret;
   }
 
-  ret = avcodec_open2(av_context, decoder, NULL);
+  ret = avcodec_open2(av_context, decoder, nullptr);
   return ret;
 }
 
@@ -166,8 +166,20 @@ void AudioMediaPlayer::WorkerThreadMain() {
       continue;
     }
 
-    if (active_song_) {
+    {
+      std::lock_guard<std::mutex> lock(playback_mutex_);
+      in_playback_ = active_song_ != nullptr;
+    }
+
+    if (in_playback_) {
       Play();
+
+      {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        in_playback_ = false;
+      }
+
+      playback_cv_.notify_all();
     }
   }
 }
@@ -323,6 +335,31 @@ void AudioMediaPlayer::Stop(bool change_state, bool force) {
   }
 };
 
+void AudioMediaPlayer::ResetForTitleTermination() {
+  Stop(false, true);
+
+  {
+    std::unique_lock<std::mutex> lock(playback_mutex_);
+    active_song_ = nullptr;
+
+    if (!playback_cv_.wait_for(lock, std::chrono::seconds(2),
+                               [this] { return !in_playback_; })) {
+      XELOGW("AudioMediaPlayer: Playback didn't stop on title termination");
+      return;
+    }
+  }
+
+  DeleteDriver();
+
+  active_playlist_ = nullptr;
+  playlists_.clear();
+  current_song_handle_ = 0;
+  callback_ = 0;
+  callback_context_ = 0;
+  is_title_rendering_enabled_ = false;
+  xmp_override_ = false;
+}
+
 void AudioMediaPlayer::Continue() {
   if (!IsPaused()) {
     return;
@@ -414,19 +451,21 @@ std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
     return {};
   }
 
-  std::span<uint8_t> buffer = {
-      static_cast<uint8_t*>(av_malloc(vfs_file->entry()->size())),
-      vfs_file->entry()->size()};
-
-  if (buffer.empty()) {
+  const size_t file_size = vfs_file->entry()->size();
+  uint8_t* data =
+      file_size ? static_cast<uint8_t*>(av_malloc(file_size)) : nullptr;
+  if (!data) {
+    vfs_file->Destroy();
     return {};
   }
+  std::span<uint8_t> buffer = {data, file_size};
 
   size_t bytes_read = 0;
   result = vfs_file->ReadSync(buffer, 0, &bytes_read);
+  vfs_file->Destroy();
   if (result != X_ERROR_SUCCESS) {
     // Read failed. We need to manually release resources from av_malloc.
-    av_freep(buffer.data());
+    av_free(data);
     return {};
   }
 
@@ -471,6 +510,35 @@ X_STATUS AudioMediaPlayer::SetVolume(float volume) {
 
   driver_->SetVolume(volume_);
   return X_STATUS_SUCCESS;
+}
+
+AudioMediaPlayer::ControllerSettings& AudioMediaPlayer::GetControllerSettings(
+    XMP_CLIENT xmp_client) {
+  PlaybackController controller = PlaybackController::User;
+  if (xmp_client == XMP_CLIENT::Game) {
+    controller = PlaybackController::Game;
+  } else if (xmp_client == XMP_CLIENT::MCE) {
+    controller = PlaybackController::MCE;
+  }
+
+  return controller_settings_[uint32_t(controller)];
+}
+
+void AudioMediaPlayer::SetPlaybackController(
+    PlaybackController playback_controller) {
+  const bool changed = playback_controller != playback_controller_;
+  playback_controller_ = playback_controller;
+  if (!changed ||
+      uint32_t(playback_controller) >= xe::countof(controller_settings_)) {
+    return;
+  }
+
+  const ControllerSettings& settings =
+      controller_settings_[uint32_t(playback_controller)];
+  SetPlaybackMode(settings.playback_mode);
+  SetRepeatMode(settings.repeat_mode);
+  SetPlaybackFlags(settings.playback_flags);
+  SetVolume(settings.volume);
 }
 
 bool AudioMediaPlayer::IsLastSongInPlaylist() const {

@@ -30,7 +30,7 @@ class XmaDecoder;
 class AudioSystem {
  public:
   static constexpr size_t kMaximumQueuedFrames = 64;
-  static constexpr uint32_t kAudioPumpInterval = 5333u;
+  static constexpr double kAudioPumpInterval = 16000.0 / 3.0;
   static constexpr uint32_t kAudioIntervalSlack = 400u;
 
   virtual ~AudioSystem();
@@ -47,6 +47,7 @@ class AudioSystem {
   X_STATUS RegisterClient(uint32_t callback, uint32_t callback_arg,
                           size_t* out_index);
   void UnregisterClient(size_t index);
+  void UnregisterAllClients();
   void SubmitFrame(size_t index, float* samples);
 
   // Creates an independent, non-registered driver instance.
@@ -86,7 +87,7 @@ class AudioSystem {
   static constexpr size_t kMaximumClientCount = 8;
   struct {
     AudioDriver* driver;
-    uint64_t next_pump_us;
+    double next_pump_us;
     uint32_t callback;
     uint32_t callback_arg;
     uint32_t wrapped_callback_arg;

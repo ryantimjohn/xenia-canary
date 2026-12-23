@@ -86,7 +86,8 @@ class TitleKeyVault {
   //   - feed != nullptr: CBC using |feed| as the IV, updated in place exactly
   //     like the real export (last ciphertext block on encrypt, last input
   //     block on decrypt).
-  // |encrypt| nonzero encrypts; zero decrypts (Dance Central decrypts). Returns:
+  // |encrypt| nonzero encrypts; zero decrypts (Dance Central decrypts).
+  // Returns:
   //   Unsuccessful  - slot outside range or never set
   //   InvalidLength - size not a multiple of 16
   //   Success       - done

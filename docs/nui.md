@@ -1138,9 +1138,13 @@ All four return 0 on success; the callers only test for zero. The ST loader
 passes a window size of 0x80000 and a work buffer of 0x83210 bytes (0x80000 of
 window plus 12,816 of state); the asset loader passes 0x8000 and checks after
 the call that `*pcbDataBlockMax <= 0x8000` and `*pcbSrcBufferMin <= 0x9800`.
-Because xenia decompresses on the host, `pvWorkBuffer` is ignored and a context
-is just a handle into a table in `xboxkrnl_lzx.cc`; the decoder itself is
-`xe::kernel::xboxkrnl::LzxDecompressor` (`lzx_decompressor.{h,cc}`) on top of
+Because xenia decompresses on the host, it writes only a four-byte tag to
+`pvWorkBuffer` and keeps no window or decoder state there. The context is that
+buffer's guest address (or the address of memory from `pfnAlloc`, when the title
+supplies one), and a table in `xboxkrnl_ldi.cc` finds the host decoder by it.
+`*pcbSrcBufferMin` is the block size plus 0x1800, which gives the asset loader
+exactly its 0x9800 limit. The decoder itself is
+`xe::kernel::util::LdiDecompressor` (`util/ldi_decompressor.{h,cc}`) on top of
 mspack's `lzxd`.
 
 The stream framing, as the loader walks it (0x82d64d90): a 443-byte header
@@ -1183,9 +1187,8 @@ keeps in the kernel's guest globals (`ExThreadObjectType` to
 `ObSymbolicLinkObjectType`) and that has an `allocate_proc`, as every type
 `ObCreateObject` can create objects of must. The last test is also what tells a
 header xenia allocated itself (`XObject::CreateNative`, whose private type is
-zero-filled) from one a title's `ObCreateObject` wrote. The decisions are plain
-functions in `src/xenia/kernel/xboxkrnl/guest_object_type.{h,cc}`, tested in the
-kernel suite.
+zero-filled) from one a title's `ObCreateObject` wrote. The kernel suite covers
+these rules in `guest_object_type_test.cc` and `object_table_guest_open_test.cc`.
 
 - **Allocate:** `ObCreateObject` runs `allocate_proc`.
 - **Reference:** `ObReferenceObjectByHandle` checks the cached guest type first.
@@ -1197,17 +1200,15 @@ kernel suite.
   with no kernel lock held, on every close from a guest thread. `count` is the
   number of guest opens across the object's live handles before this close;
   pointer references are excluded and duplicate handles are counted together.
-  It then releases the handle (a Debug line,
-  `NtClose(<handle>): close procedure <proc>(<object>, <count>) of type
-  <type>`). A close from a host thread has no guest thread to run the
-  procedure on, so it skips it (a Debug line, `NtClose(<handle>) on a host
-  thread: close procedure <proc> of type <type> is not run`) but releases the
-  handle and sees to the dispatch header just the same (see "After the last
-  handle" below); none does, since xenia's own two callers of `NtClose` are
-  exports that run on the title's threads. A `close_proc` that is not guest code
-  (not aligned, not readable, or outside every loaded module's code) is not
-  called and is reported once at Warning, since a header read in front of an
-  object `ObCreateObject` did not make can name anything.
+  It then releases the handle. A close from a host thread has no guest thread to
+  run the procedure on, so it skips it (a Debug line, `NtClose(<handle>): guest
+  close procedure skipped on a host thread`) but releases the handle and sees to
+  the dispatch header just the same (see "After the last handle" below); none
+  does, since xenia's own two callers of `NtClose` are exports that run on the
+  title's threads. A `close_proc` that is not guest code (not aligned, not
+  readable, or outside every loaded module's code) is not called and is reported
+  at Debug, since a header read in front of an object `ObCreateObject` did not
+  make can name anything.
 - **Open:** `ObOpenObjectByPointer` hands the wrapper's own handle to the title
   on the first open of such an object, whoever made the wrapper, and takes a
   reference of its own only on later opens. A nonzero cached guest type before
@@ -1784,7 +1785,7 @@ tracker reports no player at all.
   observed stream closes received 1. Guest `delete_proc` and `free_proc` are
   not called: xenia keeps no guest pointer count to determine the last
   reference, and does not reclaim that memory. A non-zero delete procedure is
-  noted once at Debug; the NUI stream type's delete procedure is 0.
+  noted at Debug; the NUI stream type's delete procedure is 0.
 * **LZX coverage.** The `LDI*` implementation has one real-stream reference: the
   tracking database, 691 blocks and 22,614,016 decompressed bytes. Unit tests
   cover the shim's boundaries, not another title's asset stream.

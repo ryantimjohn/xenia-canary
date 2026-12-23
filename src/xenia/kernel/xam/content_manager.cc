@@ -30,6 +30,8 @@ namespace kernel {
 namespace xam {
 
 static std::string_view kSpaFilename = "spa.bin";
+static std::string_view kHddContentDevicePath =
+    "\\Device\\Harddisk0\\Partition1\\Content";
 
 ContentManager::ContentManager(KernelState* kernel_state,
                                const std::filesystem::path& root_path)
@@ -114,7 +116,8 @@ ContentPackage* ContentManager::OpenAndMountPackage(
     const std::string_view root_path) {
   auto global_lock = global_critical_region_.Acquire();
 
-  return MountPackage(root_name, OpenPackage(host_path), root_path);
+  return MarkSystemPackage(
+      MountPackage(root_name, OpenPackage(host_path), root_path));
 }
 
 ContentPackage* ContentManager::CreateAndMountPackage(
@@ -122,7 +125,16 @@ ContentPackage* ContentManager::CreateAndMountPackage(
     const XCONTENT_DATA_INTERNAL& data) {
   auto global_lock = global_critical_region_.Acquire();
 
-  return MountPackage(root_name, CreatePackage(host_path, data));
+  return MarkSystemPackage(
+      MountPackage(root_name, CreatePackage(host_path, data)));
+}
+
+ContentPackage* ContentManager::MarkSystemPackage(ContentPackage* package) {
+  if (package) {
+    system_packages_.insert(std::string(package->GetDevicePath()));
+  }
+
+  return package;
 }
 
 ContentPackage* ContentManager::FindPackage(
@@ -222,7 +234,7 @@ std::filesystem::path ContentManager::ResolvePackagePath(
     auto package_root =
         ResolvePackageRoot(used_xuid, title_id, data.content_type);
     std::string final_name = xe::string_util::trim(data.file_name());
-    return package_root / xe::to_path(final_name);
+    return package_root / xe::to_path(xe::ensure_utf8(final_name));
   };
 
   if (data.content_type == XContentType::kPublisher) {
@@ -256,7 +268,7 @@ std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
   auto publisher_entries = xe::filesystem::FilterByName(
       xe::filesystem::ListDirectories(root_path_ /
                                       fmt::format("{:016X}", xuid)),
-      std::regex(publisher_id_regex));
+      publisher_id_regex);
 
   for (const auto& entry : publisher_entries) {
     std::filesystem::path path_to_publisher_dir =
@@ -293,8 +305,7 @@ std::vector<XCONTENT_DATA_INTERNAL> ContentManager::ListContent(
 
   if (content_type == XContentType::kProfile) {
     const auto xuid_dir = xe::filesystem::FilterByName(
-        xe::filesystem::ListDirectories(root_path_),
-        std::regex("[A-Fa-f0-9]{16}"));
+        xe::filesystem::ListDirectories(root_path_), "[A-Fa-f0-9]{16}");
 
     for (const auto& xuid : xuid_dir) {
       auto package_root =
@@ -316,16 +327,14 @@ std::vector<XCONTENT_DATA_INTERNAL> ContentManager::ListContent(
   if (content_flags & XContentFlag::kEnumerateAllProfiles ||
       content_type == XContentType::kAll) {
     const auto xuid_dir = xe::filesystem::FilterByName(
-        xe::filesystem::ListDirectories(root_path_),
-        std::regex("[A-Fa-f0-9]{16}"));
+        xe::filesystem::ListDirectories(root_path_), "[A-Fa-f0-9]{16}");
 
     for (const auto& xuid : xuid_dir) {
       xuids.emplace(xe::string_util::from_string<uint64_t>(
           xe::path_to_utf8(xuid.name), true));
 
       const auto titles = xe::filesystem::FilterByName(
-          xe::filesystem::ListDirectories(xuid.path),
-          std::regex("[A-Fa-f0-9]{8}"));
+          xe::filesystem::ListDirectories(xuid.path), "[A-Fa-f0-9]{8}");
 
       for (const auto& title : titles) {
         title_ids.emplace(xe::string_util::from_string<uint32_t>(
@@ -350,7 +359,7 @@ std::vector<XCONTENT_DATA_INTERNAL> ContentManager::ListContent(
   if (title_id == kDashboardID && xuid == 0) {
     const auto common_titles = xe::filesystem::FilterByName(
         xe::filesystem::ListDirectories(root_path_ / kCommonContentDirectory),
-        std::regex("[A-Fa-f0-9]{8}"));
+        "[A-Fa-f0-9]{8}");
 
     for (const auto& title : common_titles) {
       title_ids.emplace(xe::string_util::from_string<uint32_t>(
@@ -423,6 +432,79 @@ bool ContentManager::ContentExists(const uint64_t xuid,
   return std::filesystem::exists(path);
 }
 
+std::string ContentManager::ResolveHddContentPath(
+    const uint64_t xuid, const XCONTENT_DATA_INTERNAL& data,
+    const bool create_directory) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  // Derived from the host path, so the content is found again when listed.
+  auto package_path = ResolvePackagePath(xuid, data);
+
+  // Workaround: on console this is a package file, but packages here are host
+  // directories, so a title opening it as a file fails. Hand out the package's
+  // header file instead until packages are stored as files.
+  std::error_code ec;
+  if (!create_directory && std::filesystem::is_directory(package_path, ec)) {
+    auto header_path = ComputeHeaderPath(package_path);
+    if (std::filesystem::is_regular_file(header_path, ec)) {
+      package_path = std::move(header_path);
+    }
+  }
+
+  const auto package_root = package_path.parent_path();
+  const auto file_name = xe::path_to_utf8(package_path.filename());
+
+  std::string mount_path(kHddContentDevicePath);
+  for (const auto& part : package_root.lexically_relative(root_path_)) {
+    mount_path += '\\';
+    mount_path += xe::path_to_utf8(part);
+  }
+
+  if (create_directory) {
+    std::filesystem::create_directories(package_root, ec);
+    if (ec) {
+      XELOGE("ContentManager: Failed to create {}: {}",
+             xe::path_to_utf8(package_root), ec.message());
+    }
+  }
+
+  MountHddPackageRoot(mount_path, package_root, file_name);
+
+  return mount_path + '\\' + file_name;
+}
+
+void ContentManager::MountHddPackageRoot(
+    const std::string& mount_path, const std::filesystem::path& package_root,
+    const std::string_view file_name) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  // The file system can be cleared behind our back, so ask it.
+  auto file_system = kernel_state_->file_system();
+  const auto entry = file_system->ResolvePath(mount_path);
+  if (entry && entry->device()->mount_path() == mount_path) {
+    if (auto device = dynamic_cast<vfs::HostPathDevice*>(entry->device())) {
+      device->AddHostEntry(file_name);
+    }
+    return;
+  }
+
+  // A writable HostPathDevice would create it.
+  std::error_code ec;
+  if (!std::filesystem::is_directory(package_root, ec)) {
+    return;
+  }
+
+  // Per package root, as the device snapshots its tree on mount.
+  auto device =
+      std::make_unique<vfs::HostPathDevice>(mount_path, package_root, false);
+  if (!device->Initialize()) {
+    XELOGE("ContentManager: Failed to mount {} at {}",
+           xe::path_to_utf8(package_root), mount_path);
+    return;
+  }
+  file_system->RegisterDevice(std::move(device));
+}
+
 X_RESULT ContentManager::CreateContent(const std::string_view root_name,
                                        const uint64_t xuid,
                                        const XCONTENT_DATA_INTERNAL& data) {
@@ -442,7 +524,8 @@ X_RESULT ContentManager::CreateContent(const std::string_view root_name,
   // Ensure that parent path exists
   std::filesystem::create_directories(package_path.parent_path());
 
-  if (!CreateAndMountPackage(package_path, root_name, data)) {
+  // Title content, unlike CreateAndMountPackage it is closed with the title.
+  if (!MountPackage(root_name, CreatePackage(package_path, data))) {
     return X_ERROR_ACCESS_DENIED;
   }
 
@@ -471,7 +554,11 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
       disc_number != -1 ? fmt::format("disc{:03}", disc_number) : "";
 
   // Open package.
-  auto package = OpenAndMountPackage(package_path, root_name, root_path);
+  // Title content (including the title update), unlike OpenAndMountPackage it
+  // is closed with the title. Otherwise the next title finds this one's
+  // content still mounted under the same root name.
+  auto package = MountPackage(root_name, OpenPackage(package_path), root_path);
+
   if (!package) {
     return X_ERROR_FILE_NOT_FOUND;
   }
@@ -532,6 +619,13 @@ X_RESULT ContentManager::CloseContentByDeviceName(
   return X_ERROR_SUCCESS;
 }
 
+void ContentManager::CloseTitleContent() {
+  auto global_lock = global_critical_region_.Acquire();
+  std::erase_if(mounted_packages_, [this](const auto& entry) {
+    return !system_packages_.contains(entry.first);
+  });
+}
+
 X_RESULT ContentManager::GetContentThumbnail(const uint64_t xuid,
                                              const XCONTENT_DATA_INTERNAL& data,
                                              std::vector<uint8_t>& buffer) {
@@ -585,11 +679,21 @@ X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::remove_all(package_path) > 0) {
-    return X_ERROR_SUCCESS;
-  } else {
+  std::error_code ec;
+  const auto removed = std::filesystem::remove_all(package_path, ec);
+
+  if (ec) {
+    XELOGE("ContentManager: Failed to delete {}: {}",
+           xe::path_to_utf8(package_path), ec.message());
+    return X_ERROR_ACCESS_DENIED;
+  }
+
+  if (removed == 0) {
     return X_ERROR_FILE_NOT_FOUND;
   }
+
+  std::filesystem::remove(ComputeHeaderPath(package_path), ec);
+  return X_ERROR_SUCCESS;
 }
 
 bool ContentManager::IsContentOpen(const XCONTENT_DATA_INTERNAL& data) const {

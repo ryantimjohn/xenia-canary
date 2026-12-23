@@ -426,6 +426,75 @@ void Win32Window::ApplyNewFullscreen() {
   }
 }
 
+void Win32Window::ApplyNewDesiredLogicalSize() {
+  if (IsFullscreen()) {
+    // Update the placement that will be restored when exiting fullscreen, in
+    // the DPI it was saved with (the exit rescales it if the DPI has changed).
+    pre_fullscreen_normal_client_width_ = ConvertSizeDpi(
+        GetDesiredLogicalWidth(), pre_fullscreen_dpi_, USER_DEFAULT_SCREEN_DPI);
+    pre_fullscreen_normal_client_height_ =
+        ConvertSizeDpi(GetDesiredLogicalHeight(), pre_fullscreen_dpi_,
+                       USER_DEFAULT_SCREEN_DPI);
+
+    RECT window_rect;
+    window_rect.left = 0;
+    window_rect.top = 0;
+    window_rect.right = LONG(pre_fullscreen_normal_client_width_);
+    window_rect.bottom = LONG(pre_fullscreen_normal_client_height_);
+
+    // The non-client area is removed while in fullscreen, use the style that
+    // will be reinstated when exiting it.
+    if (!AdjustWindowRectangle(
+            window_rect, GetWindowLong(hwnd_, GWL_STYLE) | WS_OVERLAPPEDWINDOW,
+            BOOL(GetMainMenu() != nullptr), GetWindowLong(hwnd_, GWL_EXSTYLE),
+            pre_fullscreen_dpi_)) {
+      return;
+    }
+
+    pre_fullscreen_placement_.rcNormalPosition.right =
+        pre_fullscreen_placement_.rcNormalPosition.left +
+        (window_rect.right - window_rect.left);
+    pre_fullscreen_placement_.rcNormalPosition.bottom =
+        pre_fullscreen_placement_.rcNormalPosition.top +
+        (window_rect.bottom - window_rect.top);
+
+    return;
+  }
+
+  // Note that WINDOWPLACEMENT contains workspace coordinates, but only the size
+  // of rcNormalPosition is changed here. If the window is maximized, this only
+  // changes the size it will be restored to.
+  WINDOWPLACEMENT placement;
+  placement.length = sizeof(placement);
+  if (!GetWindowPlacement(hwnd_, &placement)) {
+    return;
+  }
+
+  RECT window_rect;
+  window_rect.left = 0;
+  window_rect.top = 0;
+  window_rect.right = LONG(SizeToPhysical(GetDesiredLogicalWidth()));
+  window_rect.bottom = LONG(SizeToPhysical(GetDesiredLogicalHeight()));
+
+  if (!AdjustWindowRectangle(window_rect)) {
+    return;
+  }
+
+  placement.rcNormalPosition.right =
+      placement.rcNormalPosition.left + (window_rect.right - window_rect.left);
+  placement.rcNormalPosition.bottom =
+      placement.rcNormalPosition.top + (window_rect.bottom - window_rect.top);
+
+  // Don't change the minimized / maximized / normal state.
+  placement.flags = 0;
+  if (placement.showCmd == SW_SHOWMINIMIZED) {
+    placement.showCmd = SW_SHOWMINNOACTIVE;
+  }
+
+  // May send WM_SIZE, which reports the new sizes to the common Window.
+  SetWindowPlacement(hwnd_, &placement);
+}
+
 void Win32Window::ApplyNewTitle() {
   SetWindowTextW(hwnd_,
                  reinterpret_cast<LPCWSTR>(xe::to_utf16(GetTitle()).c_str()));
@@ -915,10 +984,10 @@ bool Win32Window::HandleMouse(UINT message, WPARAM wParam, LPARAM lParam,
 bool Win32Window::HandleKeyboard(
     UINT message, WPARAM wParam, LPARAM lParam,
     WindowDestructionReceiver& destruction_receiver) {
-  KeyEvent e(this, VirtualKey(wParam), lParam & 0xFFFF,
-             !!(lParam & (LPARAM(1) << 30)), !!(GetKeyState(VK_SHIFT) & 0x1),
-             !!(GetKeyState(VK_CONTROL) & 0x1), !!(GetKeyState(VK_MENU) & 0x1),
-             !!(GetKeyState(VK_CAPITAL) & 0x1));
+  KeyEvent e(
+      this, VirtualKey(wParam), lParam & 0xFFFF, !!(lParam & (LPARAM(1) << 30)),
+      !!(GetKeyState(VK_SHIFT) & 0x8000), !!(GetKeyState(VK_CONTROL) & 0x8000),
+      !!(GetKeyState(VK_MENU) & 0x8000), !!(GetKeyState(VK_CAPITAL) & 0x1));
   switch (message) {
     case WM_KEYDOWN:
       OnKeyDown(e, destruction_receiver);
@@ -1052,8 +1121,8 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
           ++path_size;             // Ensure space for the null terminator
           path.resize(path_size);  // Reserve space
           // Only getting first file dropped (other files ignored)
-          path_size =
-              DragQueryFileW(drop_handle, 0, (LPWSTR)&path[0], path_size);
+          path_size = DragQueryFileW(
+              drop_handle, 0, reinterpret_cast<LPWSTR>(&path[0]), path_size);
           if (path_size > 0) {
             path.resize(path_size);  // Will drop the null terminator
             FileDropEvent e(this, xe::to_path(path));
@@ -1365,7 +1434,8 @@ void Win32MenuItem::OnChildAdded(MenuItem* generic_child_item) {
           reinterpret_cast<LPCWSTR>(xe::to_utf16(child_item->text()).c_str()));
       break;
     case MenuItem::Type::kSeparator:
-      AppendMenuW(handle_, MF_SEPARATOR, UINT_PTR(child_item->handle_), 0);
+      AppendMenuW(handle_, MF_SEPARATOR, UINT_PTR(child_item->handle_),
+                  nullptr);
       break;
     case MenuItem::Type::kString:
       auto full_name = child_item->text();

@@ -38,7 +38,7 @@ ImGuiGuestNotification::ImGuiGuestNotification(ui::ImGuiDrawer* imgui_drawer,
   imgui_drawer->AddNotification(this);
 }
 
-ImGuiGuestNotification::~ImGuiGuestNotification() {}
+ImGuiGuestNotification::~ImGuiGuestNotification() = default;
 
 void ImGuiGuestNotification::UpdateNotificationState() {
   switch (current_stage_) {
@@ -53,7 +53,7 @@ void ImGuiGuestNotification::UpdateNotificationState() {
           PlaySound(std::wstring(notification_sound_path.begin(),
                                  notification_sound_path.end())
                         .c_str(),
-                    NULL,
+                    nullptr,
                     SND_FILENAME | SND_NODEFAULT | SND_NOSTOP | SND_ASYNC);
         }
       }
@@ -121,10 +121,17 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
   const float window_scale =
       std::fminf(screen_size.x / default_drawing_resolution.x,
                  screen_size.y / default_drawing_resolution.y);
-  const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
-  const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
-      default_font_size * default_notification_text_scale * window_scale,
-      FLT_MAX, -1.0f, longest_notification_text_line.data());
+  // Whole pixel sizes, so PixelSnapH works and resizing doesn't bake a new
+  // font size every frame.
+  const float font_size = std::round(
+      default_font_size * default_notification_text_scale * window_scale);
+
+  ImGui::PushFont(nullptr, font_size);
+  const ImVec2 text_size =
+      ImGui::CalcTextSize(longest_notification_text_line.data(),
+                          longest_notification_text_line.data() +
+                              longest_notification_text_line.size());
+  ImGui::PopFont();
 
   const ImVec2 final_notification_size =
       CalculateNotificationSize(text_size, window_scale);
@@ -154,10 +161,9 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
                         default_notification_background_color);
   ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
 
-  ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
+  ImGui::Begin("Notification Window", nullptr, NOTIFY_TOAST_FLAGS);
   {
-    ImGui::SetWindowFontScale(default_notification_text_scale * font_scale *
-                              window_scale);
+    ImGui::PushFont(nullptr, font_size);
     // Set offset to image to prevent it from being right on border.
     ImGui::SetCursorPos(ImVec2(final_notification_size.x * 0.005f,
                                final_notification_size.y * 0.05f));
@@ -171,6 +177,8 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
     if (notification_draw_progress_ > 0.5f) {
       ImGui::TextColored(white_color, "%s", GetNotificationText().data());
     }
+
+    ImGui::PopFont();
   }
   // Restore previous style
   ImGui::PopStyleVar();
@@ -195,10 +203,17 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
   const float window_scale =
       std::fminf(screen_size.x / default_drawing_resolution.x,
                  screen_size.y / default_drawing_resolution.y);
-  const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
-  const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
-      default_font_size * default_notification_text_scale * window_scale,
-      FLT_MAX, -1.0f, longest_notification_text_line.data());
+  // Whole pixel sizes, so PixelSnapH works and resizing doesn't bake a new
+  // font size every frame.
+  const float font_size = std::round(
+      default_font_size * default_notification_text_scale * window_scale);
+
+  ImGui::PushFont(nullptr, font_size);
+  const ImVec2 text_size =
+      ImGui::CalcTextSize(longest_notification_text_line.data(),
+                          longest_notification_text_line.data() +
+                              longest_notification_text_line.size());
+  ImGui::PopFont();
 
   const ImVec2 final_notification_size =
       CalculateNotificationSize(text_size, window_scale);
@@ -228,10 +243,9 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
                         default_notification_background_color);
   ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
 
-  ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
+  ImGui::Begin("Notification Window", nullptr, NOTIFY_TOAST_FLAGS);
   {
-    ImGui::SetWindowFontScale(default_notification_text_scale * font_scale *
-                              window_scale);
+    ImGui::PushFont(nullptr, font_size);
     // Set offset to image to prevent it from being right on border.
     ImGui::SetCursorPos(ImVec2(final_notification_size.x * 0.005f,
                                final_notification_size.y * 0.05f));
@@ -249,6 +263,8 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
     if (notification_draw_progress_ > 0.5f) {
       ImGui::TextColored(white_color, "%s", GetDescription().data());
     }
+
+    ImGui::PopFont();
   }
   // Restore previous style
   ImGui::PopStyleVar();

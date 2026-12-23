@@ -175,21 +175,22 @@ class XAudio2AudioDriver::VoiceCallback : public api::IXAudio2VoiceCallback {
  public:
   VoiceCallback(xe::threading::Semaphore* semaphore, AudioQueueTrace* trace)
       : semaphore_(semaphore), trace_(trace) {}
-  ~VoiceCallback() {}
+  ~VoiceCallback() = default;
 
-  void OnStreamEnd() noexcept {}
-  void OnVoiceProcessingPassEnd() noexcept {}
-  void OnVoiceProcessingPassStart(uint32_t samples_required) noexcept {}
-  void OnBufferEnd(void* context) noexcept {
+  void OnStreamEnd() noexcept override {}
+  void OnVoiceProcessingPassEnd() noexcept override {}
+  void OnVoiceProcessingPassStart(uint32_t samples_required) noexcept override {
+  }
+  void OnBufferEnd(void* context) noexcept override {
     auto ret = semaphore_->Release(1, nullptr);
     assert_true(ret);
     if (trace_) {
       trace_->BufferEnded();
     }
   }
-  void OnBufferStart(void* context) noexcept {}
-  void OnLoopEnd(void* context) noexcept {}
-  void OnVoiceError(void* context, HRESULT result) noexcept {
+  void OnBufferStart(void* context) noexcept override {}
+  void OnLoopEnd(void* context) noexcept override {}
+  void OnVoiceError(void* context, HRESULT result) noexcept override {
     if (trace_) {
       trace_->VoiceErrored();
     }
@@ -408,7 +409,7 @@ void XAudio2AudioDriver::SubmitFrame(float* frame) {
   buffer.LoopBegin = api::XE_XAUDIO2_NO_LOOP_REGION;
   buffer.LoopLength = 0;
   buffer.LoopCount = 0;
-  buffer.pContext = 0;
+  buffer.pContext = nullptr;
   if (api_minor_version_ >= 8) {
     hr = objects_.api_2_8.pcm_voice->SubmitSourceBuffer(&buffer);
   } else {

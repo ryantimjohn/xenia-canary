@@ -131,6 +131,9 @@ uint32_t InputGetKeystroke(observe::Api api, lpdword_t user_index_ptr,
         auto lock = input_system->lock();
         return operation(*input_system);
       },
+      []() -> UIInputFilter& {
+        return kernel_state()->xam_state()->ui_input_filter();
+      },
       completion);
   auto* paired = paired_capture::Active();
   std::optional<paired_capture::Words> paired_words;
@@ -249,6 +252,9 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
         auto input_system = kernel_state()->emulator()->input_system();
         auto lock = input_system->lock();
         return operation(*input_system);
+      },
+      []() -> UIInputFilter& {
+        return kernel_state()->xam_state()->ui_input_filter();
       },
       completion);
 

@@ -26,6 +26,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 #if XE_ARCH_AMD64
 #include "xenia/cpu/backend/x64/x64_backend.h"
@@ -169,7 +170,7 @@ class TestSuite {
       }
       std::string address(line_buffer, t_test_ - line_buffer);
       std::string name(t_test_ + strlen(" t test_"));
-      test_cases_.emplace_back(START_ADDRESS + std::stoul(address, 0, 16),
+      test_cases_.emplace_back(START_ADDRESS + std::stoul(address, nullptr, 16),
                                name);
     }
     fclose(f);
@@ -362,6 +363,29 @@ class TestRunner {
     return result;
   }
 
+  // The bytes of a MEMORY_IN or MEMORY_OUT annotation: after any spaces, each
+  // two characters are read as hex, as far as they go. The tests written as
+  // "[AB, CD, ...]" read as 00 0B CD 00 ..., and their expected values were
+  // written against that. A last single character is read alone; reading two
+  // there went past the end of the string.
+  static std::vector<uint8_t> ParseMemoryBytes(const std::string& text) {
+    std::vector<uint8_t> bytes;
+    size_t i = 0;
+    while (i < text.size()) {
+      while (i < text.size() && text[i] == ' ') {
+        ++i;
+      }
+      if (i >= text.size()) {
+        break;
+      }
+      std::string pair = text.substr(i, 2);
+      bytes.push_back(
+          static_cast<uint8_t>(std::strtoul(pair.c_str(), nullptr, 16)));
+      i += 2;
+    }
+    return bytes;
+  }
+
   bool SetupTestState(TestCase& test_case) {
     auto ppc_context = thread_state_->context();
     for (auto& it : test_case.annotations) {
@@ -376,19 +400,8 @@ class TestRunner {
         auto bytes_str = it.second.substr(space_pos + 1);
         uint32_t address = std::strtoul(address_str.c_str(), nullptr, 16);
         auto p = memory_->TranslateVirtual(address);
-        const char* c = bytes_str.c_str();
-        while (*c) {
-          while (*c == ' ') {
-            ++c;
-          }
-          if (!*c) {
-            break;
-          }
-          char ccs[3] = {c[0], c[1], 0};
-          c += 2;
-          uint32_t b = std::strtoul(ccs, nullptr, 16);
-          *p = static_cast<uint8_t>(b);
-          ++p;
+        for (uint8_t b : ParseMemoryBytes(bytes_str)) {
+          *p++ = b;
         }
       }
     }
@@ -423,24 +436,10 @@ class TestRunner {
         uint32_t address = std::strtoul(address_str.c_str(), nullptr, 16);
         auto base_address = memory_->TranslateVirtual(address);
         auto p = base_address;
-        const char* c = bytes_str.c_str();
         bool failed = false;
-        size_t count = 0;
         StringBuffer expecteds;
         StringBuffer actuals;
-        while (*c) {
-          while (*c == ' ') {
-            ++c;
-          }
-          if (!*c) {
-            break;
-          }
-          char ccs[3] = {c[0], c[1], 0};
-          c += 2;
-          count++;
-          uint32_t current_address =
-              address + static_cast<uint32_t>(p - base_address);
-          uint32_t expected = std::strtoul(ccs, nullptr, 16);
+        for (uint8_t expected : ParseMemoryBytes(bytes_str)) {
           uint8_t actual = *p;
 
           expecteds.AppendFormat(" {:02X}", expected);
@@ -596,18 +595,18 @@ TestResult RunTestInChildProcess(TestSuite& test_suite, TestCase& test_case) {
 }
 #endif  // !XE_COMPILER_MSVC
 
-void ProtectedRunTest(TestSuite& test_suite, TestRunner& runner,
+void ProtectedRunTest(TestSuite& test_suite, TestRunner* runner,
                       TestCase& test_case, int& failed_count,
                       int& passed_count) {
 #if XE_COMPILER_MSVC
   try {
-    if (!runner.Setup(test_suite)) {
+    if (!runner->Setup(test_suite)) {
       fprintf(stderr, "  [%s] FAILED SETUP\n", test_case.name.c_str());
       fflush(stderr);
       ++failed_count;
       return;
     }
-    if (runner.Run(test_case)) {
+    if (runner->Run(test_case)) {
       ++passed_count;
     } else {
       fprintf(stderr, "  [%s] FAILED\n", test_case.name.c_str());
@@ -746,7 +745,7 @@ bool RunTests(const std::vector<std::string>& test_names) {
             test_suite.name().c_str(), suite_tests.size(), pct);
     fflush(stdout);
     for (size_t i = 0; i < suite_tests.size(); i++) {
-      ProtectedRunTest(test_suite, runner, *suite_tests[i], failed_count,
+      ProtectedRunTest(test_suite, &runner, *suite_tests[i], failed_count,
                        passed_count);
       ++tests_done;
       if ((i + 1) % 500 == 0 && i + 1 < suite_tests.size()) {
@@ -800,10 +799,6 @@ bool RunTests(const std::vector<std::string>& test_names) {
   std::atomic<size_t> test_index{0};
 
   auto worker = [&]() {
-    // Dummy runner for API compatibility (not used on POSIX)
-    TestRunner* runner_ptr = nullptr;
-    TestRunner& runner = *runner_ptr;
-
     while (true) {
       size_t idx = test_index.fetch_add(1);
       if (idx >= all_tests.size()) {
@@ -814,7 +809,7 @@ bool RunTests(const std::vector<std::string>& test_names) {
       int local_failed = 0;
       int local_passed = 0;
 
-      ProtectedRunTest(*test_suite, runner, *test_case, local_failed,
+      ProtectedRunTest(*test_suite, nullptr, *test_case, local_failed,
                        local_passed);
 
       {

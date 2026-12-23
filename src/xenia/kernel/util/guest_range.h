@@ -19,30 +19,20 @@ namespace xe {
 namespace kernel {
 namespace util {
 
-// Reject null, empty, uncommitted, and inaccessible guest ranges.
+// Reject null pointers on top of the empty, wrapping, uncommitted and
+// inaccessible ranges that Memory::QueryRangeAccess reports as kNoAccess.
 inline bool IsGuestRangeReadable(Memory* memory, uint32_t address,
                                  uint32_t length) {
-  if (!address || !length) {
-    return false;
-  }
-  auto* heap = memory->LookupHeap(address);
-  if (!heap) {
-    return false;
-  }
-  return heap->QueryRangeAccess(address, address + length - 1) !=
-         xe::memory::PageAccess::kNoAccess;
+  return address && memory->QueryRangeAccess(address, length) !=
+                        xe::memory::PageAccess::kNoAccess;
 }
 
 inline bool IsGuestRangeWritable(Memory* memory, uint32_t address,
                                  uint32_t length) {
-  if (!address || !length) {
+  if (!address) {
     return false;
   }
-  auto* heap = memory->LookupHeap(address);
-  if (!heap) {
-    return false;
-  }
-  const auto access = heap->QueryRangeAccess(address, address + length - 1);
+  const auto access = memory->QueryRangeAccess(address, length);
   return access == xe::memory::PageAccess::kReadWrite ||
          access == xe::memory::PageAccess::kExecuteReadWrite;
 }

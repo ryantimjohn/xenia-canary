@@ -40,12 +40,15 @@ struct Completion {
 };
 
 // These are the production dispatch paths. Dependencies are callbacks so tests
-// can assert that early gates never acquire the input lock or read user_ptr.
-// WithDriver owns the existing input lock for the entire operation (including
-// the any-user loop), and releases it before observation/logging.
-template <typename UI, typename WithDriver>
+// can assert that argument checks never acquire the input lock or read
+// user_ptr. WithDriver owns the existing input lock for the entire operation
+// (including the any-user loop), and releases it before observation/logging.
+// GetFilter returns the UIInputFilter that hides the press which closed XAM UI;
+// it is only called on the driver route, with the input lock held.
+template <typename UI, typename WithDriver, typename GetFilter>
 uint32_t GetState(uint32_t user, uint32_t flags, hid::X_INPUT_STATE* output,
-                  UI&& is_ui_active, WithDriver&& with_driver, Completion& c) {
+                  UI&& is_ui_active, WithDriver&& with_driver,
+                  GetFilter&& get_filter, Completion& c) {
   c.user = user;
   c.user_valid = true;
   c.flags = flags;
@@ -57,52 +60,74 @@ uint32_t GetState(uint32_t user, uint32_t flags, hid::X_INPUT_STATE* output,
     c.route = Route::kInvalidUser;
     return c.result = X_ERROR_DEVICE_NOT_CONNECTED;
   }
+  const uint32_t driver_flags =
+      !flags ? hid::X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags;
   c.ui_checked = true;
   c.ui_active = is_ui_active();
   if (c.ui_active) {
+    // 58410A24 has to keep seeing whether the controller is connected, but not
+    // what it is doing.
     c.route = Route::kUI;
-    return c.result = X_ERROR_SUCCESS;
+    return c.result = with_driver([&](auto& driver) -> uint32_t {
+             hid::X_INPUT_STATE discarded_state = {};
+             ++c.driver_calls;
+             return driver.GetState(user, driver_flags, &discarded_state);
+           });
   }
   c.route = Route::kDriver;
-  return c.result = with_driver([&](auto& driver) {
+  return c.result = with_driver([&](auto& driver) -> uint32_t {
            ++c.driver_calls;
-           return driver.GetState(
-               user, !flags ? hid::X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
-               output);
+           const uint32_t result = driver.GetState(user, driver_flags, output);
+           if (output && result == X_ERROR_SUCCESS) {
+             get_filter().FilterState(user, output);
+           }
+           return result;
          });
 }
 
-template <typename UI, typename WithDriver>
+template <typename UI, typename WithDriver, typename GetFilter>
 uint32_t GetKeystroke(be<uint32_t>* user_ptr, uint32_t flags,
                       hid::X_INPUT_KEYSTROKE* output, UI&& is_ui_active,
-                      WithDriver&& with_driver, Completion& c) {
+                      WithDriver&& with_driver, GetFilter&& get_filter,
+                      Completion& c) {
   c.flags = flags;
   if (!output) {
     return c.result = X_ERROR_BAD_ARGUMENTS;
   }
   std::memset(output, 0, sizeof(*output));
   c.output_initialized = true;
-  c.ui_checked = true;
-  c.ui_active = is_ui_active();
-  if (c.ui_active) {
-    c.route = Route::kUI;
-    return c.result = X_ERROR_SUCCESS;
-  }
-  // Preserve the original dereference location: UI gate must not read this.
   uint32_t user = *user_ptr;
   c.user = user;
   c.user_valid = true;
+  if ((user & XUserIndexAny) == XUserIndexAny) {
+    user = 0;
+  }
+  c.ui_checked = true;
+  c.ui_active = is_ui_active();
+  if (c.ui_active) {
+    // 4D5307DC treats success as a keystroke, so report an empty queue, or a
+    // missing controller, and nothing else.
+    c.route = Route::kUI;
+    return c.result = with_driver([&](auto& driver) -> uint32_t {
+             hid::X_INPUT_STATE discarded_state = {};
+             ++c.driver_calls;
+             const uint32_t result = driver.GetState(
+                 user, !flags ? hid::X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
+                 &discarded_state);
+             return result == X_ERROR_DEVICE_NOT_CONNECTED ? result
+                                                           : X_ERROR_EMPTY;
+           });
+  }
   c.route = Route::kDriver;
   return c.result = with_driver([&](auto& driver) -> uint32_t {
-           if ((user & XUserIndexAny) == XUserIndexAny) {
-             user = 0;
-           }
+           auto& filter = get_filter();
            if (flags & hid::X_INPUT_FLAG::X_INPUT_FLAG_ANY_USER) {
              auto result = X_ERROR_DEVICE_NOT_CONNECTED;
              for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
                ++c.driver_calls;
                auto result = driver.GetKeystroke(i, flags, output);
-               if (result == X_ERROR_SUCCESS) {
+               if (result == X_ERROR_SUCCESS &&
+                   !filter.ShouldDropKeystroke(&driver, *output)) {
                  *user_ptr = output->user_index;
                  return result;
                }
@@ -113,6 +138,11 @@ uint32_t GetKeystroke(be<uint32_t>* user_ptr, uint32_t flags,
            }
            ++c.driver_calls;
            auto result = driver.GetKeystroke(user, flags, output);
+           if (result == X_ERROR_SUCCESS &&
+               filter.ShouldDropKeystroke(&driver, *output)) {
+             std::memset(output, 0, sizeof(*output));
+             return X_ERROR_EMPTY;
+           }
            if (XSUCCEEDED(result)) {
              *user_ptr = output->user_index;
            }

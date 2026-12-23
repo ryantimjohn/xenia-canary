@@ -8,6 +8,7 @@
  */
 
 #include <winternl.h>
+#include "third_party/date/include/date/tz.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/chrono_steady_cast.h"
 #include "xenia/base/logging.h"
@@ -60,6 +61,32 @@ XE_NTDLL_IMPORT(NtQueryEvent, cls_NtQueryEvent, NtQueryEventPointer);
 namespace xe {
 namespace threading {
 
+// Number of waits and sleeps the thread is in, shared with the Thread object
+// Thread::Create returned for it. Null for threads not created by
+// Thread::Create.
+thread_local std::shared_ptr<std::atomic<uint32_t>> current_blocking_depth_;
+
+// Marks a wait or a sleep, which holds no host locks, so the thread may be
+// terminated inside it (see Thread::IsAtTerminationSafePoint).
+class BlockingCallScope {
+ public:
+  BlockingCallScope() : depth_(current_blocking_depth_.get()) {
+    if (depth_) {
+      depth_->fetch_add(1);
+    }
+  }
+  ~BlockingCallScope() {
+    if (depth_) {
+      depth_->fetch_sub(1);
+    }
+  }
+  BlockingCallScope(const BlockingCallScope&) = delete;
+  BlockingCallScope& operator=(const BlockingCallScope&) = delete;
+
+ private:
+  std::atomic<uint32_t>* depth_;
+};
+
 void EnableAffinityConfiguration() {
   // chrispy: i don't think this is necessary,
   // affinity always seems to be the system mask? research more
@@ -108,8 +135,8 @@ void raise_thread_name_exception(HANDLE thread, const std::string& name) {
 static void set_name(HANDLE thread, const std::string_view name) {
   auto kernel = GetModuleHandleW(L"kernel32.dll");
   if (kernel) {
-    auto func =
-        (SetThreadDescriptionFn)GetProcAddress(kernel, "SetThreadDescription");
+    auto func = reinterpret_cast<SetThreadDescriptionFn>(
+        GetProcAddress(kernel, "SetThreadDescription"));
     if (func) {
       auto u16name = xe::to_utf16(name);
       func(thread, reinterpret_cast<PCWSTR>(u16name.c_str()));
@@ -150,6 +177,7 @@ void MaybeYield() {
   // MemoryBarrier();
 }
 void NanoSleep(int64_t ns) {
+  BlockingCallScope blocking_call;
   int64_t in_nt_increments = pacing::NtInterval(ns);
   NtDelayExecutionPointer.invoke(0, &in_nt_increments);
 }
@@ -158,6 +186,7 @@ void NanoSleep(int64_t ns, pacing::Record* observation) {
     NanoSleep(ns);
     return;
   }
+  BlockingCallScope blocking_call;
   int64_t in_nt_increments = pacing::NtInterval(ns);
   observation->requested_ns = ns;
   observation->nt_interval = in_nt_increments;
@@ -170,7 +199,16 @@ void NanoSleep(int64_t ns, pacing::Record* observation) {
 }
 void SyncMemory() { MemoryBarrier(); }
 
+static std::atomic<TerminationSafeCodeCheck> termination_safe_code_check =
+    nullptr;
+
+void SetTerminationSafeCodeCheck(TerminationSafeCodeCheck check) {
+  termination_safe_code_check = check;
+}
+
 void Sleep(std::chrono::microseconds duration) {
+  BlockingCallScope blocking_call;
+
   if (duration.count() < 100) {
     MaybeYield();
   } else {
@@ -181,6 +219,8 @@ void Sleep(std::chrono::microseconds duration) {
 void NanoSleepPrecise(int64_t ns) { NanoSleep(ns); }
 
 SleepResult AlertableSleep(std::chrono::microseconds duration) {
+  BlockingCallScope blocking_call;
+
   if (SleepEx(static_cast<DWORD>(duration.count() / 1000), true) ==
       WAIT_IO_COMPLETION) {
     return SleepResult::kAlerted;
@@ -219,6 +259,7 @@ class Win32Handle : public T {
 
 WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
                 std::chrono::milliseconds timeout) {
+  BlockingCallScope blocking_call;
   HANDLE handle = wait_handle->native_handle();
   DWORD result;
   DWORD timeout_dw = DWORD(timeout.count());
@@ -231,8 +272,18 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
   if (bAlertable) {
     result = WaitForSingleObjectEx(handle, timeout_dw, bAlertable);
   } else {
+    // Windows restarts a relative timeout after a suspend, so use an absolute
+    // due time.
     LARGE_INTEGER timeout_big;
-    timeout_big.QuadPart = -10000LL * static_cast<int64_t>(timeout_dw);
+    if (timeout_dw && timeout_dw != INFINITE) {
+      FILETIME now;
+      GetSystemTimePreciseAsFileTime(&now);
+      timeout_big.QuadPart =
+          ((int64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime) +
+          10000LL * static_cast<int64_t>(timeout_dw);
+    } else {
+      timeout_big.QuadPart = -10000LL * static_cast<int64_t>(timeout_dw);
+    }
 
     result = NtWaitForSingleObjectPointer.invoke<NTSTATUS>(
         handle, bAlertable, timeout_dw == INFINITE ? nullptr : &timeout_big);
@@ -258,6 +309,7 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
                          WaitHandle* wait_handle_to_wait_on, bool is_alertable,
                          std::chrono::milliseconds timeout) {
+  BlockingCallScope blocking_call;
   HANDLE handle_to_signal = wait_handle_to_signal->native_handle();
   HANDLE handle_to_wait_on = wait_handle_to_wait_on->native_handle();
   DWORD result =
@@ -282,6 +334,7 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                            size_t wait_handle_count,
                                            bool wait_all, bool is_alertable,
                                            std::chrono::milliseconds timeout) {
+  BlockingCallScope blocking_call;
   xenia_assert(wait_handle_count <= 64);
   HANDLE handles[64];
 
@@ -437,7 +490,8 @@ class Win32Timer : public Win32Handle<Timer> {
 
  public:
   explicit Win32Timer(HANDLE handle) : Win32Handle(handle) {}
-  ~Win32Timer() = default;
+  // The repeating item uses the handle, so stop it first.
+  ~Win32Timer() override { DisarmRepeating(); }
 
   bool SetOnceAfter(xe::chrono::hundrednanoseconds rel_time,
                     std::function<void()> opt_callback) override {
@@ -450,13 +504,14 @@ class Win32Timer : public Win32Handle<Timer> {
   }
   bool SetOnceAt(WClock_::time_point due_time,
                  std::function<void()> opt_callback) override {
+    DisarmRepeating();
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = std::move(opt_callback);
     LARGE_INTEGER due_time_li;
     due_time_li.QuadPart = WClock_::to_file_time(due_time);
     auto completion_routine =
         callback_ ? reinterpret_cast<PTIMERAPCROUTINE>(CompletionRoutine)
-                  : NULL;
+                  : nullptr;
     return SetWaitableTimer(handle_, &due_time_li, 0, completion_routine, this,
                             false)
                ? true
@@ -466,32 +521,56 @@ class Win32Timer : public Win32Handle<Timer> {
   bool SetRepeatingAfter(
       xe::chrono::hundrednanoseconds rel_time, std::chrono::milliseconds period,
       std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(WClock_::now() + rel_time, period,
+    return SetRepeatingAt(GClock_::now() + rel_time, period,
+                          std::move(opt_callback));
+  }
+  // A periodic waitable timer re-arms from when it fired, rounded up to the
+  // clock tick, so a 16 ms period fires every 31.25 ms on the default tick.
+  // The timer queue schedules each fire from the previous due time instead.
+  bool SetRepeatingAt(WClock_::time_point due_time,
+                      std::chrono::milliseconds period,
+                      std::function<void()> opt_callback) override {
+    return SetRepeatingAt(date::clock_cast<GClock_>(due_time), period,
                           std::move(opt_callback));
   }
   bool SetRepeatingAt(GClock_::time_point due_time,
                       std::chrono::milliseconds period,
-                      std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(date::clock_cast<WClock_>(due_time), period,
-                          std::move(opt_callback));
-  }
-  bool SetRepeatingAt(WClock_::time_point due_time,
-                      std::chrono::milliseconds period,
                       std::function<void()> opt_callback) override {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = std::move(opt_callback);
-    LARGE_INTEGER due_time_li;
-    due_time_li.QuadPart = WClock_::to_file_time(due_time);
-    auto completion_routine =
-        callback_ ? reinterpret_cast<PTIMERAPCROUTINE>(CompletionRoutine)
-                  : NULL;
-    return SetWaitableTimer(handle_, &due_time_li, int32_t(period.count()),
-                            completion_routine, this, false)
-               ? true
-               : false;
+    DisarmRepeating();
+
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      callback_ = nullptr;
+      // Unsignalled until the first fire
+      if (!CancelWaitableTimer(handle_)) {
+        return false;
+      }
+    }
+
+    // The item holds the callback, as a Cancel waiting on the item may hold
+    // mutex_.
+    HANDLE handle = handle_;
+    auto fire = [handle, callback = std::move(opt_callback)](void*) {
+      // A due time long past signals at once; one near now may wait for the
+      // next kernel clock tick.
+      LARGE_INTEGER past;
+      past.QuadPart = 1;
+      SetWaitableTimer(handle, &past, 0, nullptr, nullptr, false);
+
+      if (callback) {
+        callback();
+      }
+    };
+
+    auto wait_item =
+        QueueTimerRecurring(std::move(fire), nullptr, due_time, period);
+    std::lock_guard<std::mutex> lock(repeating_mutex_);
+    repeating_item_ = std::move(wait_item);
+    return true;
   }
 
   bool Cancel() override {
+    DisarmRepeating();
     // Reset the callback immediately so that any completions don't call it.
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = nullptr;
@@ -499,6 +578,19 @@ class Win32Timer : public Win32Handle<Timer> {
   }
 
  private:
+  // Waits for a running repeating fire, unless called from one.
+  void DisarmRepeating() {
+    std::weak_ptr<TimerQueueWaitItem> item;
+    {
+      std::lock_guard<std::mutex> lock(repeating_mutex_);
+      item = std::move(repeating_item_);
+      repeating_item_.reset();
+    }
+    if (auto wait_item = item.lock()) {
+      wait_item->Disarm();
+    }
+  }
+
   static void CompletionRoutine(Win32Timer* timer, DWORD timer_low,
                                 DWORD timer_high) {
     // As the callback may reset the timer, store local.
@@ -512,10 +604,12 @@ class Win32Timer : public Win32Handle<Timer> {
 
   std::mutex mutex_;
   std::function<void()> callback_;
+  std::mutex repeating_mutex_;
+  std::weak_ptr<TimerQueueWaitItem> repeating_item_;
 };
 
 std::unique_ptr<Timer> Timer::CreateManualResetTimer() {
-  HANDLE handle = CreateWaitableTimer(NULL, true, NULL);
+  HANDLE handle = CreateWaitableTimer(nullptr, true, nullptr);
   if (handle) {
     return std::make_unique<Win32Timer>(handle);
   } else {
@@ -525,7 +619,7 @@ std::unique_ptr<Timer> Timer::CreateManualResetTimer() {
 }
 
 std::unique_ptr<Timer> Timer::CreateSynchronizationTimer() {
-  HANDLE handle = CreateWaitableTimer(NULL, false, NULL);
+  HANDLE handle = CreateWaitableTimer(nullptr, false, nullptr);
   if (handle) {
     return std::make_unique<Win32Timer>(handle);
   } else {
@@ -536,14 +630,16 @@ std::unique_ptr<Timer> Timer::CreateSynchronizationTimer() {
 
 class Win32Thread : public Win32Handle<Thread> {
  public:
-  explicit Win32Thread(HANDLE handle) : Win32Handle(handle) {}
+  explicit Win32Thread(
+      HANDLE handle,
+      std::shared_ptr<std::atomic<uint32_t>> blocking_depth = nullptr,
+      bool created_suspended = false)
+      : Win32Handle(handle),
+        blocking_depth_(std::move(blocking_depth)),
+        never_resumed_(created_suspended) {}
   ~Win32Thread() = default;
 
   void set_name(std::string name) override {
-    // this can actually happen in some debug builds
-    if (&name == nullptr) {
-      return;
-    }
     xe::threading::set_name(handle_, name);
     Thread::set_name(name);
   }
@@ -583,6 +679,8 @@ class Win32Thread : public Win32Handle<Thread> {
     if (out_previous_suspend_count) {
       *out_previous_suspend_count = 0;
     }
+
+    never_resumed_ = false;
     DWORD result = ResumeThread(handle_);
     if (result == UINT_MAX) {
       return false;
@@ -607,6 +705,33 @@ class Win32Thread : public Win32Handle<Thread> {
     return true;
   }
 
+  bool IsAtTerminationSafePoint() override {
+    // Unknown for threads not created by Thread::Create.
+    if (never_resumed_ || !blocking_depth_ || blocking_depth_->load() != 0) {
+      return true;
+    }
+
+    TerminationSafeCodeCheck check = termination_safe_code_check;
+
+    if (!check) {
+      return false;
+    }
+
+    CONTEXT context = {};
+    context.ContextFlags = CONTEXT_CONTROL;
+
+    if (!GetThreadContext(handle_, &context)) {
+      return false;
+    }
+#if XE_ARCH_AMD64
+    return check(static_cast<uintptr_t>(context.Rip));
+#elif XE_ARCH_ARM64
+    return check(static_cast<uintptr_t>(context.Pc));
+#else
+    return false;
+#endif
+  }
+
   void Terminate(int exit_code) override {
     TerminateThread(handle_, exit_code);
   }
@@ -615,17 +740,24 @@ class Win32Thread : public Win32Handle<Thread> {
   void AssertCallingThread() {
     assert_true(GetCurrentThreadId() == GetThreadId(handle_));
   }
+
+  std::shared_ptr<std::atomic<uint32_t>> blocking_depth_;
+  // Created suspended and not resumed yet, so it hasn't run anything.
+  std::atomic<bool> never_resumed_;
 };
 
 thread_local std::unique_ptr<Win32Thread> current_thread_ = nullptr;
 
 struct ThreadStartData {
   std::function<void()> start_routine;
+  std::shared_ptr<std::atomic<uint32_t>> blocking_depth;
 };
 DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
-  current_thread_ = std::make_unique<Win32Thread>(::GetCurrentThread());
-
   auto start_data = reinterpret_cast<ThreadStartData*>(parameter);
+  current_blocking_depth_ = start_data->blocking_depth;
+  current_thread_ = std::make_unique<Win32Thread>(::GetCurrentThread(),
+                                                  current_blocking_depth_);
+
   start_data->start_routine();
   delete start_data;
   return 0;
@@ -633,12 +765,15 @@ DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
 
 std::unique_ptr<Thread> Thread::Create(CreationParameters params,
                                        std::function<void()> start_routine) {
-  auto start_data = new ThreadStartData({std::move(start_routine)});
+  auto blocking_depth = std::make_shared<std::atomic<uint32_t>>(0);
+  auto start_data =
+      new ThreadStartData({std::move(start_routine), blocking_depth});
   HANDLE handle =
-      CreateThread(NULL, params.stack_size, ThreadStartRoutine, start_data,
-                   params.create_suspended ? CREATE_SUSPENDED : 0, NULL);
+      CreateThread(nullptr, params.stack_size, ThreadStartRoutine, start_data,
+                   params.create_suspended ? CREATE_SUSPENDED : 0, nullptr);
   if (handle) {
-    return std::make_unique<Win32Thread>(handle);
+    return std::make_unique<Win32Thread>(handle, std::move(blocking_depth),
+                                         params.create_suspended);
   } else {
     LOG_LASTERROR();
     delete start_data;

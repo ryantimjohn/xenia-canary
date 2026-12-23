@@ -108,6 +108,7 @@ class XmaContextNew : public XmaContext {
   void Consume(RingBuffer* XE_RESTRICT output_rb,
                const XMA_CONTEXT_DATA* const XE_RESTRICT data);
 
+  static bool HasLoopEnd(const XMA_CONTEXT_DATA* data);
   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   int PrepareDecoder(int sample_rate, bool is_two_channel);
   void PreparePacket(const uint32_t frame_size, const uint32_t frame_padding);
@@ -138,6 +139,14 @@ class XmaContextNew : public XmaContext {
   // When true, the next decoded frame should skip leading subframes per
   // loop_subframe_skip (loop start adjustment).
   bool loop_start_skip_pending_ = false;
+  // Read offset this decoder last stored, to tell when the game set a decode
+  // position. XMAPlaybackSetDecodePosition writes a frame bit offset plus a
+  // start subframe (DWORD 1 bits 24-26, output_buffer_padding here); the next
+  // frame decoded drops that many subframes and the count is cleared.
+  uint32_t last_stored_read_offset_ = UINT32_MAX;
+
+  // Set by Clear to recreate the decoder on the next frame.
+  bool reset_decoder_ = false;
 };
 
 }  // namespace apu

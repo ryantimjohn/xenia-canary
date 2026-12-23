@@ -22,6 +22,7 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
+#include "xenia/base/memory.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/string.h"
 #include "xenia/base/string_buffer.h"
@@ -103,6 +104,7 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
       render_target_cache_.msaa_2x_supported(),
       render_target_cache_.draw_resolution_scale_x(),
       render_target_cache_.draw_resolution_scale_y(),
+      render_target_cache_.edram_tile_count(),
       provider.GetGraphicsAnalysis() != nullptr);
 
   depth_only_pixel_shader_ =
@@ -261,7 +263,8 @@ void PipelineCache::InitializeShaderStorage(
   pipeline_config.file_suffix = fmt::format(
       ".{}{}.d3d12.xpso", edram_rov_used ? "rov" : "rtv",
       edram_rov_used && cvars::occlusion_query_full_counters ? "-fc" : "");
-  pipeline_config.api_magic = edram_rov_used ? 0x4F525844 : 0x54525844;
+  pipeline_config.api_magic =
+      edram_rov_used ? make_fourcc_le("DXRO") : make_fourcc_le("DXRT");
   pipeline_config.version =
       std::max(PipelineDescription::kVersion,
                DxbcShaderTranslator::Modification::kVersion);
@@ -452,6 +455,7 @@ void PipelineCache::InitializeShaderStorage(
       COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
         // Submit the pipeline for creation to any available thread.
+        new_pipeline->creation_pending.store(true, std::memory_order_release);
         {
           std::lock_guard<xe_mutex> lock(creation_request_lock_);
           creation_queue_.push(new_pipeline);
@@ -640,6 +644,7 @@ D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type,
 DxbcShaderTranslator::Modification
 PipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::PrimitiveType guest_primitive_type,
     uint32_t interpolator_mask) const {
   assert_true(shader.type() == xenos::ShaderType::kVertex);
   assert_true(shader.is_ucode_analyzed());
@@ -655,7 +660,7 @@ PipelineCache::GetCurrentVertexShaderModification(
 
   auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
   uint32_t user_clip_planes =
-      pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+      draw_util::GetUserClipPlanes(regs, guest_primitive_type);
   modification.vertex.user_clip_plane_count = xe::bit_count(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       uint32_t(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
@@ -909,6 +914,8 @@ bool PipelineCache::ConfigurePipeline(
           bound_rts, pixel_shader->shader().writes_color_targets(),
           pixel_shader->shader().writes_depth());
     }
+
+    new_pipeline->creation_pending.store(true, std::memory_order_release);
     {
       std::lock_guard<xe_mutex> lock(creation_request_lock_);
       creation_queue_.push(new_pipeline);
@@ -1169,6 +1176,7 @@ void PipelineCache::TranslateShadersForStorage(
         render_target_cache_.msaa_2x_supported(),
         render_target_cache_.draw_resolution_scale_x(),
         render_target_cache_.draw_resolution_scale_y(),
+        render_target_cache_.edram_tile_count(),
         provider.GetGraphicsAnalysis() != nullptr);
     // DXIL conversion objects.
     IDxbcConverter* dxbc_converter = nullptr;
@@ -1483,14 +1491,8 @@ bool PipelineCache::GetCurrentStateDescription(
     description_out.fill_mode_wireframe = 1;
   }
 
-  // With force_depth_clamp, use the host viewport clamp instead of near and far
-  // Z plane clipping. X/Y/W clipping is unchanged. Both 494707EE and 41560881
-  // have passes that rely on alpha inputs that currently gets dropped by
-  // near-plane clipping.
-  // TODO(boma): Investigate whether the difference is in shader arithmetic or
-  // the clipper itself.
-  description_out.depth_clip = !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
-                               !cvars::force_depth_clamp;
+  description_out.depth_clip = draw_util::IsZClipped(
+      regs, primitive_processing_result.guest_primitive_type);
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // Depth/stencil. No stencil, always passing depth test and no depth writing
@@ -3352,6 +3354,7 @@ void PipelineCache::CreationThread(size_t thread_index) {
       render_target_cache_.msaa_2x_supported(),
       render_target_cache_.draw_resolution_scale_x(),
       render_target_cache_.draw_resolution_scale_y(),
+      render_target_cache_.edram_tile_count(),
       provider.GetGraphicsAnalysis() != nullptr);
   // Create thread-local DXIL conversion objects if needed.
   IDxbcConverter* dxbc_converter = nullptr;
@@ -3442,6 +3445,9 @@ void PipelineCache::CreationThread(size_t thread_index) {
                  : 0);
     }
 
+    pipeline_to_create->creation_pending.store(false,
+                                               std::memory_order_release);
+
     // Pipeline created - the thread is not busy anymore, safe to set the
     // completion event if needed (at the next iteration, or in some other
     // thread).
@@ -3481,6 +3487,9 @@ void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
     } else {
       XELOGW("ProcessorThread: Pipeline creation failed");
     }
+
+    pipeline_to_create->creation_pending.store(false,
+                                               std::memory_order_release);
   }
 }
 

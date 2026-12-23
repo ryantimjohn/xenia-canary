@@ -706,17 +706,17 @@ DEFINE_OPCODE(
     OPCODE_SIG_X_V_V,
     OPCODE_FLAG_MEMORY)
 
-DEFINE_OPCODE(	
+DEFINE_OPCODE(
 	OPCODE_RESERVED_LOAD,
 	"reserved_load",
     OPCODE_SIG_V_V,
-    OPCODE_FLAG_MEMORY)
+    OPCODE_FLAG_MEMORY | OPCODE_FLAG_VOLATILE)
 
 DEFINE_OPCODE(
     OPCODE_RESERVED_STORE,
     "reserved_store",
     OPCODE_SIG_V_V_V,
-    OPCODE_FLAG_MEMORY)
+    OPCODE_FLAG_MEMORY | OPCODE_FLAG_VOLATILE)
 
 // Retained structural requests, not a materialized or fault-eligible checkpoint.
 DEFINE_OPCODE(

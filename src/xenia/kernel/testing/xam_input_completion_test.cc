@@ -25,16 +25,17 @@ namespace xe::kernel::xam::input_observe::test {
 namespace {
 struct Driver {
   uint32_t state_calls = 0, stroke_calls = 0;
+  uint32_t state_result = X_ERROR_SUCCESS;
   uint32_t stroke_result = X_ERROR_EMPTY;
   uint32_t GetState(uint32_t user, uint32_t flags, hid::X_INPUT_STATE* out) {
     ++state_calls;
     CHECK(user == 0);
     CHECK(flags == hid::X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD);
-    if (out) {
+    if (out && state_result == X_ERROR_SUCCESS) {
       out->packet_number = 17;
       out->gamepad.buttons = 0x1000;
     }
-    return X_ERROR_SUCCESS;
+    return state_result;
   }
   uint32_t GetKeystroke(uint32_t, uint32_t, hid::X_INPUT_KEYSTROKE* out) {
     ++stroke_calls;
@@ -46,11 +47,35 @@ struct Driver {
     return stroke_result;
   }
 };
+
+// Stands in for UIInputFilter, which needs a whole InputSystem.
+struct Filter {
+  uint16_t hidden_buttons = 0;
+  uint32_t drop_strokes = 0;
+  uint32_t state_calls = 0, stroke_calls = 0;
+  void FilterState(uint32_t user, hid::X_INPUT_STATE* state) {
+    ++state_calls;
+    CHECK(user == 0);
+    state->gamepad.buttons =
+        static_cast<uint16_t>(state->gamepad.buttons & ~hidden_buttons);
+  }
+  bool ShouldDropKeystroke(Driver*, const hid::X_INPUT_KEYSTROKE& stroke) {
+    ++stroke_calls;
+    CHECK(stroke.virtual_key == 0x5800);
+    if (!drop_strokes) {
+      return false;
+    }
+    --drop_strokes;
+    return true;
+  }
+};
 }  // namespace
 
-TEST_CASE("Input UI gates preserve output writes and skip driver/user access",
+TEST_CASE("Input UI gates report the connection and hide the input",
           "[input-completion]") {
   Driver driver;
+  Filter filter;
+  auto get_filter = [&]() -> Filter& { return filter; };
   uint32_t ui_queries = 0, driver_entries = 0;
   auto ui = [&] {
     ++ui_queries;
@@ -63,35 +88,104 @@ TEST_CASE("Input UI gates preserve output writes and skip driver/user access",
   hid::X_INPUT_STATE state;
   std::memset(&state, 0xA5, sizeof(state));
   Completion c;
-  CHECK(GetState(0, 0, &state, ui, with_driver, c) == X_ERROR_SUCCESS);
+  // The held A and the packet number of the driver stay hidden.
+  CHECK(GetState(0, 0, &state, ui, with_driver, get_filter, c) ==
+        X_ERROR_SUCCESS);
   Snapshot(c, &state);
   CHECK(c.route == Route::kUI);
   CHECK(c.output_valid);
   CHECK_FALSE(c.a);
   CHECK(state.packet_number == 0);
   CHECK(ui_queries == 1);
-  CHECK(driver_entries == 0);
+  CHECK(driver_entries == 1);
 
+  // Success would read as a keystroke, so a connected controller is EMPTY.
   hid::X_INPUT_KEYSTROKE stroke;
   std::memset(&stroke, 0xA5, sizeof(stroke));
+  be<uint32_t> index = XUserIndexAny;
   c = {};
-  // A null index is intentionally legal on the original gated path.
-  CHECK(GetKeystroke(nullptr, 0, &stroke, ui, with_driver, c) ==
-        X_ERROR_SUCCESS);
+  CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
+        X_ERROR_EMPTY);
   Snapshot(c, &stroke);
-  CHECK_FALSE(c.user_valid);
-  CHECK(c.output_valid);
-  CHECK(c.virtual_key == 0);
-  CHECK(c.edge_flags == 0);
+  CHECK(c.route == Route::kUI);
+  CHECK_FALSE(c.output_valid);
+  CHECK(stroke.virtual_key == 0);
+  CHECK(stroke.flags == 0);
+  CHECK(index == XUserIndexAny);
   CHECK(ui_queries == 2);
-  CHECK(driver_entries == 0);
+  CHECK(driver_entries == 2);
+  CHECK(driver.state_calls == 2);
+  CHECK(driver.stroke_calls == 0);
+
+  // A missing controller still reads as missing on both paths.
+  driver.state_result = X_ERROR_DEVICE_NOT_CONNECTED;
+  c = {};
+  CHECK(GetState(0, 0, &state, ui, with_driver, get_filter, c) ==
+        X_ERROR_DEVICE_NOT_CONNECTED);
+  c = {};
+  CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
+        X_ERROR_DEVICE_NOT_CONNECTED);
+  CHECK(ui_queries == 4);
+  CHECK(driver_entries == 4);
+  CHECK(filter.state_calls == 0);
+  CHECK(filter.stroke_calls == 0);
 
   c = {};
-  CHECK(GetKeystroke(nullptr, 0, nullptr, ui, with_driver, c) ==
+  CHECK(GetKeystroke(nullptr, 0, nullptr, ui, with_driver, get_filter, c) ==
         X_ERROR_BAD_ARGUMENTS);
   CHECK_FALSE(c.ui_checked);
   CHECK_FALSE(c.output_initialized);
-  CHECK(ui_queries == 2);
+  CHECK(ui_queries == 4);
+  CHECK(driver_entries == 4);
+}
+
+TEST_CASE("The press that closed XAM UI stays hidden from the title",
+          "[input-completion]") {
+  Driver driver;
+  Filter filter;
+  auto get_filter = [&]() -> Filter& { return filter; };
+  auto with_driver = [&](auto&& operation) { return operation(driver); };
+  auto ui = [] { return false; };
+
+  filter.hidden_buttons = 0x1000;
+  hid::X_INPUT_STATE state{};
+  Completion c;
+  CHECK(GetState(0, 0, &state, ui, with_driver, get_filter, c) ==
+        X_ERROR_SUCCESS);
+  Snapshot(c, &state);
+  CHECK_FALSE(c.a);
+  CHECK(state.packet_number == 17);
+  CHECK(filter.state_calls == 1);
+  // A query without an output has nothing to filter.
+  c = {};
+  CHECK(GetState(0, 0, nullptr, ui, with_driver, get_filter, c) ==
+        X_ERROR_SUCCESS);
+  CHECK(filter.state_calls == 1);
+
+  // A dropped keystroke leaves neither its key nor its user index behind.
+  driver.stroke_result = X_ERROR_SUCCESS;
+  filter.drop_strokes = 1;
+  be<uint32_t> index = 0;
+  hid::X_INPUT_KEYSTROKE stroke{};
+  c = {};
+  CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
+        X_ERROR_EMPTY);
+  CHECK(stroke.virtual_key == 0);
+  CHECK(index == 0);
+  c = {};
+  CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
+        X_ERROR_SUCCESS);
+  CHECK(stroke.virtual_key == 0x5800);
+  CHECK(index == 1);
+
+  // With any user allowed, a dropped keystroke moves on to the next one.
+  filter.drop_strokes = 2;
+  index = XUserIndexAny;
+  c = {};
+  CHECK(GetKeystroke(&index, hid::X_INPUT_FLAG::X_INPUT_FLAG_ANY_USER, &stroke,
+                     ui, with_driver, get_filter, c) == X_ERROR_SUCCESS);
+  CHECK(c.driver_calls == 3);
+  CHECK(index == 1);
 }
 
 TEST_CASE("Ungated production dispatch preserves A and EMPTY with trace off/on",
@@ -99,12 +193,15 @@ TEST_CASE("Ungated production dispatch preserves A and EMPTY with trace off/on",
   for (bool enabled : {false, true}) {
     Collector collector(enabled);
     Driver driver;
+    Filter filter;
+    auto get_filter = [&]() -> Filter& { return filter; };
     auto with_driver = [&](auto&& operation) { return operation(driver); };
     auto ui = [] { return false; };
     auto entry = collector.Begin(Api::kState, 6, 0x1234, 100);
     hid::X_INPUT_STATE state{};
     Completion c;
-    CHECK(GetState(0, 0, &state, ui, with_driver, c) == X_ERROR_SUCCESS);
+    CHECK(GetState(0, 0, &state, ui, with_driver, get_filter, c) ==
+          X_ERROR_SUCCESS);
     Snapshot(c, &state);
     CHECK(c.a);
     CHECK(c.packet == 17);
@@ -118,7 +215,7 @@ TEST_CASE("Ungated production dispatch preserves A and EMPTY with trace off/on",
     be<uint32_t> index = 1;
     hid::X_INPUT_KEYSTROKE stroke{};
     c = {};
-    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, c) ==
+    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
           X_ERROR_EMPTY);
     Snapshot(c, &stroke);
     CHECK(c.output_initialized);
@@ -129,7 +226,7 @@ TEST_CASE("Ungated production dispatch preserves A and EMPTY with trace off/on",
 
     driver.stroke_result = X_ERROR_SUCCESS;
     c = {};
-    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, c) ==
+    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
           X_ERROR_SUCCESS);
     Snapshot(c, &stroke);
     CHECK(c.output_valid);
@@ -139,7 +236,7 @@ TEST_CASE("Ungated production dispatch preserves A and EMPTY with trace off/on",
 
     driver.stroke_result = X_ERROR_DEVICE_NOT_CONNECTED;
     c = {};
-    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, c) ==
+    CHECK(GetKeystroke(&index, 0, &stroke, ui, with_driver, get_filter, c) ==
           X_ERROR_DEVICE_NOT_CONNECTED);
     Snapshot(c, &stroke);
     CHECK_FALSE(c.output_valid);

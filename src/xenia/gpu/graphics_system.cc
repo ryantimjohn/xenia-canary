@@ -9,6 +9,10 @@
 
 #include "xenia/gpu/graphics_system.h"
 
+#include <charconv>
+#include <cstdlib>
+
+#include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
@@ -16,11 +20,14 @@
 #include "xenia/base/pacing_observer.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
+#include "xenia/base/utf8.h"
 #include "xenia/config.h"
+#include "xenia/emulator.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/ui/graphics_provider.h"
+#include "xenia/ui/imgui_crash_dialog.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app_context.h"
 
@@ -60,6 +67,17 @@ GraphicsSystem::GraphicsSystem() : frame_limiter_worker_running_(false) {
 
 GraphicsSystem::~GraphicsSystem() = default;
 
+// The trace writer is compiled out of Release unless XENIA_ENABLE_GPU_TRACE is
+// enabled.
+constexpr bool kTraceCaptureAvailable =
+    XE_ENABLE_TRACE_WRITER_INSTRUMENTATION != 0;
+
+static void WarnTraceCaptureUnavailable() {
+  XELOGW(
+      "GPU trace capture isn't built into this configuration; use a Debug "
+      "build or enable the XENIA_ENABLE_GPU_TRACE CMake option");
+}
+
 X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                                kernel::KernelState* kernel_state,
                                ui::WindowedAppContext* app_context,
@@ -78,7 +96,8 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
       app_context_->CallInUIThreadSynchronous([this]() {
         presenter_ = provider_->CreatePresenter(
             [this](bool is_responsible, bool statically_from_ui_thread) {
-              OnHostGpuLossFromAnyThread(is_responsible);
+              OnHostGpuLossFromAnyThread(is_responsible,
+                                         "Lost while presenting");
             });
       });
     } else {
@@ -86,14 +105,45 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
       // image.
       presenter_ = provider_->CreatePresenter(
           [this](bool is_responsible, bool statically_from_ui_thread) {
-            OnHostGpuLossFromAnyThread(is_responsible);
+            OnHostGpuLossFromAnyThread(is_responsible, "Lost while presenting");
           });
+    }
+
+    if (presenter_) {
+      presenter_->SetFrameRateSource([this]() { return GetFramesPerSecond(); });
     }
   }
 
   // Create command processor. This will spin up a thread to process all
   // incoming ringbuffer packets.
   command_processor_ = CreateCommandProcessor();
+
+  // Trace requests from the command line, made before Initialize starts the
+  // command processor thread, which reads the frame numbers on every swap.
+  if (cvars::trace_gpu_stream) {
+    BeginTracing();
+  }
+  std::vector<uint32_t> trace_frame_numbers;
+  for (std::string_view frame :
+       utf8::split(cvars::trace_gpu_frames, ", ", true)) {
+    uint32_t frame_number;
+    auto [end, error] = std::from_chars(
+        frame.data(), frame.data() + frame.size(), frame_number);
+    if (error != std::errc() || end != frame.data() + frame.size()) {
+      XELOGW("Ignoring invalid frame number \"{}\" in trace_gpu_frames", frame);
+      continue;
+    }
+    trace_frame_numbers.push_back(frame_number);
+  }
+  if (!trace_frame_numbers.empty()) {
+    if constexpr (kTraceCaptureAvailable) {
+      command_processor_->SetTraceFrameNumbers(cvars::trace_gpu_prefix,
+                                               std::move(trace_frame_numbers));
+    } else {
+      WarnTraceCaptureUnavailable();
+    }
+  }
+
   if (!command_processor_->Initialize()) {
     XELOGE("Unable to initialize command processor");
     return X_STATUS_UNSUCCESSFUL;
@@ -144,6 +194,8 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
 #endif
 
             while (frame_limiter_worker_running_) {
+              ClearStaleFrameRate();
+
               // If there is no title running then there is no need for guest
               // frame limiter thread.
               if (!kernel_state_->is_title_open()) {
@@ -267,9 +319,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
   frame_limiter_worker_thread_->thread()->set_priority(
       threading::ThreadPriority::kNormal);
 #endif
-  if (cvars::trace_gpu_stream) {
-    BeginTracing();
-  }
 
   return X_STATUS_SUCCESS;
 }
@@ -283,7 +332,8 @@ void GraphicsSystem::Shutdown() {
 
   if (frame_limiter_worker_thread_) {
     frame_limiter_worker_running_ = false;
-    frame_limiter_worker_thread_->Wait(0, 0, 0, nullptr);
+    frame_limiter_worker_thread_->Wait(0, kernel::X_KPROCESSOR_MODE::KernelMode,
+                                       0, nullptr);
     frame_limiter_worker_thread_.reset();
   }
 
@@ -300,8 +350,8 @@ void GraphicsSystem::Shutdown() {
   provider_.reset();
 }
 
-void GraphicsSystem::OnHostGpuLossFromAnyThread(
-    [[maybe_unused]] bool is_responsible) {
+void GraphicsSystem::OnHostGpuLossFromAnyThread(bool is_responsible,
+                                                std::string_view reason) {
   // TODO(Triang3l): Somehow gain exclusive ownership of the Provider (may be
   // used by the command processor, the presenter, and possibly anything else,
   // it's considered free-threaded, except for lifetime management which will be
@@ -318,7 +368,39 @@ void GraphicsSystem::OnHostGpuLossFromAnyThread(
 
   config::SaveConfig();
 
-  xe::FatalError("Graphics device lost (probably due to an internal error)");
+  constexpr std::string_view kMessage =
+      "Graphics device lost (probably due to an internal error)";
+
+  XELOGE("{} - backend {}, {}{}", kMessage, name(),
+         is_responsible ? "caused by Xenia" : "caused externally",
+         reason.empty() ? std::string() : fmt::format(", {}", reason));
+  FlushLog();
+
+  // ImGui is drawn on the lost device, so the usual crash dialog can't be
+  // shown. Fall back to the plain message box if there's no window.
+  Emulator* emulator = kernel_state_ ? kernel_state_->emulator() : nullptr;
+
+  if (emulator) {
+    ui::CrashReport report;
+    report.heading = "The graphics device was lost";
+    report.description =
+        "The graphics device stopped responding. This is likely caused by a "
+        "GPU driver crash.\n"
+        "Copy the details or attach the log when reporting this crash.";
+
+    report.details.emplace_back("Backend", name());
+
+    if (!reason.empty()) {
+      report.details.emplace_back("Reason", std::string(reason));
+    }
+
+    if (emulator->ShowNativeCrashDialog(std::move(report))) {
+      ShutdownLogging();
+      std::exit(EXIT_FAILURE);
+    }
+  }
+
+  xe::FatalError(kMessage);
 }
 
 uint32_t GraphicsSystem::ReadRegisterThunk(void* ppc_context,
@@ -396,8 +478,42 @@ void GraphicsSystem::SetInterruptCallback(uint32_t callback,
 }
 
 void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
+  // Counted before the callback is read, for DetachTitle.
+  interrupt_dispatch_count_.fetch_add(1);
   kernel_state()->EmulateCPInterruptDPC(interrupt_callback_,
                                         interrupt_callback_data_, source, cpu);
+  interrupt_dispatch_count_.fetch_sub(1);
+}
+
+void GraphicsSystem::DetachTitle() {
+  SetInterruptCallback(0, 0);
+  // Let a callback already being dispatched finish.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+  while (interrupt_dispatch_count_.load() != 0) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      XELOGW("GraphicsSystem: Interrupt callback is still running");
+      break;
+    }
+
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+
+  if (command_processor_) {
+    command_processor_->DisableReadPointerWriteBack();
+  }
+}
+
+void GraphicsSystem::ClearGuestOutput() {
+  if (!presenter_ || !command_processor_) {
+    return;
+  }
+
+  // Guest output is refreshed from the command processor thread. A zero size
+  // disables it, presenting a black screen until the next title swaps.
+  command_processor_->CallInThread(
+      [this]() { presenter_->RefreshGuestOutput(0, 0, 0, 0, nullptr); });
 }
 
 void GraphicsSystem::MarkVblank() {
@@ -422,6 +538,79 @@ void GraphicsSystem::MarkVblank(pacing::Record* observation) {
   observation->callback_begin = pacing::RawQpc();
   DispatchInterruptCallback(0, 2);
   observation->callback_end = pacing::RawQpc();
+}
+
+void GraphicsSystem::OnGuestSwap() {
+  const uint64_t now = Clock::QueryHostTickCount();
+
+  if (!frame_rate_tick_frequency_) {
+    frame_rate_tick_frequency_ =
+        std::max<uint64_t>(Clock::QueryHostTickFrequency(), 1);
+  }
+
+  frame_rate_last_swap_ticks_.store(now, std::memory_order_relaxed);
+
+  const uint64_t previous_swap_ticks = frame_rate_previous_swap_ticks_;
+  frame_rate_previous_swap_ticks_ = now;
+
+  // First swap, or first after a stall: restart the period.
+  if (!previous_swap_ticks ||
+      now - previous_swap_ticks >=
+          frame_rate_tick_frequency_ * kFrameRateStallMs / 1000) {
+    frame_rate_period_start_ticks_ = now;
+    frame_rate_period_swaps_ = 0;
+    return;
+  }
+
+  ++frame_rate_period_swaps_;
+
+  const uint64_t elapsed_ticks = now - frame_rate_period_start_ticks_;
+  if (elapsed_ticks < frame_rate_tick_frequency_ * kFrameRatePeriodMs / 1000) {
+    return;
+  }
+
+  PublishFrameRate(float(double(frame_rate_period_swaps_) *
+                         double(frame_rate_tick_frequency_) /
+                         double(elapsed_ticks)));
+
+  frame_rate_period_start_ticks_ = now;
+  frame_rate_period_swaps_ = 0;
+}
+
+void GraphicsSystem::SetFrameRateCallback(std::function<void()> callback) {
+  std::lock_guard<std::mutex> lock(frame_rate_mutex_);
+  frame_rate_callback_ = std::move(callback);
+}
+
+void GraphicsSystem::PublishFrameRate(float frames_per_second) {
+  std::lock_guard<std::mutex> lock(frame_rate_mutex_);
+
+  frame_rate_frames_per_second_.store(frames_per_second,
+                                      std::memory_order_relaxed);
+
+  if (frame_rate_callback_) {
+    frame_rate_callback_();
+  }
+}
+
+void GraphicsSystem::ClearStaleFrameRate() {
+  if (frame_rate_frames_per_second_.load(std::memory_order_relaxed) == 0.0f) {
+    return;
+  }
+
+  if (kernel_state_->is_title_open()) {
+    const uint64_t last_swap_ticks =
+        frame_rate_last_swap_ticks_.load(std::memory_order_relaxed);
+    const uint64_t now = Clock::QueryHostTickCount();
+    const uint64_t stall_ticks =
+        Clock::QueryHostTickFrequency() * kFrameRateStallMs / 1000;
+
+    if (now < last_swap_ticks || now - last_swap_ticks < stall_ticks) {
+      return;
+    }
+  }
+
+  PublishFrameRate(0.0f);
 }
 
 void GraphicsSystem::ClearCaches() {
@@ -466,11 +655,19 @@ void GraphicsSystem::InitializeShaderStorage(
 }
 
 void GraphicsSystem::RequestFrameTrace() {
-  command_processor_->RequestFrameTrace(cvars::trace_gpu_prefix);
+  if constexpr (kTraceCaptureAvailable) {
+    command_processor_->RequestFrameTrace(cvars::trace_gpu_prefix);
+  } else {
+    WarnTraceCaptureUnavailable();
+  }
 }
 
 void GraphicsSystem::BeginTracing() {
-  command_processor_->BeginTracing(cvars::trace_gpu_prefix);
+  if constexpr (kTraceCaptureAvailable) {
+    command_processor_->BeginTracing(cvars::trace_gpu_prefix);
+  } else {
+    WarnTraceCaptureUnavailable();
+  }
 }
 
 void GraphicsSystem::EndTracing() { command_processor_->EndTracing(); }

@@ -36,6 +36,11 @@ message(STATUS "Target architecture: XE_TARGET_AARCH64=${XE_TARGET_AARCH64} XE_T
 # Options
 option(XENIA_BUILD_TESTS "Build test suites" OFF)
 option(XENIA_BUILD_MISC "Build misc subprojects (trace viewers, shader compiler, vfs-dump, demos)" OFF)
+option(XENIA_ENABLE_GPU_TRACE "Enable GPU trace capture in Release" OFF)
+
+if(XENIA_ENABLE_GPU_TRACE)
+  add_compile_definitions(XE_OPTION_GPU_TRACE=1)
+endif()
 
 # Toggle profiler
 add_compile_definitions(XE_OPTION_PROFILING=0)
@@ -85,6 +90,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Include helpers
 include(cmake/XeniaHelpers.cmake)
 
+# Generate version.h (git branch/commit) in the build directory
+include(cmake/XeniaVersion.cmake)
+
 # Global include directories (these apply to all targets via directory scope)
 include_directories(
   ${PROJECT_SOURCE_DIR}
@@ -99,7 +107,9 @@ include_directories(SYSTEM
 # Global defines
 add_compile_definitions(
   VULKAN_HPP_NO_TO_STRING
-  IMGUI_DISABLE_DEFAULT_FONT
+  IMGUI_DISABLE_DEFAULT_FONT_BITMAP  # Keep the vector font for the fallback
+  IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+  IMGUI_USE_WCHAR32  # Characters above U+FFFF
   USE_CPP17  # Tabulate
 )
 
@@ -118,8 +128,11 @@ if(MSVC)
   add_compile_options(
     /utf-8       # Build correctly on systems with non-Latin codepages
     /wd4201      # Nameless struct/unions are ok
-    /MP          # Multi-processor compilation
   )
+  # Ninja already compiles one file per process in parallel.
+  if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    add_compile_options(/MP)  # Multi-processor compilation
+  endif()
   if(XE_TARGET_X86_64)
     add_compile_options(/arch:AVX)
   endif()
@@ -131,7 +144,6 @@ if(MSVC)
     _AMD64=1
     UNICODE
     _UNICODE
-    IMGUI_DISABLE_OBSOLETE_FUNCTIONS
   )
   add_link_options(
     /ignore:4006  # Ignores complaints about empty obj files
@@ -151,7 +163,7 @@ if(MSVC)
   string(APPEND CMAKE_EXE_LINKER_FLAGS_CHECKED " /INCREMENTAL:NO")
   add_compile_definitions($<$<CONFIG:Checked>:DEBUG>)
 
-  # Debug: use release runtime (/MD) for heap performance, matching premake
+  # Debug: use release runtime (/MD) for heap performance
   string(REPLACE "/MDd" "/MD" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
   string(REPLACE "/MDd" "/MD" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
   add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
@@ -167,7 +179,13 @@ if(MSVC)
   add_compile_definitions($<$<CONFIG:Release>:_NO_DEBUG_HEAP=1>)
   add_compile_options($<$<CONFIG:Release>:/Gw>)
   add_compile_options($<$<CONFIG:Release>:/GS->)  # NoBufferSecurityCheck
-  add_compile_options($<$<CONFIG:Release>:/Zi>)    # Generate PDB debug info
+  # Generate PDB debug info. A compiler cache can't store /Zi objects, as they
+  # share one PDB, so keep the debug info in each object for it instead.
+  if(CMAKE_CXX_COMPILER_LAUNCHER)
+    add_compile_options($<$<CONFIG:Release>:/Z7>)
+  else()
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+  endif()
   add_link_options($<$<CONFIG:Release>:/DEBUG>)     # Emit .pdb for the linked binary
   add_link_options($<$<CONFIG:Release>:/OPT:REF>)   # Remove unreferenced functions/data
   add_link_options($<$<CONFIG:Release>:/OPT:ICF>)   # Fold identical COMDATs
@@ -295,8 +313,21 @@ else()
   add_compile_options($<$<CONFIG:Release>:-flto=thin>)
   add_link_options($<$<CONFIG:Release>:-flto=thin>)
   add_link_options($<$<CONFIG:Release>:-fuse-ld=lld>)
-  find_program(LLVM_AR NAMES llvm-ar)
-  find_program(LLVM_RANLIB NAMES llvm-ranlib)
+  # Lets lld reuse the code it generated for unchanged modules in earlier links.
+  set(XE_THINLTO_CACHE_DIR "" CACHE PATH
+      "Directory for lld's ThinLTO cache (empty to disable)")
+  if(XE_THINLTO_CACHE_DIR)
+    add_link_options(
+      "$<$<CONFIG:Release>:-Wl,--thinlto-cache-dir=${XE_THINLTO_CACHE_DIR}>"
+      "$<$<CONFIG:Release>:-Wl,--thinlto-cache-policy=cache_size_bytes=1g>")
+  endif()
+  get_filename_component(XE_COMPILER_REAL_PATH "${CMAKE_CXX_COMPILER}" REALPATH)
+  get_filename_component(XE_COMPILER_DIR "${XE_COMPILER_REAL_PATH}" DIRECTORY)
+  string(REGEX MATCH "^[0-9]+" XE_COMPILER_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+  find_program(LLVM_AR NAMES llvm-ar-${XE_COMPILER_MAJOR} llvm-ar
+               HINTS "${XE_COMPILER_DIR}")
+  find_program(LLVM_RANLIB NAMES llvm-ranlib-${XE_COMPILER_MAJOR} llvm-ranlib
+               HINTS "${XE_COMPILER_DIR}")
   if(LLVM_AR)
     set(CMAKE_AR "${LLVM_AR}" CACHE FILEPATH "" FORCE)
   endif()

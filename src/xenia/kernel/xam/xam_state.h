@@ -16,6 +16,7 @@
 #include "xenia/kernel/xam/app_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
+#include "xenia/kernel/xam/ui_input_filter.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
 
@@ -34,6 +35,12 @@ namespace kernel {
 namespace xam {
 
 class NuiState;
+
+struct XONLINE_SCHEMA_DATA {
+  xe::be<uint32_t> schema_ptr;
+  xe::be<uint32_t> schema_size;
+};
+static_assert_size(XONLINE_SCHEMA_DATA, 0x8);
 
 class XamState {
  public:
@@ -64,7 +71,12 @@ class XamState {
 
   void SetContentRegisterCallback(uint32_t callback);
 
-  bool IsUIActive() const { return is_xam_dialog_present_.load(); }
+  bool IsUIActive() const { return ui_active_.load(); }
+  void SetUIActive(bool active);
+
+  UIInputFilter& ui_input_filter() { return ui_input_filter_; }
+
+  uint32_t GetOnlineSchemaAddress() const { return online_schema_data_address; }
 
   uint32_t GetLanguageFallbackAddress(uint32_t index) const {
     return language_fallback_address_[index];
@@ -79,9 +91,8 @@ class XamState {
   X_DASH_BACKSTACK_DATA dash_backstack_data_[2] = {};
   uint32_t content_register_callback = 0;
 
-  std::atomic<bool> is_xam_dialog_present_ = false;
-
  private:
+  void LoadOnlineSchema();
   void LoadLanguageLocaleFallback();
   void LoadLanguageTypefacePatch();
   void LoadIptvServiceName();
@@ -97,7 +108,11 @@ class XamState {
 
   std::unique_ptr<SpaInfo> spa_info_;
 
+  std::atomic<bool> ui_active_ = false;
+  UIInputFilter ui_input_filter_;
+
   // Custom XAM stuff
+  uint32_t online_schema_data_address{};
   std::array<uint32_t, 0x12> language_fallback_address_{};
   std::array<uint32_t, 0x7> language_type_face_patch_{};
   uint32_t iptv_name_address_{};

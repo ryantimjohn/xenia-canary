@@ -12,7 +12,10 @@
 
 #include <mutex>
 #include <string>
+#include <string_view>
 
+#include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/xiocompletion.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/entry.h"
@@ -71,6 +74,20 @@ class X_FILE_DIRECTORY_INFORMATION {
     } while (right->next_entry_offset != 0);
   }
 };
+
+// Strips \??\ or \System??\, the drive directories of titles and of the
+// system, from a full name. Both hold the same drives here. ? isn't allowed in
+// a path, so this comes before IsValidPath. The name isn't validated yet and
+// may not be UTF-8, so the prefixes are compared as ASCII bytes.
+static std::string_view StripDosDevicesPrefix(std::string_view path) {
+  for (const std::string_view prefix : {"\\??\\", "\\System??\\"}) {
+    if (path.size() >= prefix.size() &&
+        !xe_strncasecmp(path.data(), prefix.data(), prefix.size())) {
+      return path.substr(prefix.size());
+    }
+  }
+  return path;
+}
 
 static bool IsValidPath(const std::string_view s, bool is_pattern) {
   // TODO(gibbed): validate path components individually
@@ -132,7 +149,8 @@ class XFile : public XObject {
  public:
   static const XObject::Type kObjectType = XObject::Type::File;
 
-  XFile(KernelState* kernel_state, vfs::File* file, bool synchronous);
+  XFile(KernelState* kernel_state, vfs::File* file, bool synchronous,
+        bool allow_buffering);
   ~XFile() override;
 
   vfs::Device* device() const { return file_->entry()->device(); }
@@ -154,15 +172,20 @@ class XFile : public XObject {
   // critical region).
   X_STATUS Read(uint32_t buffer_guess_address, uint32_t buffer_length,
                 uint64_t byte_offset, uint32_t* out_bytes_read,
-                uint32_t apc_context, bool notify_completion = true);
+                uint32_t apc_context, bool notify_completion = true,
+                bool* out_pending = nullptr);
 
   X_STATUS ReadScatter(uint32_t segments_guest_address, uint32_t length,
                        uint64_t byte_offset, uint32_t* out_bytes_read,
-                       uint32_t apc_context);
+                       uint32_t apc_context, bool* out_pending = nullptr);
 
   X_STATUS Write(uint32_t buffer_guess_address, uint32_t buffer_length,
                  uint64_t byte_offset, uint32_t* out_bytes_written,
-                 uint32_t apc_context);
+                 uint32_t apc_context, bool* out_pending = nullptr);
+
+  X_STATUS WriteGather(uint32_t segments_guest_address, uint32_t length,
+                       uint64_t byte_offset, uint32_t* out_bytes_written,
+                       uint32_t apc_context);
 
   X_STATUS SetLength(size_t length);
   X_STATUS Rename(const std::filesystem::path file_path);
@@ -175,6 +198,7 @@ class XFile : public XObject {
                                    ByteStream* stream);
 
   bool is_synchronous() const { return is_synchronous_; }
+  bool is_buffered() const { return allow_buffering_; }
 
  protected:
   void NotifyIOCompletionPorts(XIOCompletion::IONotification& notification);
@@ -186,9 +210,13 @@ class XFile : public XObject {
  private:
   XFile();
 
+  void DeliverReadWatches(uint32_t buffer_guest_address,
+                          uint32_t buffer_length);
+
   X_STATUS ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_length,
                         uint64_t byte_offset, uint32_t* out_bytes_read,
-                        uint32_t apc_context, bool notify_completion);
+                        uint32_t apc_context, bool notify_completion,
+                        bool* out_pending);
 
   vfs::File* file_ = nullptr;
   std::unique_ptr<threading::Event> async_event_ = nullptr;
@@ -205,6 +233,7 @@ class XFile : public XObject {
   size_t find_index_ = 0;
 
   bool is_synchronous_ = false;
+  bool allow_buffering_ = false;
 };
 
 }  // namespace kernel

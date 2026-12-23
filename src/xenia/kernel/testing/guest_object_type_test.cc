@@ -7,169 +7,291 @@
  ******************************************************************************
  */
 
-#include "xenia/kernel/xboxkrnl/guest_object_type.h"
-
+#include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <initializer_list>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/cpu/thread_state.h"
+#include "xenia/kernel/testing/kernel_state_test.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_ordinals.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
+#include "xenia/kernel/xevent.h"
 
 namespace xe {
 namespace kernel {
-namespace xboxkrnl {
 namespace test {
 
-// The NUI runtime linked into 4D5308ED defines its image stream type
-// at 0x8381E234 (pool tag "Nuio"), with its allocate procedure at 0x82D29DB0
-// and its close procedure at 0x82D2AB00, and creates its stream objects with
-// ObCreateObject.
-constexpr uint32_t kNuiStreamType = 0x8381E234;
-constexpr uint32_t kNuiStreamAllocateProc = 0x82D29DB0;
-constexpr uint32_t kNuiStreamCloseProc = 0x82D2AB00;
-// Any other type a title could define.
-constexpr uint32_t kOtherTitleType = 0x83000100;
-// Where the kernel's guest globals hold xenia's ten object types, 0x1C bytes
-// each, and a type among them, standing for ExEventObjectType, with the
-// trampoline its allocate procedure is.
-constexpr uint32_t kXeniaTypesBegin = 0x80040000;
-constexpr uint32_t kXeniaTypesEnd = kXeniaTypesBegin + 10 * 0x1C;
-constexpr uint32_t kXeniaEventType = kXeniaTypesBegin + 0x1C;
-constexpr uint32_t kXeniaAllocateTrampoline = 0x80070000;
-// The private type xenia writes into a header it allocated itself.
-constexpr uint32_t kXeniaPrivateType = 0x80041000;
+class ObjectManagerTest : public KernelStateTest {
+ public:
+  static constexpr uint32_t kBody = 0x90010010;
+  static constexpr uint32_t kType = 0x90011000;
+  static constexpr uint32_t kOutput = 0x90012000;
 
-bool IsTitleType(uint32_t type_ptr, bool type_readable,
-                 uint32_t allocate_proc) {
-  return IsTitleObjectType(type_ptr, type_readable, allocate_proc,
-                           kXeniaTypesBegin, kXeniaTypesEnd);
-}
-
-TEST_CASE("A type the title defined is told from xenia's own", "[kernel][ob]") {
-  CHECK(IsTitleType(kNuiStreamType, true, kNuiStreamAllocateProc));
-  // No readable header, so no type.
-  CHECK_FALSE(IsTitleType(0, false, 0));
-  // A header naming a type that cannot be read is not one ObCreateObject
-  // wrote.
-  CHECK_FALSE(IsTitleType(kNuiStreamType, false, kNuiStreamAllocateProc));
-  // The zero-filled type of a header xenia allocated itself is none of the
-  // types in the kernel's guest globals, and has no allocate procedure.
-  CHECK_FALSE(IsTitleType(kXeniaPrivateType, true, 0));
-}
-
-TEST_CASE("Every one of xenia's own object types keeps today's behaviour",
-          "[kernel][ob]") {
-  // All ten, not only the six xenia maps its host types to: each has an
-  // allocate procedure of its own.
-  for (uint32_t type = kXeniaTypesBegin; type < kXeniaTypesEnd; type += 0x1C) {
-    CHECK_FALSE(IsTitleType(type, true, kXeniaAllocateTrampoline));
+  ObjectManagerTest() {
+    xboxkrnl::XboxkrnlModule::RegisterExportTable(
+        processor()->export_resolver());
+    REQUIRE(memory()->LookupHeap(kBody)->AllocFixed(
+        kBody - sizeof(X_OBJECT_HEADER), 0x3000, 0x1000,
+        kMemoryAllocationReserve | kMemoryAllocationCommit,
+        kMemoryProtectRead | kMemoryProtectWrite));
+    memory()->Zero(kBody - sizeof(X_OBJECT_HEADER), 0x3000);
+    auto* header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(
+        kBody - sizeof(X_OBJECT_HEADER));
+    header->object_type_ptr = kType;
+    // Synthetic title metadata exercises the production Object Manager paths.
+    memory()->TranslateVirtual<X_OBJECT_TYPE*>(kType)->allocate_proc =
+        0x82000000;
+    body()->type = EventNotificationObject;
   }
-  CHECK_FALSE(IsTitleType(kXeniaEventType, true, kXeniaAllocateTrampoline));
-  // The first address past the block is not xenia's.
-  CHECK(IsTitleType(kXeniaTypesEnd, true, kNuiStreamAllocateProc));
-  CHECK(IsTitleType(kXeniaTypesBegin - 0x1C, true, kNuiStreamAllocateProc));
+
+  uint32_t Call(uint16_t ordinal, std::initializer_list<uint32_t> args) {
+    cpu::ThreadState thread_state(processor(), 0x100);
+    auto* context = thread_state.context();
+    size_t index = 3;
+    for (uint32_t arg : args) {
+      context->r[index++] = arg;
+    }
+    auto* entry = processor()->export_resolver()->GetExportByOrdinal(
+        "xboxkrnl.exe", ordinal);
+    REQUIRE(entry != nullptr);
+    REQUIRE(entry->function_data.trampoline != nullptr);
+    entry->function_data.trampoline(context);
+    return uint32_t(context->r[3]);
+  }
+
+  X_DISPATCH_HEADER* body() {
+    return memory()->TranslateVirtual<X_DISPATCH_HEADER*>(kBody);
+  }
+
+  uint32_t output() {
+    return *memory()->TranslateVirtual<be<uint32_t>*>(kOutput);
+  }
+
+  X_HANDLE Open() {
+    REQUIRE(Call(::ordinals::ObOpenObjectByPointer, {kBody, kOutput}) ==
+            X_STATUS_SUCCESS);
+    return output();
+  }
+
+  object_ref<XObject> Native() {
+    return XObject::GetNativeObject(kernel_state(), body());
+  }
+
+  uint32_t EventType() {
+    return kernel_state()->GetKernelGuestGlobals() +
+           offsetof(KernelGuestGlobals, ExEventObjectType);
+  }
+};
+
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Object Manager references honor the recorded guest type",
+                 "[kernel][ob]") {
+  const X_HANDLE handle = Open();
+  auto object = Native();
+  REQUIRE(object != nullptr);
+  REQUIRE(object->type() == XObject::Type::Event);
+  REQUIRE(object->guest_object_type() == kType);
+
+  CHECK(Call(::ordinals::ObReferenceObjectByHandle,
+             {handle, EventType(), kOutput}) == X_STATUS_OBJECT_TYPE_MISMATCH);
+  CHECK(output() == 0);
+  CHECK(Call(::ordinals::ObReferenceObjectByHandle,
+             {handle, kType + sizeof(X_OBJECT_TYPE), kOutput}) ==
+        X_STATUS_OBJECT_TYPE_MISMATCH);
+  CHECK(output() == 0);
+  REQUIRE(Call(::ordinals::ObReferenceObjectByHandle,
+               {handle, kType, kOutput}) == X_STATUS_SUCCESS);
+  CHECK(output() == kBody);
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  REQUIRE(Call(::ordinals::ObReferenceObjectByHandle, {handle, 0, kOutput}) ==
+          X_STATUS_SUCCESS);
+  CHECK(output() == kBody);
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
 }
 
-TEST_CASE("A recorded guest type takes precedence over the host wrapper",
-          "[kernel][ob]") {
-  // A host-native event, referenced as one.
-  CHECK(CheckObjectType(kXeniaEventType, kXeniaEventType, 0) ==
-        ObjectTypeCheck::kHostTypeMatches);
-  // Wrapping a title-defined stream as an event must not make it an event.
-  CHECK(CheckObjectType(kXeniaEventType, kXeniaEventType, kNuiStreamType) ==
-        ObjectTypeCheck::kMismatch);
-
-  // A NUI stream object: xenia wraps it as an event, and the runtime asks for
-  // its own type. Its header is what names that type.
-  CHECK(CheckObjectType(kNuiStreamType, kXeniaEventType, kNuiStreamType) ==
-        ObjectTypeCheck::kGuestTypeMatches);
-  // The same with a host type xenia has no guest type for.
-  CHECK(CheckObjectType(kNuiStreamType, 0, kNuiStreamType) ==
-        ObjectTypeCheck::kGuestTypeMatches);
-
-  // Asked for a type that is neither xenia's nor the header's.
-  CHECK(CheckObjectType(kOtherTitleType, kXeniaEventType, kNuiStreamType) ==
-        ObjectTypeCheck::kMismatch);
-  // Without a header the answer is today's.
-  CHECK(CheckObjectType(kNuiStreamType, kXeniaEventType, 0) ==
-        ObjectTypeCheck::kMismatch);
-  CHECK(CheckObjectType(kNuiStreamType, 0, 0) == ObjectTypeCheck::kUnknown);
-  CHECK(CheckObjectType(kOtherTitleType, 0, kNuiStreamType) ==
-        ObjectTypeCheck::kMismatch);
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Native kernel events retain their host type references",
+                 "[kernel][ob]") {
+  auto event = make_object<XEvent>(kernel_state());
+  event->Initialize(true, false);
+  REQUIRE(Call(::ordinals::ObReferenceObjectByHandle,
+               {event->handle(), EventType(), kOutput}) == X_STATUS_SUCCESS);
+  CHECK(output() == event->guest_object());
+  xboxkrnl::xeObDereferenceObject(nullptr, output());
+  CHECK(xboxkrnl::NtClose(event->handle()) == X_STATUS_SUCCESS);
+  CHECK(event->handles().empty());
 }
 
-TEST_CASE("NtClose runs a close procedure on every close of a live handle",
-          "[kernel][ob]") {
-  // The last handle: the NUI runtime's close procedure tests for exactly 1
-  // before it tears the stream down.
-  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 1) ==
-        CloseProcedureAction::kRun);
-  // Not the last: the console calls it all the same, and the procedure
-  // returns early by itself.
-  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 2) ==
-        CloseProcedureAction::kRun);
-  // A type without a close procedure.
-  CHECK(PlanCloseProcedure(0, false, 1) == CloseProcedureAction::kNone);
-  // A handle that no longer names the object.
-  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, 0) ==
-        CloseProcedureAction::kNone);
-  CHECK(PlanCloseProcedure(kNuiStreamCloseProc, true, -1) ==
-        CloseProcedureAction::kNone);
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "A tracked close completes with invalid callback metadata",
+                 "[kernel][ob]") {
+  const X_HANDLE handle = Open();
+  auto object = Native();
+  REQUIRE(object != nullptr);
+
+  SECTION("The callback address is not executable guest code") {
+    memory()->TranslateVirtual<X_OBJECT_TYPE*>(kType)->close_proc = 0x41576000;
+  }
+  SECTION("The recorded type becomes unreadable") {
+    REQUIRE(memory()->LookupHeap(kType)->Decommit(kType, 0x1000));
+  }
+  REQUIRE(xboxkrnl::NtClose(handle) == X_STATUS_SUCCESS);
+  CHECK_FALSE(kernel_state()->object_table()->LookupObject<XObject>(handle));
+  CHECK(xboxkrnl::NtClose(handle) == X_STATUS_INVALID_HANDLE);
+  CHECK(Call(::ordinals::ObReferenceObjectByHandle, {handle, 0, kOutput}) ==
+        X_STATUS_INVALID_HANDLE);
+  CHECK(output() == 0);
+  CHECK(Native().get() == object.get());
+
+  // The creation reference remains reachable by its guest pointer.
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  CHECK(object->handles().empty());
+  CHECK(body()->wait_list.flink_ptr ==
+        kBody + offsetof(X_DISPATCH_HEADER, wait_list));
+  CHECK(body()->wait_list.blink_ptr == body()->wait_list.flink_ptr);
 }
 
-TEST_CASE("NtClose refuses a close procedure that is not guest code",
-          "[kernel][ob]") {
-  // A header read in front of an object ObCreateObject did not make can name
-  // anything; its "close procedure" is only called if it is code.
-  CHECK(PlanCloseProcedure(0x41576000, false, 1) ==
-        CloseProcedureAction::kRefuse);
-  CHECK(PlanCloseProcedure(0x41576000, false, 2) ==
-        CloseProcedureAction::kRefuse);
-  // With nothing to close there is nothing to refuse either.
-  CHECK(PlanCloseProcedure(0x41576000, false, 0) ==
-        CloseProcedureAction::kNone);
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "The native stash follows remaining duplicate handles",
+                 "[kernel][ob]") {
+  const X_HANDLE first = Open();
+  auto object = Native();
+  REQUIRE(Call(::ordinals::NtDuplicateObject, {first, kOutput, 0}) ==
+          X_STATUS_SUCCESS);
+  const X_HANDLE duplicate = output();
+  REQUIRE(duplicate != first);
+  REQUIRE(xboxkrnl::NtClose(first) == X_STATUS_SUCCESS);
+  CHECK(Native().get() == object.get());
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  CHECK(body()->wait_list.blink_ptr == duplicate);
+  CHECK(Native().get() == object.get());
+  REQUIRE(xboxkrnl::NtClose(duplicate) == X_STATUS_SUCCESS);
+  CHECK(object->handles().empty());
+  CHECK(body()->wait_list.flink_ptr != kXObjSignature);
+  auto replacement = Native();
+  REQUIRE(replacement != nullptr);
+  CHECK(replacement.get() != object.get());
 }
 
-constexpr uint32_t kClosedHandle = 0xF8000288;
-constexpr uint32_t kOtherHandle = 0xF8000290;
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "A retained guest object reopens with unreadable metadata",
+                 "[kernel][ob]") {
+  const X_HANDLE handle = Open();
+  auto object = Native();
+  REQUIRE(object != nullptr);
+  REQUIRE(xboxkrnl::NtClose(handle) == X_STATUS_SUCCESS);
+  CHECK_FALSE(kernel_state()->object_table()->LookupObject<XObject>(handle));
+  REQUIRE(memory()->LookupHeap(kType)->Decommit(kType, 0x1000));
 
-TEST_CASE("A closed handle's stash is left alone while it is not stale",
-          "[kernel][ob]") {
-  const std::vector<uint32_t> still_open = {kClosedHandle};
-  const std::vector<uint32_t> none;
-  // The handle still has references.
-  CHECK(
-      DecideStashedHandle(kClosedHandle, still_open, true, kClosedHandle, false)
-          .action == StashedHandleAction::kKeep);
-  // The title re-initialised the object in place, so the header carries no
-  // stash of xenia's any more.
-  CHECK(DecideStashedHandle(kClosedHandle, none, false, 0, false).action ==
-        StashedHandleAction::kKeep);
-  // The stash already names another handle.
-  CHECK(DecideStashedHandle(kClosedHandle, none, true, kOtherHandle, false)
-            .action == StashedHandleAction::kKeep);
-  // The slot went to a new wrapper of the same object, which stashed the same
-  // value: that stash is live.
-  CHECK(DecideStashedHandle(kClosedHandle, none, true, kClosedHandle, true)
-            .action == StashedHandleAction::kKeep);
+  REQUIRE(Open() == handle);
+  CHECK(kernel_state()->object_table()->LookupObject<XObject>(handle).get() ==
+        object.get());
+  REQUIRE(xboxkrnl::NtClose(handle) == X_STATUS_SUCCESS);
+  CHECK(xboxkrnl::NtClose(handle) == X_STATUS_INVALID_HANDLE);
+  CHECK(Native().get() == object.get());
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  CHECK(object->handles().empty());
 }
 
-TEST_CASE("A stale stash is pointed at a live handle or cleared",
-          "[kernel][ob]") {
-  const std::vector<uint32_t> duplicate = {kOtherHandle};
-  const std::vector<uint32_t> none;
-  // The object still has a handle, from NtDuplicateObject: the stash follows
-  // it.
-  const auto repoint =
-      DecideStashedHandle(kClosedHandle, duplicate, true, kClosedHandle, false);
-  CHECK(repoint.action == StashedHandleAction::kRepoint);
-  CHECK(repoint.handle == kOtherHandle);
-  // The last handle is gone, and the slot is free or belongs to another
-  // object: the next kernel call wraps the object afresh.
-  CHECK(DecideStashedHandle(kClosedHandle, none, true, kClosedHandle, false)
-            .action == StashedHandleAction::kReset);
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "A stale native stash cannot resolve a different object",
+                 "[kernel][ob]") {
+  // Remove the kernel's bootstrap event so both allocations use the same slot.
+  kernel_state()->object_table()->Reset();
+  auto original = Native();
+  REQUIRE(original != nullptr);
+  const X_HANDLE old_handle = original->handle();
+  REQUIRE(xboxkrnl::NtClose(old_handle) == X_STATUS_SUCCESS);
+  kernel_state()->object_table()->Reset();
+  constexpr uint32_t other_body = kBody + 0x100;
+  auto* other_header =
+      memory()->TranslateVirtual<X_DISPATCH_HEADER*>(other_body);
+  other_header->type = EventNotificationObject;
+  auto other = XObject::GetNativeObject(kernel_state(), other_header);
+  REQUIRE(other != nullptr);
+  REQUIRE(other->handle() == old_handle);
+
+  body()->wait_list.flink_ptr = kXObjSignature;
+  body()->wait_list.blink_ptr = old_handle;
+  auto replacement = Native();
+  CHECK_FALSE(replacement);
+  CHECK(other->guest_object() == other_body);
+}
+
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Releasing a creation reference leaves its opened handle live",
+                 "[kernel][ob]") {
+  const X_HANDLE handle = Open();
+  auto object = Native();
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  REQUIRE(kernel_state()->object_table()->LookupObject<XObject>(handle) !=
+          nullptr);
+  REQUIRE(xboxkrnl::NtClose(handle) == X_STATUS_SUCCESS);
+  CHECK(object->handles().empty());
+  CHECK(body()->wait_list.flink_ptr != kXObjSignature);
+}
+
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Duplicate close source accepts combined option flags",
+                 "[kernel][ob]") {
+  const X_HANDLE first = Open();
+  auto object = Native();
+  REQUIRE(Call(::ordinals::NtDuplicateObject, {first, kOutput, 3}) ==
+          X_STATUS_SUCCESS);
+  const X_HANDLE duplicate = output();
+  CHECK(duplicate == first);
+  CHECK(kernel_state()->object_table()->LookupObject<XObject>(duplicate) !=
+        nullptr);
+  CHECK(Native().get() == object.get());
+  CHECK(xboxkrnl::NtClose(duplicate) == X_STATUS_SUCCESS);
+  CHECK(xboxkrnl::NtClose(first) == X_STATUS_INVALID_HANDLE);
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  CHECK(object->handles().empty());
+}
+
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Duplicate close source keeps the object without a creation "
+                 "reference",
+                 "[kernel][ob]") {
+  const X_HANDLE first = Open();
+  auto object = Native();
+  REQUIRE(object != nullptr);
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+
+  REQUIRE(Call(::ordinals::NtDuplicateObject, {first, kOutput, 1}) ==
+          X_STATUS_SUCCESS);
+  const X_HANDLE replacement = output();
+  CHECK(replacement == first);
+  CHECK(Native().get() == object.get());
+  REQUIRE(xboxkrnl::NtClose(replacement) == X_STATUS_SUCCESS);
+  CHECK(object->handles().empty());
+  CHECK(body()->wait_list.flink_ptr != kXObjSignature);
+}
+
+TEST_CASE_METHOD(ObjectManagerTest,
+                 "Duplicate failure and null output retain their API behavior",
+                 "[kernel][ob]") {
+  CHECK(Call(::ordinals::NtDuplicateObject,
+             {X_INVALID_HANDLE_VALUE, kOutput, 3}) == X_STATUS_INVALID_HANDLE);
+  CHECK(output() == X_INVALID_HANDLE_VALUE);
+  CHECK(Call(::ordinals::NtDuplicateObject, {X_INVALID_HANDLE_VALUE, 0, 0}) ==
+        X_STATUS_INVALID_HANDLE);
+
+  const X_HANDLE first = Open();
+  auto object = Native();
+  REQUIRE(Call(::ordinals::NtDuplicateObject, {first, 0, 1}) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(object->handles().size() == 1);
+  CHECK(kernel_state()->object_table()->LookupObject<XObject>(first) !=
+        nullptr);
+  CHECK(xboxkrnl::NtClose(first) == X_STATUS_SUCCESS);
+  xboxkrnl::xeObDereferenceObject(nullptr, kBody);
+  CHECK(object->handles().empty());
 }
 
 }  // namespace test
-}  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

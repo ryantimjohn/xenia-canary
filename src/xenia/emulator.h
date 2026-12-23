@@ -10,8 +10,10 @@
 #ifndef XENIA_EMULATOR_H_
 #define XENIA_EMULATOR_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
@@ -51,6 +53,7 @@ namespace nui {
 class NuiSystem;
 }  // namespace nui
 namespace ui {
+struct CrashReport;
 class ImGuiDrawer;
 class Window;
 }  // namespace ui
@@ -137,6 +140,13 @@ class Emulator {
   // null.
   ui::ImGuiDrawer* imgui_drawer() const { return imgui_drawer_; }
 
+  void ShowCrashDialog(ui::CrashReport report);
+
+  // For crashes where ImGui can't be drawn anymore, such as a host GPU loss.
+  // Blocks until the dialog is closed. Returns false without showing anything
+  // if there's no display window.
+  bool ShowNativeCrashDialog(ui::CrashReport report);
+
   // Guest memory system modelling the RAM (both virtual and physical) of the
   // system.
   Memory* memory() const { return memory_.get(); }
@@ -190,7 +200,7 @@ class Emulator {
   // functions.
   X_STATUS Setup(
       ui::Window* display_window, ui::ImGuiDrawer* imgui_drawer,
-      bool require_cpu_backend,
+      bool require_cpu_backend, bool with_presentation,
       std::function<std::unique_ptr<apu::AudioSystem>(cpu::Processor*)>
           audio_system_factory,
       std::function<std::unique_ptr<gpu::GraphicsSystem>()>
@@ -199,8 +209,37 @@ class Emulator {
           input_driver_factory,
       std::function<std::unique_ptr<nui::NuiSystem>()> nui_system_factory);
 
-  // Terminates the currently running title.
+  // Terminates the currently running title and releases everything it used,
+  // so that another title can be launched.
   X_STATUS TerminateTitle();
+
+  enum class TitleExitRequest {
+    kNone,
+    kLaunchNext,
+    kDashboard,
+  };
+
+  // Requested by the title through XAM, before it terminates itself with
+  // KernelState::TerminateTitle. That makes WaitUntilExit return through
+  // SignalTitleExit, the title must then be terminated from the host and the
+  // request handled.
+  void RequestTitleExit(TitleExitRequest request) {
+    title_exit_request_ = request;
+  }
+
+  // Wakes WaitUntilExit if the title requested to exit. Called once the host
+  // can see the thread terminating the title, so it waits for that thread
+  // rather than tearing the title down under it.
+  void SignalTitleExit() {
+    if (title_exit_request_ != TitleExitRequest::kNone) {
+      title_exit_event_->Set();
+    }
+  }
+
+  TitleExitRequest ConsumeTitleExitRequest() {
+    title_exit_event_->Reset();
+    return title_exit_request_.exchange(TitleExitRequest::kNone);
+  }
 
   const std::unique_ptr<vfs::Device> CreateVfsDevice(
       const std::filesystem::path& path, const std::string_view mount_path);
@@ -334,6 +373,8 @@ class Emulator {
   static bool ExceptionCallbackThunk(Exception* ex, void* data);
   bool ExceptionCallback(Exception* ex);
 
+  void AddCrashReportContext(ui::CrashReport& report);
+
   void AddGameConfigLoadCallback(GameConfigLoadCallback* callback);
   void RemoveGameConfigLoadCallback(GameConfigLoadCallback* callback);
 
@@ -381,6 +422,11 @@ class Emulator {
   kernel::object_ref<kernel::XThread> main_thread_;
   kernel::object_ref<kernel::XHostThread> plugin_loader_thread_;
   std::optional<uint32_t> title_id_;  // Currently running title ID
+  // VFS device the running title was mounted from.
+  std::string title_mount_path_;
+  std::atomic<TitleExitRequest> title_exit_request_ = TitleExitRequest::kNone;
+  std::unique_ptr<threading::Event> title_exit_event_ =
+      threading::Event::CreateManualResetEvent(false);
   std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 
   bool paused_;

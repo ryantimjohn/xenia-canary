@@ -122,6 +122,24 @@ inline bool IsFrameBufferExportSuppressed(const RegisterFile& regs) {
          xenos::VertexShaderExportMode::kMultipass;
 }
 
+inline bool IsZClipped(const RegisterFile& regs,
+                       xenos::PrimitiveType guest_primitive_type) {
+  return !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
+         guest_primitive_type != xenos::PrimitiveType::kRectangleList;
+}
+
+// The UCP_ENA_# bits of the user clip planes that apply to the draw.
+inline uint32_t GetUserClipPlanes(const RegisterFile& regs,
+                                  xenos::PrimitiveType guest_primitive_type) {
+  auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
+  if (pa_cl_clip_cntl.clip_disable ||
+      guest_primitive_type == xenos::PrimitiveType::kRectangleList) {
+    return 0;
+  }
+
+  return pa_cl_clip_cntl.ucp_ena;
+}
+
 // Whether with the current state, any samples to rasterize (for any reason, not
 // only to write something to a render target, but also to do sample counting or
 // pixel shader memexport) can be generated. Finally dropping draw calls can
@@ -306,10 +324,13 @@ struct HostDepthPolygonOffset {
 // bias is applied via host fixed function polygon offset, like static decals in
 // UE3 and Halo engine titles. Host space offsets are computed so that the depth
 // bias is applied via shader depth output instead.
+// host_constant_offset_inexact: the host constant bias unit differs from the
+// guest one, so any constant offset goes to the shader.
 bool GetHostDepthPolygonOffsetIfNeeded(
     const RegisterFile& regs, bool primitive_polygonal,
     reg::RB_DEPTHCONTROL normalized_depth_control,
-    uint32_t normalized_color_mask, HostDepthPolygonOffset& polygon_offset_out);
+    uint32_t normalized_color_mask, bool host_constant_offset_inexact,
+    HostDepthPolygonOffset& polygon_offset_out);
 
 // For hosts not supporting separate front and back polygon offsets, returns the
 // polygon offset for the face which likely needs the offset the most (and that
@@ -404,6 +425,7 @@ struct GetViewportInfoArgs {
           uint32_t draw_resolution_scale_y : 3;
           xenos::MsaaSamples msaa_samples : xenos::kMsaaSamplesBits;
           uint32_t xenos_sample_positions : 1;
+          uint32_t z_unclipped : 1;
         };
         uint32_t packed_portions;
       };
@@ -550,6 +572,12 @@ void GetScissor(const RegisterFile& XE_RESTRICT regs,
                 bool clamp_to_surface_pitch = true,
                 bool window_offset_in_edram = false);
 
+// Whether a draw must wait for its pipeline being created asynchronously: the
+// surface is at most this wide (160 pixels without MSAA). Small surfaces are
+// mostly data kept past the frame, like 1x1 eye adaptation history.
+inline constexpr uint32_t kAsyncPipelineWaitMaxPitchTiles = 2;
+bool IsAsyncPipelineWaitNeededForDraw(const RegisterFile& XE_RESTRICT regs);
+
 // Returns the window offset in 32bpp tiles, doubled for 64bpp color, when it
 // can be moved into the render target bases. The vertices and scissor can then
 // use window offset 0, with PsParamGen getting the original offset back in the
@@ -566,15 +594,17 @@ int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
                              reg::RB_DEPTHCONTROL normalized_depth_control,
                              uint32_t normalized_color_mask,
                              bool host_render_targets_used,
+                             uint32_t edram_tile_count,
                              bool& kept_in_viewport_out);
 
 // The base with the GetWindowOffsetTiles offset added and wrapped.
 inline uint32_t AddWindowOffsetToEdramBase(uint32_t base_tiles,
                                            int32_t window_offset_tiles,
-                                           bool is_64bpp) {
+                                           bool is_64bpp,
+                                           uint32_t edram_tile_count) {
   return uint32_t(int32_t(base_tiles) +
                   window_offset_tiles * (is_64bpp ? 2 : 1)) &
-         (xenos::kEdramTileCount - 1);
+         (edram_tile_count - 1);
 }
 
 // Returns the color component write mask for the draw command taking into
@@ -642,10 +672,6 @@ union ResolveEdramInfo {
     uint32_t base_tiles : xenos::kEdramBaseTilesBits;
     uint32_t format : xenos::kRenderTargetFormatBits;
     uint32_t format_is_64bpp : 1;
-    // Whether to fill the half-pixel offset gap on the left and the top sides
-    // of the resolve region with the contents of the first surely covered
-    // column / row with resolution scaling.
-    uint32_t fill_half_pixel_offset : 1;
     // Some games appear overexposed unless full 8_8_8_8_GAMMA resolves decode
     // PWL gamma to linear before MSAA averaging / conversion, then write gamma
     // bytes again for gamma dests. Kept as a constant in the resolve shader.
@@ -672,6 +698,14 @@ union ResolveCoordinateInfo {
     // 1 to 7.
     uint32_t draw_resolution_scale_x : 3;
     uint32_t draw_resolution_scale_y : 3;
+
+    // Whether to fill the half-pixel offset gap on the left and the top sides
+    // of the resolve region with the contents of the first surely covered
+    // column / row with resolution scaling.
+    uint32_t fill_half_pixel_offset : 1;
+
+    // EDRAM addresses wrap at 1 << this.
+    uint32_t edram_tile_count_log2 : 4;
   };
   ResolveCoordinateInfo() : packed(0) {
     static_assert_size(*this, sizeof(packed));
@@ -910,7 +944,7 @@ struct ResolveInfo {
 // within that range.
 bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
                     TraceWriter& trace_writer, uint32_t draw_resolution_scale_x,
-                    uint32_t draw_resolution_scale_y,
+                    uint32_t draw_resolution_scale_y, uint32_t edram_tile_count,
                     bool fixed_rg16_truncated_to_minus_1_to_1,
                     bool fixed_rgba16_truncated_to_minus_1_to_1,
                     ResolveInfo& info_out);

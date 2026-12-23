@@ -22,6 +22,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
+#include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/breakpoint.h"
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/export_resolver.h"
@@ -187,13 +188,15 @@ bool Processor::AddModule(std::unique_ptr<Module> module) {
   return true;
 }
 
-void Processor::RemoveModule(const std::string_view name) {
+void Processor::RemoveModule(const Module* module) {
   auto global_lock = global_critical_region_.Acquire();
 
+  // Matched by identity, a title update module shares the name of the module
+  // it patches.
   auto itr = std::ranges::find_if(
       std::as_const(modules_),
-      [name](std::unique_ptr<xe::cpu::Module> const& module) {
-        return module->name() == name;
+      [module](std::unique_ptr<xe::cpu::Module> const& entry) {
+        return entry.get() == module;
       });
 
   if (itr != modules_.cend()) {
@@ -260,6 +263,27 @@ std::vector<Function*> Processor::FindFunctionsWithAddress(uint32_t address) {
 
 void Processor::RemoveFunctionByAddress(uint32_t address) {
   entry_table_.Delete(address);
+}
+
+void Processor::ResetGuestCode() {
+  auto global_lock = global_critical_region_.Acquire();
+
+  for (const auto& module : modules_) {
+    if (dynamic_cast<XexModule*>(module.get())) {
+      XELOGW("Processor: Module {} outlived its title", module->name());
+    }
+
+    module->ForEachFunction([this](Function* function) {
+      if (function->is_guest() &&
+          function->status() == Symbol::Status::kDefined) {
+        entry_table_.Delete(function->address());
+        function->set_status(Symbol::Status::kDeclared);
+      }
+    });
+  }
+
+  entry_table_.DeleteFailed();
+  backend_->code_cache()->ResetGuestCode();
 }
 
 Function* Processor::ResolveFunction(uint32_t address) {
@@ -1307,62 +1331,63 @@ uint32_t Processor::CalculateNextGuestInstruction(ThreadDebugInfo* thread_info,
     return current_pc + 4;
   }
 }
+// These run a real lwarx/stwcx. loop, so they cancel any guest thread's
+// reservation on the same granule. Each returns the pre-update value.
+// context must be the calling thread's, it holds the reservation.
 uint32_t Processor::GuestAtomicIncrement32(ppc::PPCContext* context,
                                            uint32_t guest_address) {
-  uint32_t* host_address = context->TranslateVirtual<uint32_t*>(guest_address);
-
   uint32_t result;
-  while (true) {
-    result = *host_address;
-    // todo: should call a processor->backend function that acquires a
-    // reservation instead of using host atomics
-    if (xe::atomic_cas(result, xe::byte_swap(xe::byte_swap(result) + 1),
-                       host_address)) {
-      break;
-    }
-  }
-  return xe::byte_swap(result);
+  do {
+    result = backend()->ReservedLoad32(context, guest_address);
+  } while (!backend()->ReservedStore32(context, guest_address, result + 1));
+  return result;
 }
 uint32_t Processor::GuestAtomicDecrement32(ppc::PPCContext* context,
                                            uint32_t guest_address) {
-  uint32_t* host_address = context->TranslateVirtual<uint32_t*>(guest_address);
-
   uint32_t result;
-  while (true) {
-    result = *host_address;
-    // todo: should call a processor->backend function that acquires a
-    // reservation instead of using host atomics
-    if (xe::atomic_cas(result, xe::byte_swap(xe::byte_swap(result) - 1),
-                       host_address)) {
-      break;
-    }
-  }
-  return xe::byte_swap(result);
+  do {
+    result = backend()->ReservedLoad32(context, guest_address);
+  } while (!backend()->ReservedStore32(context, guest_address, result - 1));
+  return result;
 }
 
 uint32_t Processor::GuestAtomicOr32(ppc::PPCContext* context,
                                     uint32_t guest_address, uint32_t mask) {
-  return xe::byte_swap(
-      xe::atomic_or(context->TranslateVirtual<volatile int32_t*>(guest_address),
-                    xe::byte_swap(mask)));
+  uint32_t result;
+  do {
+    result = backend()->ReservedLoad32(context, guest_address);
+  } while (!backend()->ReservedStore32(context, guest_address, result | mask));
+  return result;
 }
 uint32_t Processor::GuestAtomicXor32(ppc::PPCContext* context,
                                      uint32_t guest_address, uint32_t mask) {
-  return xe::byte_swap(xe::atomic_xor(
-      context->TranslateVirtual<volatile int32_t*>(guest_address),
-      xe::byte_swap(mask)));
+  uint32_t result;
+  do {
+    result = backend()->ReservedLoad32(context, guest_address);
+  } while (!backend()->ReservedStore32(context, guest_address, result ^ mask));
+  return result;
 }
 uint32_t Processor::GuestAtomicAnd32(ppc::PPCContext* context,
                                      uint32_t guest_address, uint32_t mask) {
-  return xe::byte_swap(xe::atomic_and(
-      context->TranslateVirtual<volatile int32_t*>(guest_address),
-      xe::byte_swap(mask)));
+  uint32_t result;
+  do {
+    result = backend()->ReservedLoad32(context, guest_address);
+  } while (!backend()->ReservedStore32(context, guest_address, result & mask));
+  return result;
 }
 
+// Fails only when the value differs. A lost reservation retries, as a guest
+// compare-exchange loop does: it can be lost to a store elsewhere in the
+// granule, or to one on a granule sharing its generation counter, while the
+// value still matches.
 bool Processor::GuestAtomicCAS32(ppc::PPCContext* context, uint32_t old_value,
                                  uint32_t new_value, uint32_t guest_address) {
-  return xe::atomic_cas(xe::byte_swap(old_value), xe::byte_swap(new_value),
-                        context->TranslateVirtual<uint32_t*>(guest_address));
+  do {
+    if (backend()->ReservedLoad32(context, guest_address) != old_value) {
+      return false;
+    }
+  } while (!backend()->ReservedStore32(context, guest_address, new_value));
+  return true;
 }
 }  // namespace cpu
 }  // namespace xe

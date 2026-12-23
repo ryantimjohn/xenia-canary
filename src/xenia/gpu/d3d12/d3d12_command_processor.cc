@@ -8,7 +8,10 @@
  */
 
 #include "xenia/gpu/d3d12/d3d12_command_processor.h"
+#include <chrono>
 #include <cstring>
+#include <sstream>
+#include <thread>
 #include "xenia/apu/audio_system.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
@@ -94,12 +97,13 @@ void D3D12CommandProcessor::TracePlaybackWroteMemory(uint32_t base_ptr,
   primitive_processor_->MemoryInvalidationCallback(base_ptr, length, true);
 }
 
-void D3D12CommandProcessor::RestoreEdramSnapshot(const void* snapshot) {
+void D3D12CommandProcessor::RestoreEdramSnapshot(const void* snapshot,
+                                                 size_t size_bytes) {
   // Starting a new frame because descriptors may be needed.
   if (!BeginSubmission(true)) {
     return;
   }
-  render_target_cache_->RestoreEdramSnapshot(snapshot);
+  render_target_cache_->RestoreEdramSnapshot(snapshot, size_bytes);
 }
 
 void D3D12CommandProcessor::PollCompletedSubmission() {
@@ -677,12 +681,12 @@ void D3D12CommandProcessor::SetViewport(const D3D12_VIEWPORT& viewport) {
 #if XE_ARCH_AMD64 == 1
   __m128 zero_register = _mm_setzero_ps();
   __m128 ff_viewport_low4 = _mm_loadu_ps(&ff_viewport_.TopLeftX);
-  __m128 ff_viewport_high2 =
-      _mm_loadl_pi(zero_register, (const __m64*)&ff_viewport_.MinDepth);
+  __m128 ff_viewport_high2 = _mm_loadl_pi(
+      zero_register, reinterpret_cast<const __m64*>(&ff_viewport_.MinDepth));
 
   __m128 viewport_low4 = _mm_loadu_ps(&viewport.TopLeftX);
-  __m128 viewport_high2 =
-      _mm_loadl_pi(zero_register, (const __m64*)&viewport.MinDepth);
+  __m128 viewport_high2 = _mm_loadl_pi(
+      zero_register, reinterpret_cast<const __m64*>(&viewport.MinDepth));
 
   __m128 first_four_cmp = _mm_cmpeq_ps(ff_viewport_low4, viewport_low4);
   __m128 last_two_cmp = _mm_cmpeq_ps(ff_viewport_high2, viewport_high2);
@@ -712,8 +716,10 @@ void D3D12CommandProcessor::SetScissorRect(const D3D12_RECT& scissor_rect) {
 #if XE_ARCH_AMD64 == 1
   // vtune suggested that this and SetViewport be vectorized, high retiring
   // figure
-  __m128i scissor_m128 = _mm_loadu_si128((const __m128i*)&scissor_rect);
-  __m128i ff_scissor_m128 = _mm_loadu_si128((const __m128i*)&ff_scissor_);
+  __m128i scissor_m128 =
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(&scissor_rect));
+  __m128i ff_scissor_m128 =
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(&ff_scissor_));
   __m128i comparison_result = _mm_cmpeq_epi32(scissor_m128, ff_scissor_m128);
   if (ff_scissor_update_needed_ ||
       _mm_movemask_epi8(comparison_result) != 0xFFFF)
@@ -869,15 +875,10 @@ bool D3D12CommandProcessor::SetupContext() {
     return false;
   }
 
-  // ROV always uses Xenos' MSAA sample positions.
-  // xenos_sample_positions targets host RTs with programmable position support.
-  xenos_sample_positions_used_ =
+  xenos_sample_positions_supported_ =
       command_list_1_ != nullptr &&
       provider.GetProgrammableSamplePositionsTier() !=
-          D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED &&
-      (render_target_cache_->GetPath() ==
-           RenderTargetCache::Path::kPixelShaderInterlock ||
-       cvars::xenos_sample_positions);
+          D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
 
   // Hybrid RTV queries count pre-test coverage in the pixel shader and clear
   // their counter slot with WriteBufferImmediate, so they need CommandList2.
@@ -1687,6 +1688,8 @@ bool D3D12CommandProcessor::SetupContext() {
 
 void D3D12CommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
+
+  ShutdownResolveReadWatch();
 
   for (auto& pair : readback_buffers_) {
     ui::d3d12::util::ReleaseAndNull(pair.second.buffers[0]);
@@ -2744,6 +2747,37 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     OnVIZSurveyDraw(false);
   }
 
+  memexport_ranges_.clear();
+
+  if (memexport_used_vertex) {
+    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
+  }
+
+  if (memexport_used_pixel) {
+    draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+  }
+
+  FlushReadbackBeforeDraw(*shared_memory_, true);
+  uint32_t memexport_total_size = 0;
+  bool memexport_readback = false;
+
+  if (memexport_used && GetGPUSetting(GPUSetting::ReadbackMemexport)) {
+    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
+      memexport_total_size += memexport_range.size_bytes;
+    }
+
+    if (memexport_total_size != 0) {
+      if (!MemexportReadbackFits(memexport_total_size,
+                                 memexport_readback_buffer_size_ / 2)) {
+        FlushReadbackIfPending();
+        RequestReadbackBuffer(memexport_total_size * 2);
+      }
+
+      memexport_readback = MemexportReadbackFits(
+          memexport_total_size, memexport_readback_buffer_size_ / 2);
+    }
+  }
+
   if (!BeginSubmission(true)) {
     XE_D3D12_REPORT_DRAW_OR_COPY_REFUSAL("the submission could not be started");
     return false;
@@ -2774,7 +2808,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           RenderTargetCache::Path::kHostRenderTargets &&
       draw_util::GetHostDepthPolygonOffsetIfNeeded(
           regs, primitive_polygonal, normalized_depth_control,
-          normalized_color_mask, host_depth_polygon_offset);
+          normalized_color_mask, false, host_depth_polygon_offset);
 
   // Shader modifications.
   uint32_t ps_param_gen_pos = UINT32_MAX;
@@ -2787,7 +2821,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   DxbcShaderTranslator::Modification vertex_shader_modification =
       pipeline_cache_->GetCurrentVertexShaderModification(
           *vertex_shader, primitive_processing_result.host_vertex_shader_type,
-          interpolator_mask);
+          primitive_processing_result.guest_primitive_type, interpolator_mask);
   DxbcShaderTranslator::Modification pixel_shader_modification =
       pixel_shader
           ? pipeline_cache_->GetCurrentPixelShaderModification(
@@ -2868,6 +2902,16 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   if (cvars::async_shader_compilation) {
+    // A skipped draw to a small target or with memexport may never be redone,
+    // so wait for the pipeline.
+    if (pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle) &&
+        (memexport_used || draw_util::IsAsyncPipelineWaitNeededForDraw(regs))) {
+      do {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      } while (
+          pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle));
+    }
+
     if (zpd_hybrid &&
         pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
       zpd_hybrid = false;
@@ -2943,8 +2987,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       host_render_targets_used &&
           render_target_cache_->depth_float24_convert_in_pixel_shader(),
       host_render_targets_used, pixel_shader && pixel_shader->writes_depth(),
-      !host_render_targets_used || xenos_sample_positions_used_);
+      !host_render_targets_used || xenos_sample_positions_used());
   gviargs.SetupRegisterValues(regs, window_offset_tiles != 0);
+  gviargs.z_unclipped =
+      !gviargs.pa_cl_clip_cntl.clip_disable &&
+      !draw_util::IsZClipped(regs,
+                             primitive_processing_result.guest_primitive_type);
 
   if (gviargs == previous_viewport_info_args_) {
     viewport_info = previous_viewport_info_;
@@ -2957,7 +3005,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   draw_util::Scissor scissor;
   draw_util::GetScissor(regs, scissor, true, window_offset_tiles != 0);
 #if XE_ARCH_AMD64 == 1
-  __m128i* scisp = (__m128i*)&scissor;
+  __m128i* scisp = reinterpret_cast<__m128i*>(&scissor);
   *scisp = _mm_mullo_epi32(
       *scisp, _mm_setr_epi32(draw_resolution_scale_x, draw_resolution_scale_y,
                              draw_resolution_scale_x, draw_resolution_scale_y));
@@ -3001,16 +3049,26 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // Ensure vertex buffers are resident.
   // TODO(Triang3l): Cache residency for ranges in a way similar to how texture
   // validity is tracked.
+  // Pixel shaders can vfetch too, so their buffers must be resident as well.
   const Shader::ConstantRegisterMap& constant_map_vertex =
       vertex_shader->constant_register_map();
+  uint32_t vfetch_bitmap[std::extent_v<
+      decltype(Shader::ConstantRegisterMap::vertex_fetch_bitmap)>];
+  for (uint32_t i = 0; i < xe::countof(vfetch_bitmap); ++i) {
+    vfetch_bitmap[i] = constant_map_vertex.vertex_fetch_bitmap[i];
+
+    if (pixel_shader) {
+      vfetch_bitmap[i] |=
+          pixel_shader->constant_register_map().vertex_fetch_bitmap[i];
+    }
+  }
+
   {
     uint32_t vfetch_addresses[96];
     uint32_t vfetch_sizes[96];
     uint32_t vfetch_current_queued = 0;
-    for (uint32_t i = 0;
-         i < xe::countof(constant_map_vertex.vertex_fetch_bitmap); ++i) {
-      uint32_t vfetch_bits_remaining =
-          constant_map_vertex.vertex_fetch_bitmap[i];
+    for (uint32_t i = 0; i < xe::countof(vfetch_bitmap); ++i) {
+      uint32_t vfetch_bits_remaining = vfetch_bitmap[i];
       uint32_t j;
       while (xe::bit_scan_forward(vfetch_bits_remaining, &j)) {
         vfetch_bits_remaining = xe::clear_lowest_bit(vfetch_bits_remaining);
@@ -3073,16 +3131,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
     }
   }
-  // Gather memexport ranges and ensure the heaps for them are resident, and
-  // also load the data surrounding the export and to fill the regions that
-  // won't be modified by the shaders.
-  memexport_ranges_.clear();
-  if (memexport_used_vertex) {
-    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
-  }
-  if (memexport_used_pixel) {
-    draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
-  }
+  // Ensure the heaps for the memexport ranges are resident, and also load the
+  // data surrounding the export and to fill the regions that won't be modified
+  // by the shaders.
   for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
     if (!shared_memory_->RequestRange(memexport_range.base_address_dwords << 2,
                                       memexport_range.size_bytes)) {
@@ -3093,6 +3144,33 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       return false;
     }
   }
+
+  // Snapshot the export ranges so the readback doesn't overwrite what the CPU
+  // wrote meanwhile.
+  if (memexport_readback) {
+    bool barriers_submitted = false;
+
+    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
+      uint32_t snapshot_offset = AddMemexportReadbackRange(
+          memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
+
+      if (snapshot_offset == UINT32_MAX) {
+        continue;
+      }
+
+      if (!barriers_submitted) {
+        shared_memory_->UseAsCopySource();
+        SubmitBarriers();
+        barriers_submitted = true;
+      }
+
+      deferred_command_list_.D3DCopyBufferRegion(
+          memexport_readback_buffer_, snapshot_offset,
+          shared_memory_->GetBuffer(), memexport_range.base_address_dwords << 2,
+          memexport_range.size_bytes);
+    }
+  }
+
   // Primitive topology.
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
@@ -3288,52 +3366,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       shared_memory_->RangeWrittenByGpu(
           memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
     }
-    if (GetGPUSetting(GPUSetting::ReadbackMemexport)) {
-      // Read the exported data on the CPU.
-      uint32_t memexport_total_size = 0;
-      for (const draw_util::MemExportRange& memexport_range :
-           memexport_ranges_) {
-        memexport_total_size += memexport_range.size_bytes;
-      }
-      if (memexport_total_size != 0) {
-        ID3D12Resource* readback_buffer =
-            RequestReadbackBuffer(memexport_total_size);
-        if (readback_buffer != nullptr) {
-          shared_memory_->UseAsCopySource();
-          SubmitBarriers();
-          ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-          uint32_t readback_buffer_offset = 0;
-          for (const draw_util::MemExportRange& memexport_range :
-               memexport_ranges_) {
-            uint32_t memexport_range_size = memexport_range.size_bytes;
-            deferred_command_list_.D3DCopyBufferRegion(
-                readback_buffer, readback_buffer_offset, shared_memory_buffer,
-                memexport_range.base_address_dwords << 2, memexport_range_size);
-            readback_buffer_offset += memexport_range_size;
-          }
-          if (AwaitAllQueueOperationsCompletion()) {
-            D3D12_RANGE readback_range;
-            readback_range.Begin = 0;
-            readback_range.End = memexport_total_size;
-            void* readback_mapping;
-            if (SUCCEEDED(readback_buffer->Map(0, &readback_range,
-                                               &readback_mapping))) {
-              const uint8_t* readback_bytes =
-                  reinterpret_cast<const uint8_t*>(readback_mapping);
-              for (const draw_util::MemExportRange& memexport_range :
-                   memexport_ranges_) {
-                std::memcpy(memory_->TranslatePhysical(
-                                memexport_range.base_address_dwords << 2),
-                            readback_bytes, memexport_range.size_bytes);
-                readback_bytes += memexport_range.size_bytes;
-              }
-              D3D12_RANGE readback_write_range = {};
-              readback_buffer->Unmap(0, &readback_write_range);
-            }
-          }
-        }
-      }
-    }
   }
 
   return true;
@@ -3365,6 +3397,8 @@ bool D3D12CommandProcessor::IssueCopy() {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
+  FlushReadbackBeforeDraw(*shared_memory_, false);
+
   if (!BeginSubmission(true)) {
     XE_D3D12_REPORT_DRAW_OR_COPY_REFUSAL(
         "the submission could not be started for a copy");
@@ -3500,10 +3534,18 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
 
   uint64_t resolve_key =
       MakeReadbackResolveKey(written_address, written_length);
+  ReadbackResolveMode readback_mode = GetReadbackResolveMode();
+  // A faulting thread may be copying a watched resolve from these buffers.
+  auto global_lock = global_critical_region::Acquire();
   ReadbackBuffer& rb = readback_buffers_[resolve_key];
   rb.last_used_frame = frame_current_;
 
   uint32_t write_index = rb.current_index;
+
+  if (GetWatchedResolveBufferIndex(resolve_key) == write_index) {
+    write_index = 1 - write_index;
+  }
+
   uint32_t size = AlignReadbackBufferSize(readback_length);
 
   // Allocate/resize write buffer if needed
@@ -3529,7 +3571,8 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
     }
   }
 
-  ReadbackResolveMode readback_mode = GetReadbackResolveMode();
+  global_lock.unlock();
+
   uint32_t read_index = readback_mode == ReadbackResolveMode::kFast
                             ? 1 - write_index
                             : write_index;
@@ -3648,18 +3691,13 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
         readback_length);
   }
 
-  if (readback_mode != ReadbackResolveMode::kFast) {
-    // Wait for GPU to finish (accurate but slow)
-    if (!AwaitAllQueueOperationsCompletion()) {
-      return true;
-    }
-  } else if (read_cache_miss) {
-    // Delayed sync, but the previous buffer doesn't exist - use the current
-    // buffer with a sync as a fallback.
-    read_index = write_index;
-    if (!AwaitAllQueueOperationsCompletion()) {
-      return true;
-    }
+  if (readback_mode != ReadbackResolveMode::kFast || read_cache_miss) {
+    // Full watches the destination, or copies at the next sync point once the
+    // CPU has read it.
+    AddResolveReadback(written_address, readback_length, resolve_key,
+                       write_index,
+                       readback_mode == ReadbackResolveMode::kFull);
+    return true;
   }
 
   ID3D12Resource* read_source = rb.buffers[read_index];
@@ -3767,6 +3805,32 @@ void D3D12CommandProcessor::CheckSubmissionCompletion(
   PumpPendingRetire();
 }
 
+static std::string DescribeDeviceRemovedReason(HRESULT reason) {
+  const char* name;
+
+  switch (reason) {
+    case DXGI_ERROR_DEVICE_HUNG:
+      name = "DXGI_ERROR_DEVICE_HUNG";
+      break;
+    case DXGI_ERROR_DEVICE_REMOVED:
+      name = "DXGI_ERROR_DEVICE_REMOVED";
+      break;
+    case DXGI_ERROR_DEVICE_RESET:
+      name = "DXGI_ERROR_DEVICE_RESET";
+      break;
+    case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+      name = "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
+      break;
+    case DXGI_ERROR_INVALID_CALL:
+      name = "DXGI_ERROR_INVALID_CALL";
+      break;
+    default:
+      return fmt::format("0x{:08X}", static_cast<uint32_t>(reason));
+  }
+
+  return fmt::format("{} (0x{:08X})", name, static_cast<uint32_t>(reason));
+}
+
 bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
@@ -3786,8 +3850,9 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
   HRESULT device_removed_reason = device->GetDeviceRemovedReason();
   if (FAILED(device_removed_reason)) {
     device_removed_ = true;
-    graphics_system_->OnHostGpuLossFromAnyThread(device_removed_reason !=
-                                                 DXGI_ERROR_DEVICE_REMOVED);
+    graphics_system_->OnHostGpuLossFromAnyThread(
+        device_removed_reason != DXGI_ERROR_DEVICE_REMOVED,
+        DescribeDeviceRemovedReason(device_removed_reason));
     return false;
   }
 
@@ -3865,12 +3930,14 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     // Evict old readback buffers only when map gets too large to prevent
     // unbounded memory growth. Don't do this every frame as it's expensive.
     if (readback_buffers_.size() > kMaxReadbackBuffers) {
+      auto global_lock = global_critical_region::Acquire();
+
       for (auto it = readback_buffers_.begin();
            it != readback_buffers_.end();) {
-        // Evict if not used recently
         if (frame_current_ > kReadbackBufferEvictionAgeFrames &&
             it->second.last_used_frame <
-                frame_current_ - kReadbackBufferEvictionAgeFrames) {
+                frame_current_ - kReadbackBufferEvictionAgeFrames &&
+            GetWatchedResolveBufferIndex(it->first) == UINT32_MAX) {
           // Release both buffers
           if (it->second.buffers[0] != nullptr) {
             it->second.buffers[0]->Release();
@@ -4105,7 +4172,7 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 
 void D3D12CommandProcessor::UpdateSamplePositions(
     xenos::MsaaSamples msaa_samples) {
-  if (!xenos_sample_positions_used_ ||
+  if (!xenos_sample_positions_used() ||
       current_sample_positions_ == msaa_samples) {
     return;
   }
@@ -4310,7 +4377,8 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
                                normalized_depth_control.z_enable;
   if (edram_rov_used && depth_stencil_enabled) {
     for (uint32_t i = 0; i < 4; ++i) {
-      if (rb_depth_info.depth_base == color_infos[i].color_base &&
+      if (render_target_cache_->WrapEdramBase(rb_depth_info.depth_base) ==
+              render_target_cache_->WrapEdramBase(color_infos[i].color_base) &&
           RenderTargetCache::ColorOverlapsDepthStencil(
               color_infos[i].color_format, rt_keep_masks[i][0],
               rt_keep_masks[i][1], normalized_depth_control)) {
@@ -4345,7 +4413,7 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
     flags |= DxbcShaderTranslator::kSysFlag_SharedMemoryIsUAV;
   }
   // W0 division control.
-  // http://www.x.org/docs/AMD/old/evergreen_3D_registers_v2.pdf
+  // https://www.x.org/docs/AMD/old/evergreen_3D_registers_v2.pdf
   // 8: VTX_XY_FMT = true: the incoming XY have already been multiplied by 1/W0.
   //               = false: multiply the X, Y coordinates by 1/W0.
   // 9: VTX_Z_FMT = true: the incoming Z has already been multiplied by 1/W0.
@@ -4648,19 +4716,20 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
     reg::RB_COLOR_INFO color_info = color_infos[i];
     // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
     int32_t color_exp_bias = color_info.color_exp_bias;
+    auto color_exp_bias_scale = xe::memory::Reinterpret<float>(
+        int32_t(0x3F800000 + (color_exp_bias << 23)));
     if (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
         color_info.color_format ==
             xenos::ColorRenderTargetFormat::k_16_16_16_16) {
       if (render_target_cache_->GetPath() ==
               RenderTargetCache::Path::kHostRenderTargets &&
           !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
-        // Remap from -32...32 to -1...1 by dividing the output values by 32,
-        // losing blending correctness, but getting the full range.
-        color_exp_bias -= 5;
+        // Remap to -1...1 by scaling the output values by 1024/32767, losing
+        // blending correctness, but getting the full range apart from -32,
+        // which SNORM folds into -32767/1024.
+        color_exp_bias_scale *= 1024.0f / 32767.0f;
       }
     }
-    auto color_exp_bias_scale = xe::memory::Reinterpret<float>(
-        int32_t(0x3F800000 + (color_exp_bias << 23)));
 
     update_dirty_floatmask(system_constants_.color_exp_bias[i],
                            color_exp_bias_scale);
@@ -4681,8 +4750,8 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
         uint32_t rt_base_dwords_scaled =
             draw_util::AddWindowOffsetToEdramBase(
                 color_info.color_base, window_offset_tiles,
-                xenos::IsColorRenderTargetFormat64bpp(
-                    color_info.color_format)) *
+                xenos::IsColorRenderTargetFormat64bpp(color_info.color_format),
+                render_target_cache_->edram_tile_count()) *
             edram_tile_dwords_scaled;
         update_dirty_uint32_cmp(
             system_constants_.edram_rt_base_dwords_scaled[i],
@@ -4699,15 +4768,18 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
 
 #if XE_ARCH_AMD64 == 1
 
-        __m128i edram_rt_clamp_loaded = _mm_loadu_si128(
-            (const __m128i*)&system_constants_.edram_rt_clamp[i]);
-        __m128i rt_clamp_loaded = _mm_loadu_si128((const __m128i*)&rt_clamp[i]);
+        __m128i edram_rt_clamp_loaded =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(
+                &system_constants_.edram_rt_clamp[i]));
+        __m128i rt_clamp_loaded =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(&rt_clamp[i]));
 
         rt_clamp_dirty = _mm_and_si128(
             rt_clamp_dirty,
             _mm_cmpeq_epi8(edram_rt_clamp_loaded, rt_clamp_loaded));
-        _mm_storeu_si128((__m128i*)&system_constants_.edram_rt_clamp[i],
-                         rt_clamp_loaded);
+        _mm_storeu_si128(
+            reinterpret_cast<__m128i*>(&system_constants_.edram_rt_clamp[i]),
+            rt_clamp_loaded);
 #else
         dirty |= std::memcmp(system_constants_.edram_rt_clamp[i], rt_clamp[i],
                              4 * sizeof(float)) != 0;
@@ -4770,8 +4842,9 @@ XE_NOINLINE void D3D12CommandProcessor::UpdateSystemConstantValues_Impl(
 
   if constexpr (edram_rov_used) {
     uint32_t depth_base_dwords_scaled =
-        draw_util::AddWindowOffsetToEdramBase(rb_depth_info.depth_base,
-                                              window_offset_tiles, false) *
+        draw_util::AddWindowOffsetToEdramBase(
+            rb_depth_info.depth_base, window_offset_tiles, false,
+            render_target_cache_->edram_tile_count()) *
         edram_tile_dwords_scaled;
     update_dirty_uint32_cmp(system_constants_.edram_depth_base_dwords_scaled,
                             depth_base_dwords_scaled);
@@ -5861,6 +5934,123 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(uint32_t size) {
     memexport_readback_buffer_size_ = size;
   }
   return memexport_readback_buffer_;
+}
+
+void D3D12CommandProcessor::CopyResolveReadbackToGuest(
+    const ResolveReadback& resolve) {
+  auto it = readback_buffers_.find(resolve.key);
+
+  if (it == readback_buffers_.end()) {
+    return;
+  }
+
+  ID3D12Resource* buffer = it->second.buffers[resolve.buffer_index];
+
+  if (buffer == nullptr ||
+      resolve.length > it->second.sizes[resolve.buffer_index]) {
+    return;
+  }
+
+  D3D12_RANGE readback_range;
+  readback_range.Begin = 0;
+  readback_range.End = resolve.length;
+  void* readback_mapping;
+
+  if (SUCCEEDED(buffer->Map(0, &readback_range, &readback_mapping))) {
+    memory::vastcpy(memory_->TranslatePhysical(resolve.address),
+                    static_cast<uint8_t*>(readback_mapping), resolve.length);
+    D3D12_RANGE readback_write_range = {};
+    buffer->Unmap(0, &readback_write_range);
+  }
+}
+
+void D3D12CommandProcessor::CopyWatchedResolveToGuest(
+    const ResolveReadback& resolve) {
+  // The completion timeline belongs to the GPU thread, so wait on the fence.
+  ID3D12Fence* fence = completion_timeline_->GetFence();
+
+  if (fence->GetCompletedValue() < resolve.submission &&
+      FAILED(fence->SetEventOnCompletion(resolve.submission, nullptr))) {
+    return;
+  }
+
+  CopyResolveReadbackToGuest(resolve);
+}
+
+void D3D12CommandProcessor::FlushReadback() {
+  if (!IsReadbackPending()) {
+    return;
+  }
+
+  if (memexport_readback_pending_.empty() && !IsResolveReadbackAwaitPending()) {
+    if (submission_open_) {
+      EndSubmission(false);
+    }
+
+    WatchPendingResolveReadbacks(GetCurrentSubmission() - 1);
+    return;
+  }
+
+  uint32_t half_size = memexport_readback_buffer_size_ / 2;
+  bool memexport_copied = false;
+
+  if (BeginSubmission(false)) {
+    if (!memexport_readback_pending_.empty() &&
+        memexport_readback_buffer_ != nullptr) {
+      shared_memory_->UseAsCopySource();
+      SubmitBarriers();
+      ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
+
+      for (const MemexportReadbackRange& range : memexport_readback_pending_) {
+        deferred_command_list_.D3DCopyBufferRegion(
+            memexport_readback_buffer_, half_size + range.snapshot_offset,
+            shared_memory_buffer, range.address, range.size);
+      }
+
+      memexport_copied = true;
+    }
+
+    if (AwaitAllQueueOperationsCompletion()) {
+      // Earlier watched resolves go first, so they don't land over these.
+      auto global_lock = global_critical_region::Acquire();
+
+      for (const ResolveReadback& resolve : resolve_readback_pending_) {
+        DeliverWatchedResolves(resolve.address, resolve.length);
+        CopyResolveReadbackToGuest(resolve);
+      }
+
+      D3D12_RANGE readback_range;
+      readback_range.Begin = 0;
+      readback_range.End = half_size + memexport_readback_pending_size_;
+      void* readback_mapping;
+
+      if (memexport_copied && SUCCEEDED(memexport_readback_buffer_->Map(
+                                  0, &readback_range, &readback_mapping))) {
+        const uint8_t* mapping_bytes =
+            reinterpret_cast<const uint8_t*>(readback_mapping);
+
+        for (const MemexportReadbackRange& range :
+             memexport_readback_pending_) {
+          DeliverWatchedResolves(range.address, range.size);
+          // Per byte, as 8 and 16 bit exports aren't a multiple of 4 bytes.
+          const uint8_t* before_bytes = mapping_bytes + range.snapshot_offset;
+          const uint8_t* after_bytes = before_bytes + half_size;
+          uint8_t* guest_bytes = memory_->TranslatePhysical(range.address);
+
+          for (uint32_t i = 0; i < range.size; ++i) {
+            if (after_bytes[i] != before_bytes[i]) {
+              guest_bytes[i] = after_bytes[i];
+            }
+          }
+        }
+
+        D3D12_RANGE readback_write_range = {};
+        memexport_readback_buffer_->Unmap(0, &readback_write_range);
+      }
+    }
+  }
+
+  ClearReadback();
 }
 
 void D3D12CommandProcessor::EnsureQueryResources() {

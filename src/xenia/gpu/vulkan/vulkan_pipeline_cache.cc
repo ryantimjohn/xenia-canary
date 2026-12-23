@@ -100,7 +100,8 @@ bool VulkanPipelineCache::Initialize() {
       render_target_cache_.msaa_2x_no_attachments_supported(),
       edram_fragment_shader_interlock,
       render_target_cache_.draw_resolution_scale_x(),
-      render_target_cache_.draw_resolution_scale_y());
+      render_target_cache_.draw_resolution_scale_y(),
+      render_target_cache_.edram_tile_count());
 
   {
     std::vector<uint8_t> depth_only_fragment_shader_code =
@@ -247,13 +248,6 @@ bool VulkanPipelineCache::Initialize() {
           "VulkanPipelineCache: Failed to create one or more tessellation "
           "shaders - tessellation will not be available");
     }
-  }
-
-  if (cvars::force_depth_clamp && !vulkan_device->properties().depthClamp) {
-    XELOGW(
-        "force_depth_clamp is enabled, but the device doesn't support depth "
-        "clamping - guest draws with clipping enabled will still be clipped "
-        "to the host planes");
   }
 
   // Create placeholder pixel shader for pipeline hot-swap (stutter reduction).
@@ -458,7 +452,8 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
 SpirvShaderTranslator::Modification
 VulkanPipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-    uint32_t interpolator_mask, bool ps_param_gen_used) const {
+    xenos::PrimitiveType guest_primitive_type, uint32_t interpolator_mask,
+    bool ps_param_gen_used) const {
   assert_true(shader.type() == xenos::ShaderType::kVertex);
   assert_true(shader.is_ucode_analyzed());
   const auto& regs = register_file_;
@@ -482,7 +477,7 @@ VulkanPipelineCache::GetCurrentVertexShaderModification(
   // User clip planes.
   auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
   uint32_t user_clip_planes =
-      pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+      draw_util::GetUserClipPlanes(regs, guest_primitive_type);
   modification.vertex.user_clip_plane_count = xe::bit_count(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       uint32_t(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
@@ -756,11 +751,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
   if (description.tessellation_mode != PipelineTessellationMode::kNone) {
     tessellation_vertex_shader =
         GetTessellationVertexShader(description.tessellation_mode);
-    bool use_control_point_count =
-        (description.tessellation_mode == PipelineTessellationMode::kAdaptive);
     tessellation_control_shader = GetTessellationControlShader(
         description.tessellation_mode, description.tessellation_patch,
-        use_control_point_count);
+        UsesPerCornerControlPoints(description));
     if (tessellation_vertex_shader == VK_NULL_HANDLE ||
         tessellation_control_shader == VK_NULL_HANDLE) {
       XELOGE(
@@ -1099,15 +1092,14 @@ void VulkanPipelineCache::TranslateShadersForStorage(
       render_target_cache_.msaa_2x_no_attachments_supported();
   uint32_t draw_res_x = render_target_cache_.draw_resolution_scale_x();
   uint32_t draw_res_y = render_target_cache_.draw_resolution_scale_y();
+  uint32_t edram_tile_count = render_target_cache_.edram_tile_count();
 
-  auto translate_function = [this, &translations_to_do, &translation_index,
-                             &translations_completed, vulkan_device,
-                             msaa_2x_attachments, msaa_2x_no_attachments,
-                             edram_fsi_used, draw_res_x, draw_res_y]() {
+  auto translate_function = [&]() {
     // Each thread needs its own translator.
     SpirvShaderTranslator translator(
         SpirvShaderTranslator::Features(vulkan_device), msaa_2x_attachments,
-        msaa_2x_no_attachments, edram_fsi_used, draw_res_x, draw_res_y);
+        msaa_2x_no_attachments, edram_fsi_used, draw_res_x, draw_res_y,
+        edram_tile_count);
 
     while (true) {
       size_t index = translation_index.fetch_add(1);
@@ -1373,16 +1365,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.primitive_restart =
       primitive_processing_result.host_primitive_reset_enabled;
 
-  // With force_depth_clamp, use the host viewport clamp instead of near and far
-  // Z plane clipping. X/Y/W clipping is unchanged. Both 494707EE and 41560881
-  // have passes that rely on alpha inputs that currently gets dropped by
-  // near-plane clipping.
-  // TODO(boma): Investigate whether the difference is in shader arithmetic or
-  // the clipper itself.
   description_out.depth_clamp_enable =
       device_properties.depthClamp &&
-      (regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
-       cvars::force_depth_clamp);
+      !draw_util::IsZClipped(regs,
+                             primitive_processing_result.guest_primitive_type);
 
   // TODO(Triang3l): Tessellation.
   bool primitive_polygonal = draw_util::IsPrimitivePolygonal(regs);
@@ -2625,6 +2611,22 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
   return shader_module;
 }
 
+bool VulkanPipelineCache::UsesPerCornerControlPoints(
+    const PipelineDescription& description) {
+  if (description.tessellation_mode == PipelineTessellationMode::kAdaptive) {
+    return true;
+  }
+
+  Shader::HostVertexShaderType host_vertex_shader_type =
+      SpirvShaderTranslator::Modification(
+          description.vertex_shader_modification)
+          .vertex.host_vertex_shader_type;
+  return host_vertex_shader_type ==
+             Shader::HostVertexShaderType::kTriangleDomainCPIndexed ||
+         host_vertex_shader_type ==
+             Shader::HostVertexShaderType::kQuadDomainCPIndexed;
+}
+
 VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
     PipelineTessellationMode mode, PipelineTessellationPatchType patch_type,
     bool use_control_point_count) const {
@@ -3190,12 +3192,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   tessellation_state.sType =
       VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
   if (is_tessellated) {
-    // Determine patch control point count based on mode and patch type.
-    // For adaptive mode, we use the actual patch corner count (3 for triangles,
-    // 4 for quads) since each control point has its own edge factor.
-    // For discrete/continuous modes, we use 1 control point (the Xenos vertex
-    // shader receives the patch index and computes all corners internally).
-    if (description.tessellation_mode == PipelineTessellationMode::kAdaptive) {
+    // Triangle and quad lists and adaptive patches take all corners per patch,
+    // like the 3 and 4 control point patch lists on Direct3D 12. Only
+    // non-adaptive patch-indexed draws use a single control point.
+    if (UsesPerCornerControlPoints(description)) {
       tessellation_state.patchControlPoints =
           (description.tessellation_patch ==
            PipelineTessellationPatchType::kTriangle)
@@ -3572,12 +3572,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
           PipelineTessellationMode::kNone) {
         tessellation_vertex_shader =
             GetTessellationVertexShader(pipeline_description.tessellation_mode);
-        bool use_control_point_count =
-            (pipeline_description.tessellation_mode ==
-             PipelineTessellationMode::kAdaptive);
         tessellation_control_shader = GetTessellationControlShader(
             pipeline_description.tessellation_mode,
-            pipeline_description.tessellation_patch, use_control_point_count);
+            pipeline_description.tessellation_patch,
+            UsesPerCornerControlPoints(pipeline_description));
         if (tessellation_vertex_shader == VK_NULL_HANDLE ||
             tessellation_control_shader == VK_NULL_HANDLE) {
           continue;
@@ -3697,6 +3695,9 @@ void VulkanPipelineCache::InitializeShaderStorage(
 }
 
 void VulkanPipelineCache::ShutdownShaderStorage() {
+  // Creation threads use vk_pipeline_cache_, which is saved and recreated.
+  AwaitPipelineCompletion();
+
   // Save VkPipelineCache to disk before shutting down storage.
   if (vk_pipeline_cache_ != VK_NULL_HANDLE &&
       !vk_pipeline_cache_path_.empty()) {

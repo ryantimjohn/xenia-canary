@@ -31,7 +31,7 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
         assert_always();
         break;
       }
-    } while (reader_.read_count());
+    } while (reader_.read_count() && !abort_ring_buffer_);
 
     trace_writer_.WriteIndirectBufferEnd();
     reader_ = old_reader;
@@ -463,6 +463,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
             COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE(packet, count);
         break;
       case PM4_EVENT_WRITE_SHD:
+      // Cache flush done event. Same initiator/address/value layout as SHD.
+      case PM4_EVENT_WRITE_CFL:
         result = COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(packet,
                                                                        count);
         break;
@@ -588,11 +590,26 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
           trace_state_ = TraceState::kDisabled;
           trace_writer_.Close();
         }
-      } else if (trace_state_ == TraceState::kSingleFrame) {
+      }
+      // A frame requested with SetTraceFrameNumbers, numbered by the swaps
+      // before it. This is checked after closing the previous trace so
+      // consecutive frames can be captured.
+      ++trace_swap_count_;
+      bool frame_requested =
+          trace_state_ == TraceState::kDisabled &&
+          std::find(trace_frame_numbers_.cbegin(), trace_frame_numbers_.cend(),
+                    trace_swap_count_) != trace_frame_numbers_.cend();
+      if (frame_requested) {
+        trace_state_ = TraceState::kSingleFrame;
+      }
+      if (!trace_writer_.is_open() &&
+          trace_state_ == TraceState::kSingleFrame) {
         // New trace request - we only start tracing at the beginning of a
         // frame.
         uint32_t title_id = kernel_state_->GetExecutableModule()->title_id();
-        auto file_name = fmt::format("{:08X}_{}.xtr", title_id, counter_ - 1);
+        auto file_name =
+            fmt::format("{:08X}_{}.xtr", title_id,
+                        frame_requested ? trace_swap_count_ : counter_ - 1);
         auto path = trace_frame_path_ / file_name;
         trace_writer_.Open(path, title_id);
         InitializeTrace();
@@ -656,6 +673,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_INTERRUPT(
 
   // generate interrupt from the command stream
   uint32_t cpu_mask = reader_.ReadAndSwap<uint32_t>();
+  FlushReadbackIfPending();
+
   for (int n = 0; n < 6; n++) {
     if (cpu_mask & (1 << n)) {
       graphics_system_->DispatchInterruptCallback(1, n);
@@ -684,8 +703,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   uint32_t frontbuffer_height = reader_.ReadAndSwap<uint32_t>();
   reader_.AdvanceRead((count - 4) * sizeof(uint32_t));
 
+  FlushReadbackIfPending();
+
   COMMAND_PROCESSOR::IssueSwap(frontbuffer_ptr, frontbuffer_width,
                                frontbuffer_height);
+  graphics_system_->OnGuestSwap();
 
   ++counter_;
   return true;
@@ -773,6 +795,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
         }
       } else {
       }
+
+      // The title that would have written the value was terminated.
+      if (abort_ring_buffer_) {
+        return true;
+      }
     }
   } while (!matched);
 
@@ -818,6 +845,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
   assert_true(reg_addr < RegisterFile::kRegisterCount);
   reg_val = register_file_->values[reg_addr];
 
+  FlushReadbackIfPending();
   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
   mem_addr &= ~0x3;
   reg_val = GpuSwap(reg_val, endianness);
@@ -829,6 +857,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
 XE_NOINLINE
 bool COMMAND_PROCESSOR::ExecutePacketType3_MEM_WRITE(
     uint32_t packet, uint32_t count) XE_RESTRICT {
+  FlushReadbackIfPending();
   uint32_t write_addr = reader_.ReadAndSwap<uint32_t>();
   for (uint32_t i = 0; i < count - 1; i++) {
     uint32_t write_data = reader_.ReadAndSwap<uint32_t>();
@@ -872,6 +901,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_COND_WRITE(
     // Write.
     if (wait_info & 0x100) {
       // Memory.
+      FlushReadbackIfPending();
       auto endianness = static_cast<xenos::Endian>(write_reg_addr & 0x3);
       write_reg_addr &= ~0x3;
       write_data = GpuSwap(write_data, endianness);
@@ -909,6 +939,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(
     uint32_t packet, uint32_t count) XE_RESTRICT {
   // generate a VS|PS_done event
   uint32_t initiator = reader_.ReadAndSwap<uint32_t>();
+  FlushReadbackIfPending();
   uint32_t address = reader_.ReadAndSwap<uint32_t>();
   uint32_t value = reader_.ReadAndSwap<uint32_t>();
   // Writeback initiator.
@@ -946,6 +977,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_EXT(
     uint32_t packet, uint32_t count) XE_RESTRICT {
   // generate a screen extent event
   uint32_t initiator = reader_.ReadAndSwap<uint32_t>();
+  FlushReadbackIfPending();
   uint32_t address = reader_.ReadAndSwap<uint32_t>();
   // Writeback initiator.
   COMMAND_PROCESSOR::WriteEventInitiator(initiator & 0x3F);
@@ -993,6 +1025,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_ZPD(
   if (!report_address) {
     return true;
   }
+
+  FlushReadbackIfPending();
 
   if (zpd_mode_ != ZPDMode::kFake && !zpd_force_fake_fallback_) {
     // Z-Pass Done (ZPD) facilitates all D3D occlusion queries.
@@ -1455,7 +1489,7 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
       assert_always();
       break;
     }
-  } while (reader_.read_count());
+  } while (reader_.read_count() && !abort_ring_buffer_);
 
   COMMAND_PROCESSOR::OnPrimaryBufferEnd();
 
@@ -1480,6 +1514,6 @@ void COMMAND_PROCESSOR::ExecutePacket(uint32_t ptr, uint32_t count) {
       assert_always();
       break;
     }
-  } while (reader_.read_count());
+  } while (reader_.read_count() && !abort_ring_buffer_);
   reader_ = old_reader;
 }

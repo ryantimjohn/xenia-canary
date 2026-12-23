@@ -51,8 +51,6 @@ DEFINE_bool(
 
 DECLARE_bool(allow_plugins);
 
-DECLARE_bool(disable_context_promotion);
-
 static constexpr uint8_t xe_xex1_retail_key[16] = {
     0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
     0x8B, 0x99, 0x92, 0x2C, 0xE9, 0x32, 0x15, 0x72};
@@ -94,7 +92,7 @@ using xe::kernel::KernelState;
 XexModule::XexModule(Processor* processor, KernelState* kernel_state)
     : Module(processor), kernel_state_(kernel_state) {}
 
-XexModule::~XexModule() {}
+XexModule::~XexModule() = default;
 
 bool XexModule::GetOptHeader(const xex2_header* header, xex2_header_keys key,
                              void** out_ptr) {
@@ -314,7 +312,7 @@ uint32_t XexModule::GetProcAddress(uint16_t ordinal) const {
   // Second: Check the PE exports.
   assert_not_zero(base_address_);
 
-  xex2_opt_data_directory* pe_export_directory = 0;
+  xex2_opt_data_directory* pe_export_directory = nullptr;
   if (GetOptHeader(XEX_HEADER_EXPORTS_BY_NAME, &pe_export_directory)) {
     auto e = memory()->TranslateVirtual<const X_IMAGE_EXPORT_DIRECTORY*>(
         base_address_ + pe_export_directory->offset);
@@ -334,7 +332,7 @@ uint32_t XexModule::GetProcAddress(uint16_t ordinal) const {
 uint32_t XexModule::GetProcAddress(const std::string_view name) const {
   assert_not_zero(base_address_);
 
-  xex2_opt_data_directory* pe_export_directory = 0;
+  xex2_opt_data_directory* pe_export_directory = nullptr;
   if (!GetOptHeader(XEX_HEADER_EXPORTS_BY_NAME, &pe_export_directory)) {
     // No exports by name.
     return 0;
@@ -382,7 +380,12 @@ int XexModule::ApplyPatch(XexModule* module) {
   xex2_opt_delta_patch_descriptor* patch_header = nullptr;
   GetOptHeader(XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
                reinterpret_cast<void**>(&patch_header));
-  assert_not_null(patch_header);
+  if (!patch_header) {
+    // is_patch() only checks the module flags, so a malformed patch file can
+    // still lack the descriptor.
+    XELOGE("XEX patch has no delta patch descriptor");
+    return 1;
+  }
 
   uint32_t size = module->xex_header()->header_size;
   if (patch_header->delta_headers_source_offset > size) {
@@ -591,7 +594,8 @@ int XexModule::ApplyPatch(XexModule* module) {
   sha1::SHA1 s;
   // Now loop through each block and apply the delta patches inside
   while (cur_block->block_size) {
-    const auto* next_block = (const xex2_compressed_block_info*)p;
+    const auto* next_block =
+        reinterpret_cast<const xex2_compressed_block_info*>(p);
 
     // Compare block hash, if no match we probably used wrong decrypt key
     s.reset();
@@ -807,12 +811,21 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
     const uint32_t data_size = comp_info.blocks[n].data_size;
     const uint32_t zero_size = comp_info.blocks[n].zero_size;
 
+    // Block sizes come from the file. Decryption works in 16-byte blocks.
+    const size_t copy_size =
+        opt_file_format_info()->encryption_type == XEX_ENCRYPTION_NORMAL
+            ? xe::align<size_t>(data_size, 16)
+            : data_size;
+    const size_t source_offset = size_t(p - source_buffer);
+    const size_t dest_offset = size_t(d - buffer);
+    if (copy_size > exe_length - source_offset || dest_offset > total_size ||
+        copy_size > total_size - dest_offset) {
+      XELOGE("XEX basic compression block {} is out of bounds", n);
+      return 1;
+    }
+
     switch (opt_file_format_info()->encryption_type) {
       case XEX_ENCRYPTION_NONE:
-        if (data_size > uncompressed_size - (d - buffer)) {
-          // Overflow.
-          return 1;
-        }
         memcpy(d, p, data_size);
         break;
       case XEX_ENCRYPTION_NORMAL: {
@@ -855,9 +868,9 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
   //    Nb block uint8_ts
   // - decompress block contents
 
-  uint8_t* compress_buffer = NULL;
-  const uint8_t* p = NULL;
-  uint8_t* d = NULL;
+  uint8_t* compress_buffer = nullptr;
+  const uint8_t* p = nullptr;
+  uint8_t* d = nullptr;
   sha1::SHA1 s;
 
   // Decrypt (if needed).
@@ -896,7 +909,8 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
   uint8_t block_calced_digest[0x14];
   while (cur_block->block_size) {
     const uint8_t* pnext = p + cur_block->block_size;
-    const auto* next_block = (const xex2_compressed_block_info*)p;
+    const auto* next_block =
+        reinterpret_cast<const xex2_compressed_block_info*>(p);
 
     // Compare block hash, if no match we probably used wrong decrypt key
     s.reset();
@@ -1519,8 +1533,8 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
         GuestFunction::ExternHandler handler = nullptr;
         if (kernel_export) {
           if (kernel_export->function_data.trampoline) {
-            handler = (GuestFunction::ExternHandler)
-                          kernel_export->function_data.trampoline;
+            handler = reinterpret_cast<GuestFunction::ExternHandler>(
+                kernel_export->function_data.trampoline);
           } else {
             //__debugbreak();
             // handler =
@@ -1554,10 +1568,7 @@ std::unique_ptr<Function> XexModule::CreateFunction(uint32_t address) {
       processor_->backend()->CreateGuestFunction(this, address));
 }
 void XexInfoCache::Init(XexModule* xexmod) {
-  // If context promotion is disabled then disable instruction info cache as
-  // well, otherwise XMA will write to unknown registers.
-  if (cvars::disable_instruction_infocache ||
-      cvars::disable_context_promotion) {
+  if (cvars::disable_instruction_infocache) {
     return;
   }
 
@@ -1695,9 +1706,10 @@ std::vector<uint32_t> XexModule::PreanalyzeCode() {
     // all functions seem to start on 8 byte boundaries, except for obvious ones
     // like the save/rest funcs
     uint32_t* range_start =
-        (uint32_t*)memory()->TranslateVirtual(low_8_aligned);
-    uint32_t* range_end = (uint32_t*)memory()->TranslateVirtual(
-        high_8_aligned);  // align down to multiple of 8
+        reinterpret_cast<uint32_t*>(memory()->TranslateVirtual(low_8_aligned));
+    uint32_t* range_end =
+        reinterpret_cast<uint32_t*>(memory()->TranslateVirtual(
+            high_8_aligned));  // align down to multiple of 8
 
     constexpr uint8_t mfspr_r12_lr[4] = {0x7D, 0x88, 0x02, 0xA6};
 
@@ -1770,8 +1782,8 @@ std::vector<uint32_t> XexModule::PreanalyzeCode() {
     auto pdata = this->GetPESection(".pdata");
 
     if (pdata) {
-      uint32_t* pdata_base =
-          (uint32_t*)this->memory()->TranslateVirtual(pdata->address);
+      uint32_t* pdata_base = reinterpret_cast<uint32_t*>(
+          this->memory()->TranslateVirtual(pdata->address));
 
       uint32_t n_pdata_entries = pdata->raw_size / 8;
 

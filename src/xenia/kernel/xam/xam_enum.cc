@@ -73,7 +73,7 @@ dword_result_t XamEnumerate_entry(dword_t handle, dword_t flags,
                                   lpvoid_t buffer, dword_t buffer_length,
                                   lpdword_t items_returned,
                                   pointer_t<XAM_OVERLAPPED> overlapped) {
-  uint32_t dummy;
+  uint32_t dummy = 0;
   auto result = xeXamEnumerate(handle, flags, buffer, buffer_length,
                                !overlapped ? &dummy : nullptr, overlapped);
   if (!overlapped && items_returned) {
@@ -148,7 +148,7 @@ dword_result_t XamGetPrivateEnumStructureFromHandle_entry(
     dword_t handle, lpdword_t out_object_ptr) {
   auto e = kernel_state()->object_table()->LookupObject<XEnumerator>(handle);
   if (!e) {
-    return X_STATUS_INVALID_HANDLE;
+    return X_ERROR_INVALID_HANDLE;
   }
 
   // Caller takes the reference.
@@ -159,7 +159,7 @@ dword_result_t XamGetPrivateEnumStructureFromHandle_entry(
     *out_object_ptr = e->guest_object();
   }
 
-  return X_STATUS_SUCCESS;
+  return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamGetPrivateEnumStructureFromHandle, kNone, kImplemented);
 

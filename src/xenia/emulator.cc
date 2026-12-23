@@ -17,6 +17,7 @@
 #include "third_party/zarchive/include/zarchive/zarchivecommon.h"
 #include "third_party/zarchive/include/zarchive/zarchivewriter.h"
 #include "third_party/zarchive/src/sha_256.h"
+#include "version.h"
 #include "xenia/apu/audio_system.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_stream.h"
@@ -52,9 +53,11 @@
 #include "xenia/memory.h"
 #include "xenia/nui/nui_system.h"
 #include "xenia/ui/file_picker.h"
+#include "xenia/ui/imgui_crash_dialog.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/imgui_host_notification.h"
+#include "xenia/ui/native_crash_dialog.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app_context.h"
 #include "xenia/vfs/device.h"
@@ -173,6 +176,10 @@ Emulator::Emulator(const std::filesystem::path& command_line,
 Emulator::~Emulator() {
   // Note that we delete things in the reverse order they were initialized.
 
+  if (display_window_) {
+    xe::SetFatalErrorHandler(nullptr);
+  }
+
   // Give the systems time to shutdown before we delete them.
   if (graphics_system_) {
     graphics_system_->Shutdown();
@@ -218,7 +225,7 @@ Emulator::~Emulator() {
 
 X_STATUS Emulator::Setup(
     ui::Window* display_window, ui::ImGuiDrawer* imgui_drawer,
-    bool require_cpu_backend,
+    bool require_cpu_backend, bool with_presentation,
     std::function<std::unique_ptr<apu::AudioSystem>(cpu::Processor*)>
         audio_system_factory,
     std::function<std::unique_ptr<gpu::GraphicsSystem>()>
@@ -230,6 +237,18 @@ X_STATUS Emulator::Setup(
 
   display_window_ = display_window;
   imgui_drawer_ = imgui_drawer;
+
+  if (display_window_) {
+    xe::SetFatalErrorHandler([this](std::string_view message) {
+      xe::ui::CrashReport report;
+      report.heading = "A fatal error occurred";
+      report.description =
+          "Emulation cannot continue and will close. Copy the details or "
+          "attach the log when reporting this error.";
+      report.details.emplace_back("Error", std::string(message));
+      return ShowNativeCrashDialog(std::move(report));
+    });
+  }
 
   // Initialize clock.
   // 360 uses a 50MHz clock.
@@ -324,8 +343,11 @@ X_STATUS Emulator::Setup(
     return result;
   }
 
-  // Add inputSystem to UI
-  imgui_drawer_->LoadInputSystem(input_system_.get());
+  // Add inputSystem to UI. Headless users such as the trace dumpers don't
+  // provide an ImGui drawer.
+  if (imgui_drawer_) {
+    imgui_drawer_->LoadInputSystem(input_system_.get());
+  }
 
   XELOGI("NUI: initializing...");
   // Initialize the NUI (Kinect). Hosts that don't want one pass no factory and
@@ -366,7 +388,7 @@ X_STATUS Emulator::Setup(
   result = graphics_system_->Setup(
       processor_.get(), kernel_state_.get(),
       display_window_ ? &display_window_->app_context() : nullptr,
-      display_window_ != nullptr);
+      with_presentation);
   if (result) {
     XELOGE("{}: Failed to setup graphics_system!", __func__);
     return result;
@@ -406,9 +428,43 @@ X_STATUS Emulator::TerminateTitle() {
   }
 
   kernel_state_->TerminateTitle();
+
+  if (audio_media_player_) {
+    audio_media_player_->ResetForTitleTermination();
+  }
+
+  if (graphics_system_) {
+    graphics_system_->ClearGuestOutput();
+  }
+
+  // Destroying the main thread frees its stack and TLS, so it must happen
+  // before the title memory is released.
+  main_thread_.reset();
+
+  // Release everything the title allocated, keeping the memory of host threads
+  // created while it was running.
+  memory_->ReleaseTitleAllocations(
+      kernel_state_->GetHostThreadGuestAddresses());
+
+  file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
+  file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
+
+  if (!title_mount_path_.empty()) {
+    file_system_->UnregisterDevice(title_mount_path_);
+    title_mount_path_.clear();
+  }
+
+  plugin_loader_->UnloadTitlePlugins();
+  patcher_->Reset();
+
   title_id_ = std::nullopt;
   title_name_ = "";
   title_version_ = "";
+
+  if (display_window_) {
+    display_window_->ResetIcon();
+  }
+
   on_terminate();
   return X_STATUS_SUCCESS;
 }
@@ -462,7 +518,7 @@ uint64_t Emulator::GetPersistentEmulatorFlags() {
     return 0ULL;
   }
 
-  lstat = RegQueryValueExA(xenia_hkey, "XEFLAGS", 0, NULL,
+  lstat = RegQueryValueExA(xenia_hkey, "XEFLAGS", nullptr, nullptr,
                            reinterpret_cast<LPBYTE>(&value), &value_size);
   RegCloseKey(xenia_hkey);
   if (lstat) {
@@ -507,6 +563,8 @@ X_STATUS Emulator::MountPath(const std::filesystem::path& path,
     XELOGE("Unable to register the input file to {}.", mount_path);
     return X_STATUS_NO_SUCH_FILE;
   }
+
+  title_mount_path_ = mpath;
 
   file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
   file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
@@ -748,8 +806,7 @@ X_STATUS Emulator::DataMigration(const uint64_t xuid) {
   // Savefiles must go to user specific directory
   // Everything else goes to common
   const auto titles_to_move = xe::filesystem::FilterByName(
-      xe::filesystem::ListDirectories(content_root_),
-      std::regex("[A-Fa-f0-9]{8}"));
+      xe::filesystem::ListDirectories(content_root_), "[A-Fa-f0-9]{8}");
 
   for (const auto& title : titles_to_move) {
     if (xe::path_to_utf8(title.name) == "FFFE07D1" ||
@@ -760,7 +817,7 @@ X_STATUS Emulator::DataMigration(const uint64_t xuid) {
 
     const auto content_type_dirs = xe::filesystem::FilterByName(
         xe::filesystem::ListDirectories(title.path / title.name),
-        std::regex("[A-Fa-f0-9]{8}"));
+        "[A-Fa-f0-9]{8}");
 
     for (const auto& content_type : content_type_dirs) {
       const std::string used_xuid =
@@ -1137,7 +1194,7 @@ X_STATUS Emulator::CreateZarchivePackage(
 
         if (!packContext->currentOutputFile.is_open()) {
           XELOGI("Failed to create output file: {}\n",
-                 packContext->outputFilePath.string());
+                 packContext->outputFilePath);
           packContext->hasError = true;
         }
       },
@@ -1158,13 +1215,20 @@ X_STATUS Emulator::CreateZarchivePackage(
         std::filesystem::relative(dirEntry.path(), inputDirectory, ec);
 
     if (ec) {
-      XELOGI("Failed to get relative path {}\n", pathEntry.string());
+      XELOGI("Failed to get relative path {}\n", dirEntry.path());
       return X_STATUS_UNSUCCESSFUL;
     }
 
+    // Zarchive entry names are UTF-8 with '/' separators. generic_string()
+    // would convert through the ANSI code page on Windows and throw on
+    // characters it can't represent.
+    const std::u8string archive_path_u8 = pathEntry.generic_u8string();
+    const std::string archive_path(archive_path_u8.cbegin(),
+                                   archive_path_u8.cend());
+
     if (dirEntry.is_directory()) {
-      if (!zWriter.MakeDir(pathEntry.generic_string().c_str(), false)) {
-        XELOGI("Failed to create directory {}\n", pathEntry.string());
+      if (!zWriter.MakeDir(archive_path.c_str(), false)) {
+        XELOGI("Failed to create directory {}\n", pathEntry);
         return X_STATUS_UNSUCCESSFUL;
       }
     } else if (dirEntry.is_regular_file()) {
@@ -1173,10 +1237,10 @@ X_STATUS Emulator::CreateZarchivePackage(
         continue;
       }
 
-      XELOGI("Adding file: {}\n", pathEntry.string());
+      XELOGI("Adding file: {}\n", pathEntry);
 
-      if (!zWriter.StartNewFile(pathEntry.generic_string().c_str())) {
-        XELOGI("Failed to create archive file {}\n", pathEntry.string());
+      if (!zWriter.StartNewFile(archive_path.c_str())) {
+        XELOGI("Failed to create archive file {}\n", pathEntry);
         return X_STATUS_UNSUCCESSFUL;
       }
 
@@ -1184,7 +1248,7 @@ X_STATUS Emulator::CreateZarchivePackage(
       FILE* file = xe::filesystem::OpenFile(file_to_pack_path, "rb");
 
       if (!file) {
-        XELOGI("Failed to open input file {}\n", pathEntry.string());
+        XELOGI("Failed to open input file {}\n", pathEntry);
         return X_STATUS_UNSUCCESSFUL;
       }
 
@@ -1414,6 +1478,132 @@ const std::filesystem::path Emulator::ShowDiscPicker(
   return path;
 }
 
+static std::string DescribeException(const Exception& ex) {
+  switch (ex.code()) {
+    case Exception::Code::kAccessViolation: {
+      const char* op_str = "unknown";
+
+      switch (ex.access_violation_operation()) {
+        case Exception::AccessViolationOperation::kRead:
+          op_str = "read";
+          break;
+        case Exception::AccessViolationOperation::kWrite:
+          op_str = "write";
+          break;
+        default:
+          break;
+      }
+
+      return fmt::format("Access violation ({}) at 0x{:016X}", op_str,
+                         ex.fault_address());
+    }
+    case Exception::Code::kIllegalInstruction:
+      return "Illegal instruction";
+    default:
+      return "Unknown exception";
+  }
+}
+
+static std::string FormatCrashDump(kernel::XThread* thread,
+                                   const cpu::ppc::PPCContext* context,
+                                   uint32_t guest_pc,
+                                   std::string_view exception) {
+  std::string dump;
+  dump.append("==== CRASH DUMP ====\n");
+  dump.append(fmt::format("Thread ID (Host: 0x{:08X} / Guest: 0x{:08X})\n",
+                          thread->thread()->system_id(), thread->thread_id()));
+  dump.append(fmt::format("Thread Handle: 0x{:08X}\n", thread->handle()));
+  dump.append(fmt::format("PC: 0x{:08X}\n", guest_pc));
+  dump.append(
+      fmt::format("LR: 0x{:08X}\n", static_cast<uint32_t>(context->lr)));
+  dump.append(exception);
+  dump.push_back('\n');
+
+  dump.append("Registers:\n");
+
+  for (int i = 0; i < 32; i++) {
+    dump.append(fmt::format(" r{:<3} = {:016X}\n", i, context->r[i]));
+  }
+
+  for (int i = 0; i < 32; i++) {
+    dump.append(fmt::format(" f{:<3} = {:016X} = (double){} = (float){}\n", i,
+                            *reinterpret_cast<const uint64_t*>(&context->f[i]),
+                            context->f[i],
+                            *reinterpret_cast<const float*>(&context->f[i])));
+  }
+
+  for (int i = 0; i < 128; i++) {
+    dump.append(
+        fmt::format(" v{:<3} = [0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\n", i,
+                    context->v[i].u32[0], context->v[i].u32[1],
+                    context->v[i].u32[2], context->v[i].u32[3]));
+  }
+
+  return dump;
+}
+
+void Emulator::AddCrashReportContext(ui::CrashReport& report) {
+  std::vector<std::pair<std::string, std::string>> title_details;
+
+  if (is_title_open()) {
+    title_details.emplace_back(
+        "Title",
+        fmt::format("{} ({:08X})",
+                    title_name_.empty() ? "Unknown" : title_name_, title_id()));
+
+    if (!title_version_.empty()) {
+      title_details.emplace_back("Version", title_version_);
+    }
+
+    const xex2_opt_execution_info* exec_info =
+        kernel_state_->GetExecutionInfo();
+
+    if (exec_info) {
+      title_details.emplace_back(
+          "Media ID",
+          fmt::format("{:08X}", static_cast<uint32_t>(exec_info->media_id)));
+    }
+
+    const auto executable = kernel_state_->GetExecutableModule();
+
+    if (executable && executable->hash()) {
+      title_details.emplace_back(
+          "Module hash", fmt::format("{:016X}", executable->hash().value()));
+    }
+  }
+
+  report.details.insert(report.details.begin(), title_details.begin(),
+                        title_details.end());
+  report.details.emplace_back("Platform", xe::GetPlatformDescription());
+  report.details.emplace_back(
+      "Build", XE_BUILD_BRANCH "@" XE_BUILD_COMMIT_SHORT " on " XE_BUILD_DATE);
+}
+
+void Emulator::ShowCrashDialog(ui::CrashReport report) {
+  if (!display_window_ || !imgui_drawer_) {
+    return;
+  }
+
+  AddCrashReportContext(report);
+
+  display_window_->app_context().CallInUIThreadSynchronous([this, &report]() {
+    xe::ui::ShowCrashDialog(imgui_drawer_, std::move(report));
+  });
+}
+
+bool Emulator::ShowNativeCrashDialog(ui::CrashReport report) {
+  if (!display_window_) {
+    return false;
+  }
+
+  AddCrashReportContext(report);
+
+  // Shown on the calling thread, as the UI thread may be blocked waiting on
+  // whatever crashed.
+  xe::ui::ShowNativeCrashDialog(report, display_window_);
+  return true;
+}
+
 bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
   return reinterpret_cast<Emulator*>(data)->ExceptionCallback(ex);
 }
@@ -1439,10 +1629,8 @@ bool Emulator::ExceptionCallback(Exception* ex) {
     return false;
   }
 
-  // Within range. Pause the emulator and eat the exception.
-  Pause();
-
-  // Dump information into the log.
+  // Within range. Dump information into the log before pausing, Pause() can
+  // block (e.g. waiting on the GPU/audio systems) and the dump would be lost.
   auto current_thread = kernel::XThread::GetCurrentThread();
   assert_not_null(current_thread);
 
@@ -1451,59 +1639,53 @@ bool Emulator::ExceptionCallback(Exception* ex) {
 
   auto context = current_thread->thread_state()->context();
 
-  std::string crash_msg;
-  crash_msg.append("==== CRASH DUMP ====\n");
-  crash_msg.append(fmt::format("Thread ID (Host: 0x{:08X} / Guest: 0x{:08X})\n",
-                               current_thread->thread()->system_id(),
-                               current_thread->thread_id()));
-  crash_msg.append(
-      fmt::format("Thread Handle: 0x{:08X}\n", current_thread->handle()));
-  crash_msg.append(
-      fmt::format("PC: 0x{:08X}\n",
-                  guest_function->MapMachineCodeToGuestAddress(ex->pc())));
-  if (ex->code() == Exception::Code::kAccessViolation) {
-    const char* op_str = "unknown";
-    if (ex->access_violation_operation() ==
-        Exception::AccessViolationOperation::kRead) {
-      op_str = "read";
-    } else if (ex->access_violation_operation() ==
-               Exception::AccessViolationOperation::kWrite) {
-      op_str = "write";
-    }
-    crash_msg.append(fmt::format("Access Violation: {} at 0x{:016X}\n", op_str,
-                                 ex->fault_address()));
-  } else if (ex->code() == Exception::Code::kIllegalInstruction) {
-    crash_msg.append("Illegal Instruction\n");
+  const uint32_t guest_pc =
+      guest_function->MapMachineCodeToGuestAddress(ex->pc());
+  const std::string exception_str = DescribeException(*ex);
+  std::string crash_dump =
+      FormatCrashDump(current_thread, context, guest_pc, exception_str);
+
+  XELOGE("{}", crash_dump);
+  FlushLog();
+
+  // Pause the emulator and eat the exception.
+  Pause();
+
+  std::string function_str =
+      guest_function->name().empty()
+          ? fmt::format("sub_{:08X}", guest_function->address())
+          : guest_function->name();
+
+  if (guest_function->module()) {
+    function_str =
+        fmt::format("{} ({})", function_str, guest_function->module()->name());
   }
-  crash_msg.append("Registers:\n");
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" r{:<3} = {:016X}\n", i, context->r[i]));
+
+  std::string thread_str = fmt::format(
+      "0x{:08X} (host 0x{:08X}, handle 0x{:08X})", current_thread->thread_id(),
+      current_thread->thread()->system_id(), current_thread->handle());
+
+  if (!current_thread->name().empty()) {
+    thread_str = fmt::format("{} {}", current_thread->name(), thread_str);
   }
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" f{:<3} = {:016X} = (double){} = (float){}\n",
-                                 i,
-                                 *reinterpret_cast<uint64_t*>(&context->f[i]),
-                                 context->f[i], *(float*)&context->f[i]));
-  }
-  for (int i = 0; i < 128; i++) {
-    crash_msg.append(
-        fmt::format(" v{:<3} = [0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\n", i,
-                    context->v[i].u32[0], context->v[i].u32[1],
-                    context->v[i].u32[2], context->v[i].u32[3]));
-  }
-  XELOGE("{}", crash_msg);
-  std::string crash_dlg = fmt::format(
-      "The guest has crashed.\n\n"
-      "Xenia has now paused itself.\n\n"
-      "{}",
-      crash_msg);
-  // Display a dialog telling the user the guest has crashed.
-  if (display_window_ && imgui_drawer_) {
-    display_window_->app_context().CallInUIThreadSynchronous([this,
-                                                              &crash_dlg]() {
-      xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer_, "Uh-oh!", crash_dlg);
-    });
-  }
+
+  xe::ui::CrashReport report;
+  report.heading = "The game has crashed";
+  report.description =
+      "Emulation has been paused. Copy the details or attach the log when "
+      "reporting this crash.";
+
+  report.details.emplace_back("Exception", exception_str);
+  report.details.emplace_back(
+      "Address", fmt::format("0x{:08X} in {}", guest_pc, function_str));
+  report.details.emplace_back(
+      "Return address",
+      fmt::format("0x{:08X}", static_cast<uint32_t>(context->lr)));
+  report.details.emplace_back("Thread", thread_str);
+
+  report.dump = std::move(crash_dump);
+
+  ShowCrashDialog(std::move(report));
 
   // Now suspend ourself (we should be a guest thread).
   current_thread->Suspend(nullptr);
@@ -1516,7 +1698,16 @@ bool Emulator::ExceptionCallback(Exception* ex) {
 void Emulator::WaitUntilExit() {
   while (true) {
     if (main_thread_) {
-      xe::threading::Wait(main_thread_->thread(), false);
+      // The title may also request to exit (launch another executable or
+      // return to the dashboard) from any of its threads, it is then
+      // terminated from the host.
+      xe::threading::WaitHandle* wait_handles[] = {main_thread_->thread(),
+                                                   title_exit_event_.get()};
+      xe::threading::WaitAny(wait_handles, xe::countof(wait_handles), false);
+    }
+
+    if (title_exit_request_ != TitleExitRequest::kNone) {
+      break;
     }
 
     if (restoring_) {
@@ -1636,6 +1827,9 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
                      std::string("\\Cache1")};
   auto null_device =
       std::make_unique<vfs::NullDevice>("\\Device\\Harddisk0", null_paths);
+  // Registered by a previously launched title.
+  file_system_->UnregisterDevice(null_device->mount_path());
+
   if (null_device->Initialize()) {
     file_system_->RegisterDevice(std::move(null_device));
   }
@@ -1648,6 +1842,12 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
 
   // Allow xam to request module loads.
   auto xam = kernel_state()->GetKernelModule<kernel::xam::XamModule>("xam.xex");
+
+  // Anything allocated from now on belongs to titles and is released when
+  // they are terminated.
+  if (!memory_->has_system_allocations()) {
+    memory_->CaptureSystemAllocations();
+  }
 
   XELOGI("Loading module {}", module_path);
   auto module = kernel_state_->LoadUserModule(module_path);

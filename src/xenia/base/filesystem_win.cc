@@ -116,7 +116,7 @@ class Win32FileHandle : public FileHandle {
     *out_bytes_read = 0;
     OVERLAPPED overlapped;
     overlapped.Pointer = (PVOID)file_offset;
-    overlapped.hEvent = NULL;
+    overlapped.hEvent = nullptr;
     DWORD bytes_read = 0;
     BOOL read = ReadFile(handle_, buffer, (DWORD)buffer_length, &bytes_read,
                          &overlapped);
@@ -138,7 +138,7 @@ class Win32FileHandle : public FileHandle {
     *out_bytes_written = 0;
     OVERLAPPED overlapped;
     overlapped.Pointer = (PVOID)file_offset;
-    overlapped.hEvent = NULL;
+    overlapped.hEvent = nullptr;
     DWORD bytes_written = 0;
     BOOL wrote = WriteFile(handle_, buffer, (DWORD)buffer_length,
                            &bytes_written, &overlapped);
@@ -190,7 +190,9 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
   if (desired_access & FileAccess::kFileAppendData) {
     open_access |= FILE_APPEND_DATA;
   }
-  DWORD share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE;
+  // FILE_SHARE_DELETE lets a title rename or delete a file it has open, as
+  // POSIX hosts already allow.
+  DWORD share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   // We assume we've already created the file in the caller.
   DWORD creation_disposition = OPEN_EXISTING;
   HANDLE handle = CreateFileW(

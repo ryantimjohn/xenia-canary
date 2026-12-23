@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "xenia/base/hash.h"
+#include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
@@ -131,7 +132,8 @@ class VulkanPipelineCache {
   SpirvShaderTranslator::Modification GetCurrentVertexShaderModification(
       const Shader& shader,
       Shader::HostVertexShaderType host_vertex_shader_type,
-      uint32_t interpolator_mask, bool ps_param_gen_used) const;
+      xenos::PrimitiveType guest_primitive_type, uint32_t interpolator_mask,
+      bool ps_param_gen_used) const;
   SpirvShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
       reg::RB_DEPTHCONTROL normalized_depth_control,
@@ -289,7 +291,8 @@ class VulkanPipelineCache {
 
   // Pipeline storage constants.
   static constexpr uint32_t kPipelineStorageVersionWithoutAPI = 0x20201219;
-  static constexpr uint32_t kPipelineStorageAPIMagicVulkan = 'VLKN';
+  static constexpr fourcc_t kPipelineStorageAPIMagicVulkan =
+      make_fourcc("VLKN");
 
   // Pipeline storage description.
   XEPACKEDSTRUCT(PipelineStoredDescription, {
@@ -377,6 +380,9 @@ class VulkanPipelineCache {
       SpirvShaderTranslator::Modification pixel_shader_modification,
       GeometryShaderKey& key_out);
   VkShaderModule GetGeometryShader(GeometryShaderKey key);
+
+  static bool UsesPerCornerControlPoints(
+      const PipelineDescription& description);
 
   // Get the appropriate tessellation control shader (hull shader) module.
   VkShaderModule GetTessellationControlShader(

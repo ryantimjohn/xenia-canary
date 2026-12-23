@@ -90,6 +90,7 @@ class PipelineCache {
   DxbcShaderTranslator::Modification GetCurrentVertexShaderModification(
       const Shader& shader,
       Shader::HostVertexShaderType host_vertex_shader_type,
+      xenos::PrimitiveType guest_primitive_type,
       uint32_t interpolator_mask) const;
   DxbcShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
@@ -116,6 +117,12 @@ class PipelineCache {
         std::memory_order_acquire);
   }
   ID3D12PipelineState* AwaitD3D12PipelineByHandle(void* handle);
+
+  // False once creation has finished, even if it failed.
+  bool IsPipelineCreationPendingByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->creation_pending.load(
+        std::memory_order_acquire);
+  }
 
   ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)
@@ -402,6 +409,8 @@ class PipelineCache {
   struct Pipeline {
     // nullptr if creation has failed or still pending.
     std::atomic<ID3D12PipelineState*> state{nullptr};
+    // Queued or being created. Cleared even if creation fails.
+    std::atomic<bool> creation_pending{false};
     PipelineRuntimeDescription description;
     // For background creation: stores the untranslated shaders.
     // Background thread translates both VS and PS together, then creates the

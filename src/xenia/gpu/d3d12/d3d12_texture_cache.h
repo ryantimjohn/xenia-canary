@@ -265,9 +265,10 @@ class D3D12TextureCache final : public TextureCache {
        DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
        xenos::XE_GPU_TEXTURE_SWIZZLE_RRRR},
       // k_8_B
-      {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
-       DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
-       kLoadShaderIndexUnknown, xenos::XE_GPU_TEXTURE_SWIZZLE_RRRR},
+      {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex8bpb,
+       DXGI_FORMAT_R8_SNORM, kLoadShaderIndexUnknown, false,
+       DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
+       xenos::XE_GPU_TEXTURE_SWIZZLE_RRRR},
       // k_8_8
       {DXGI_FORMAT_R8G8_TYPELESS, DXGI_FORMAT_R8G8_UNORM, kLoadShaderIndex16bpb,
        DXGI_FORMAT_R8G8_SNORM, kLoadShaderIndexUnknown, false,
@@ -284,7 +285,7 @@ class D3D12TextureCache final : public TextureCache {
       {DXGI_FORMAT_G8R8_G8B8_UNORM, DXGI_FORMAT_G8R8_G8B8_UNORM,
        kLoadShaderIndexGBGR8ToGRGB8, DXGI_FORMAT_UNKNOWN,
        kLoadShaderIndexUnknown, true, DXGI_FORMAT_R8G8B8A8_UNORM,
-       kLoadShaderIndexGBGR8ToRGB8, xenos::XE_GPU_TEXTURE_SWIZZLE_RGBB},
+       kLoadShaderIndexGBGR8ToRGB8, xenos::XE_GPU_TEXTURE_SWIZZLE_RGBR},
       // k_Y1_Cr_Y0_Cb_REP
       // Red and blue swapped in the load shader for simplicity.
       // TODO(Triang3l): The DXGI_FORMAT_R8G8B8A8_U/SNORM conversion is
@@ -296,15 +297,16 @@ class D3D12TextureCache final : public TextureCache {
       {DXGI_FORMAT_R8G8_B8G8_UNORM, DXGI_FORMAT_R8G8_B8G8_UNORM,
        kLoadShaderIndexBGRG8ToRGBG8, DXGI_FORMAT_UNKNOWN,
        kLoadShaderIndexUnknown, true, DXGI_FORMAT_R8G8B8A8_UNORM,
-       kLoadShaderIndexBGRG8ToRGB8, xenos::XE_GPU_TEXTURE_SWIZZLE_RGBB},
+       kLoadShaderIndexBGRG8ToRGB8, xenos::XE_GPU_TEXTURE_SWIZZLE_RGBR},
       // k_16_16_EDRAM
       // Not usable as a texture, also has -32...32 range.
       {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
        DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
        kLoadShaderIndexUnknown, xenos::XE_GPU_TEXTURE_SWIZZLE_RGGG},
       // k_8_8_8_8_A
-      {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
-       DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
+      {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
+       kLoadShaderIndex32bpb, DXGI_FORMAT_R8G8B8A8_SNORM,
+       kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
        kLoadShaderIndexUnknown, xenos::XE_GPU_TEXTURE_SWIZZLE_RGBA},
       // k_4_4_4_4
       // Red and blue swapped in the load shader for simplicity.

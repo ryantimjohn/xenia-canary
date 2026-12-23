@@ -107,40 +107,13 @@ double LutStepMmAt(double mm) {
 
 }  // namespace
 
-TEST_CASE("The LUT calibration anchors the guest depth window",
+TEST_CASE("The raw encoding anchors the guest depth window",
           "[nui][depth_convert]") {
-  // A width other than a multiple of 640 would make the runtime's integer
-  // w / 640 collapse its scale factor to zero.
-  CHECK(kLutCalibration.w == 640);
-  CHECK(kLutCalibration.h == 480);
-  // The two ends of the window the encoding is designed for. One table entry
-  // is a sixteenth of the calibration's unit, so the near end lands within
-  // one of those of 400 mm rather than exactly on it.
   CHECK(LutDepthMmFromIndex(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
-  CHECK(std::abs(static_cast<int32_t>(LutDepthMmFromIndex(kLutIndexMax)) -
-                 static_cast<int32_t>(kLutDepthMinMm)) <=
-        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
-  // The runtime's remap rule rejects 0 and anything from kLutIndexLimit up,
-  // so they have to read as "no reading" on this side as well.
+  CHECK(LutDepthMmFromIndex(kLutIndexMax) == kLutDepthMinMm);
+  // The raw values the encoding leaves unused read as "no reading".
   CHECK(LutDepthMmFromIndex(0) == 0);
   CHECK(LutDepthMmFromIndex(kLutIndexLimit) == 0);
-}
-
-TEST_CASE(
-    "Every entry of raw values 2000 to 3999 stays inside the guest's "
-    "signed ceiling",
-    "[nui][depth_convert]") {
-  // The runtime binds its lookup tables as signed 16-bit integers, so an
-  // entry above kLutEntryMax reaches the tracker as a negative depth, and
-  // -32768 is the runtime's own "no reading" marker. Nothing in the window
-  // may land there. That window is the encoder's own - kLutIndexAtMaxDepth
-  // 2000 to kLutIndexMax 3999 - and not the runtime's full index range.
-  for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
-       index += kLutIndexStep) {
-    const uint16_t entry = LutEntryFromIndex(index);
-    CAPTURE(index, entry);
-    REQUIRE(entry <= kLutEntryMax);
-  }
 }
 
 TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
@@ -154,10 +127,7 @@ TEST_CASE("LutDepthMmFromIndex falls monotonically across the window",
     CHECK(mm <= previous_mm);
     previous_mm = mm;
   }
-  // As above, the near end is within one table entry of 400 mm.
-  CHECK(std::abs(static_cast<int32_t>(previous_mm) -
-                 static_cast<int32_t>(kLutDepthMinMm)) <=
-        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
+  CHECK(previous_mm == kLutDepthMinMm);
 }
 
 TEST_CASE("LutIndexFromDepthMm round-trips within one lookup-table step",
@@ -199,12 +169,9 @@ TEST_CASE("LutDepthTableEntry answers a raw value with its depth",
   CHECK(LutDepthTableEntry(kLutIndexMax + 1) == 0);
   CHECK(LutDepthTableEntry(kLutIndexLimit) == 0);
   CHECK(LutDepthTableEntry(8191) == 0);
-  // The two ends of the window carry the two ends of the depth range, the
-  // near one within one entry of 400 mm as everywhere else.
+  // The two ends of the window carry the two ends of the depth range.
   CHECK(LutDepthTableEntry(kLutIndexAtMaxDepth) == kLutDepthMaxMm);
-  CHECK(std::abs(static_cast<int32_t>(LutDepthTableEntry(kLutIndexMax)) -
-                 static_cast<int32_t>(kLutDepthMinMm)) <=
-        1.0 / (kLutUnitsPerMm * kLutEntriesPerUnit) + 1.0);
+  CHECK(LutDepthTableEntry(kLutIndexMax) == kLutDepthMinMm);
 }
 
 TEST_CASE("LutDepthTableEntry returns the depth the ring encoded",
@@ -213,9 +180,7 @@ TEST_CASE("LutDepthTableEntry returns the depth the ring encoded",
   // guest's tracker looks that value up in this table, and what comes back is
   // its depth in millimetres. The tolerance is one step of the hyperbola at
   // that depth - 0.9 mm at 400 mm, 3.6 mm at 4000 mm - plus a millimetre for
-  // the two roundings on the way (the runtime truncates an entry to a
-  // sixteenth of the calibration's unit, and LutDepthMmFromIndex rounds to a
-  // whole millimetre). The worst case over the window is 2 mm.
+  // the rounding to a whole one.
   for (uint32_t mm = kLutDepthMinMm; mm <= kLutDepthMaxMm; ++mm) {
     const uint16_t index = LutIndexFromDepthMm(static_cast<uint16_t>(mm));
     const int32_t recovered_mm =
@@ -244,25 +209,42 @@ TEST_CASE("LutDepthTableEntry falls as the raw value rises",
   }
 }
 
-TEST_CASE("LutEntryFromIndex matches the closed form of the runtime's formula",
+TEST_CASE("The registration answer moves no depth sample sideways",
           "[nui][depth_convert]") {
-  // Folding k, w and h into the runtime's expression leaves LUT[i] = A - B/i
-  // in sixteenths of a millimetre. Evaluating A and B here, in a different
-  // order than the nested form the runtime (and LutEntryFromIndex) uses, is
-  // an independent check of both the constants and the arithmetic.
-  const double k = 1.0 / ((kLutCalibration.w / 640) * kLutCalibration.a);
-  const double a_term = 16.0 * (kLutCalibration.d * k + kLutCalibration.c);
-  const double b_term =
-      16.0 * kLutCalibration.d * k * kLutCalibration.b * kLutCalibration.h;
-  for (uint32_t index = kLutIndexAtMaxDepth; index <= kLutIndexMax;
-       index += kLutIndexStep) {
-    const double expected = std::trunc(a_term - b_term / index);
-    CAPTURE(index, expected);
-    // Both sides are truncated the way the runtime truncates; the two
-    // arrangements can still disagree by one unit in the last place, which is
-    // a sixteenth of the calibration's unit.
-    CHECK(std::abs(static_cast<double>(LutEntryFromIndex(index)) - expected) <=
-          1.0);
+  // The runtime divides by these, the first one after an integer division by
+  // 640.
+  REQUIRE(kRegistrationParameters.sensor_width / 640 != 0);
+  REQUIRE(kRegistrationParameters.sensor_width % 640 == 0);
+  REQUIRE(kRegistrationParameters.mm_per_cm != 0);
+  REQUIRE(kRegistrationParameters.reference_pixel_size != 0.0);
+  // An entry is added to a pixel's column, so anything but 0 draws a player
+  // beside where the skeleton is. Depth 0 takes the runtime through a division
+  // by zero, which has to end at 0 like every other depth.
+  for (uint32_t mm = 0; mm < 8192; ++mm) {
+    CAPTURE(mm);
+    REQUIRE(RegistrationShiftFromDepthMm(static_cast<uint16_t>(mm)) == 0);
+  }
+}
+
+TEST_CASE("RegistrationShiftFromDepthMm gives the parallax of two cameras",
+          "[nui][depth_convert]") {
+  // The geometry of a Kinect, with cameras 2.4 cm apart.
+  constexpr RegistrationParameters kKinect = {0.1042, 120.0, 0.375,
+                                              2.4,    1280,  10};
+  // A point on the reference plane only gets the constant offset. Farther
+  // points move one way and nearer points the other.
+  CHECK(RegistrationShiftFromDepthMm(1200, kKinect) == 6);
+  CHECK(RegistrationShiftFromDepthMm(1000, kKinect) < 0);
+  for (uint32_t mm = 400; mm <= 8000; mm += 50) {
+    // The same expression with its constants folded, in pixels.
+    const double pixels = kKinect.camera_distance /
+                              (2.0 * kKinect.reference_pixel_size) *
+                              (1.0 - 10.0 * kKinect.reference_distance / mm) +
+                          kKinect.pixel_offset;
+    CAPTURE(mm, pixels);
+    CHECK(std::abs(
+              RegistrationShiftFromDepthMm(static_cast<uint16_t>(mm), kKinect) -
+              16.0 * pixels) <= 1.0);
   }
 }
 

@@ -73,45 +73,45 @@ uint16_t MmToShiftApprox(uint16_t mm) {
       std::clamp<long>(rounded_shift, 0, kShiftApproxMax));
 }
 
-uint16_t LutEntryFromIndex(uint32_t index) {
-  // The three constants the runtime works out once per table, in its order
-  // (the code at 0x82d238d8): the width scale is an integer division, and the
-  // height is folded into d and b rather than into every entry.
-  const double width_scale = static_cast<double>(kLutCalibration.w / 640);
-  const double height = static_cast<double>(kLutCalibration.h);
-  const double k = 1.0 / ((width_scale * height) * kLutCalibration.a);
-  const double k_height = k * height;
-  const double k_height_d = k_height * kLutCalibration.d;
-  const double k_height_b = k_height * kLutCalibration.b;
+int16_t RegistrationShiftFromDepthMm(uint16_t mm,
+                                     const RegistrationParameters& parameters) {
+  // The constants the runtime works out once per table, in its order: the width
+  // scale is an integer division, and the unit is folded into both distances
+  // rather than into every entry.
+  const double width_scale = static_cast<double>(parameters.sensor_width / 640);
+  const double unit = static_cast<double>(parameters.mm_per_cm);
+  const double k =
+      1.0 / ((width_scale * unit) * parameters.reference_pixel_size);
+  const double camera_distance = (k * unit) * parameters.camera_distance;
+  const double reference_distance = (k * unit) * parameters.reference_distance;
 
-  const double index_k = static_cast<double>(index) * k;
-  const double ratio = (index_k - k_height_b) / index_k;
+  const double distance = static_cast<double>(mm) * k;
+  const double ratio = (distance - reference_distance) / distance;
   // The runtime's multiply-add is fused, so it rounds once.
   const double value =
-      std::fma(ratio, k_height_d, kLutCalibration.c) * kLutEntriesPerUnit;
+      std::fma(ratio, camera_distance, parameters.pixel_offset) *
+      kRegistrationShiftPerPixel;
 
-  // It converts with fctiwz, which truncates towards zero and saturates at
-  // the ends of the 32-bit range, and then stores the low halfword.
+  // It converts with fctiwz, which truncates towards zero, saturates at the
+  // ends of the 32-bit range and turns a NaN into the lower end, and then
+  // stores the low halfword.
   int32_t truncated;
-  if (std::isnan(value)) {
-    truncated = 0;
+  if (std::isnan(value) || value <= -2147483648.0) {
+    truncated = std::numeric_limits<int32_t>::min();
   } else if (value >= 2147483647.0) {
     truncated = std::numeric_limits<int32_t>::max();
-  } else if (value <= -2147483648.0) {
-    truncated = std::numeric_limits<int32_t>::min();
   } else {
     truncated = static_cast<int32_t>(value);
   }
-  return static_cast<uint16_t>(static_cast<uint32_t>(truncated));
+  return static_cast<int16_t>(static_cast<uint32_t>(truncated));
 }
 
 uint16_t LutDepthMmFromIndex(uint32_t index) {
   if (index == kLutIndexNoReading || index >= kLutIndexLimit) {
-    // The runtime's remap rule gives these no depth at all.
     return 0;
   }
-  const double mm = static_cast<double>(LutEntryFromIndex(index)) /
-                    (kLutEntriesPerUnit * kLutUnitsPerMm);
+  const double mm =
+      kLutDepthOffsetMm + kLutDepthScaleMm / static_cast<double>(index);
   return static_cast<uint16_t>(std::clamp<long>(
       std::lround(mm), 0, std::numeric_limits<uint16_t>::max()));
 }

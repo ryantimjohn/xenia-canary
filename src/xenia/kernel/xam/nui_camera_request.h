@@ -179,11 +179,11 @@ struct NuiCameraSetTimingRequest {
 };
 static_assert(sizeof(NuiCameraSetTimingRequest) == 44, "Size matters");
 
-// Code 14: the depth calibration, as the parameters of the curve the runtime
-// builds its lookup table from (see xe::nui::LutCalibration and docs/nui.md
-// "Calibration source"). The runtime also turns the integers in the unknown
-// region into shader constants for its depth-to-colour registration; nothing
-// is known about them, so the kernel zeroes them.
+// Code 14: where depth pixels land in the colour camera's image, as the
+// parameters the runtime builds its table of sideways shifts from (see
+// xe::nui::RegistrationParameters and docs/nui.md "Calibration source"). The
+// integers in the unknown region are the lens part of the same registration,
+// which the runtime turns into shader constants; zeroes move nothing.
 struct NuiCameraDepthParametersRequest {
   xe::be<uint32_t> code;
   xe::be<uint32_t> unknown[1057];

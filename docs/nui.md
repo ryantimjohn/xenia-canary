@@ -1313,10 +1313,10 @@ sequence number and its timestamp already in guest memory when the call is made.
 | 35 | exposure manager 0x82d283f0 / 0x82d28d28 (async, completion 0x82d28ad0) | 92-byte block at `g+2484` copied from the per-stream settings (`g+1804 + 388*i`: `+4` = 2 for 640x480 else 1, `+32/+36` 0x1999, `+40/+44` 0xCCCC, `+48..+56` 0x10000, 16.16 fixed point; `+40` negated before sending); completion reads `+24` back as a byte counter; the block as observed is quoted below the table | colour auto-exposure control; not needed for depth |
 | 36 | exposure manager, synchronously (submit helper 0x82d20e68): 0x82d28508 for stream `i`, issued by the getters at 0x82d28974, 0x82d28ff4, 0x82d29074, 0x82d290a8 and 0x82d290dc whenever the value they want is not cached, and 0x82d28844 (inside 0x82d286c8) | 144 bytes on the sender's stack with only `+0 = 36` and `+20 = 0` set (the submit helper installs completion 0x82d20e40 there); the answer is the 92-byte code-35 payload at `block+28` (`NuiCameraGetExposureRequest` and `NuiCameraExposure`, `nui_camera_request.h`) | the exposure read-back. 0x82d28508 copies the low nibble of `+28` into the four "cached" bits of `[g+1712 + 388*i]` and `[g+1804 + 388*i]` and `+76..+88` into `+48..+60` of both (bits 1-3 mark `+48..+56`, bit 0 marks `+60`; 16.16 fixed point); 0x82d28844 reads the single word at `+92`. A failure sets no state: every getter asks again and hands its caller `0x8007048F`, which the title itself sees at 0x82a58b40 and 0x82a84020. xenia (`NuiCamera::HandleGetExposure`) answers with the payload the title's own code-35 block sends, all four cache bits set: `+28 = 0x8000000F`, `+32 = 2`, `+36..+56 = 0` (the title sends 1 and 2 at `+52`/`+56`, which neither reader uses), `+60/+64 = 0x1999`, `+68/+72 = 0xCCCC`, `+76..+88 = 0x00010000` (1.0; the title sends 0 at `+88`, which would read back as no exposure at all), `+92 = 0`, and `X_STATUS_SUCCESS`; without a device it gets `X_STATUS_DEVICE_NOT_CONNECTED` like every other non-zero code. The runtime asks for it twice after its configuration and then never again, because the answer marks all four values valid |
 | 13 | 0x82d23e78 | `{13, out}`; `+4` byte major, `+5` byte minor | firmware version: major >= 5 and minor >= 1 selects code 14, else code 11 |
-| 24 | 0x82d23e78 | `{24, 1, buffer (g+8760), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want. xenia calls this request `kNuiCameraRequestGetRawToDepthTable` and logs it as `get raw-to-depth table` (`nui_camera_request.h`, `NuiCamera::HandleGetRawToDepthTable`); it is the table the title's shaders call `g_SamplerShiftToDepth`, and it is not the depth calibration of codes 11/14 |
+| 24 | 0x82d23e78 | `{24, 1, buffer (g+8760), 8192}` | fill an 8192-entry u16 table with **the depth in millimetres each raw value stands for**. The skeletal tracker reads it with an unsigned halfword load (0x82d4f0b4) and uses the entry as its metric depth, with no scaling of any kind; 0 is "no reading" and anything above 3999 becomes the sentinel 8000. The kernel fills it from `xe::nui::LutDepthTableEntry`; on failure the runtime keeps the identity ramp it pre-filled, which is what a camera whose raw value already is a depth would want. xenia calls this request `kNuiCameraRequestGetRawToDepthTable` and logs it as `get raw-to-depth table` (`nui_camera_request.h`, `NuiCamera::HandleGetRawToDepthTable`); it is the table the title's shaders call `g_SamplerShiftToDepth`, and it is not the registration of codes 11/14 |
 | 33 | 0x82d23e78 | `{33, ..., +28 = 1}` | issued after 24, before 13 (mode select) |
-| 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth calibration as a table; see "Calibration source" |
-| 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth calibration as parameters; see "Calibration source" |
+| 11 | 0x82d23658 (old firmware) | ~4.1 KB: `+8..+112` thirteen doubles, `+112` 2048 u16 entries, `+4212` u16 | depth-to-colour registration as a table; see "Calibration source" |
+| 14 | 0x82d23880 (new firmware) | ~4.4 KB: doubles at `+4232`, `+4240`, `+4256`, `+4264`, u16 at `+4248`, `+4250`; registration integers at `+12..+28`, `+76`, `+84`, `+96..+120` (0x82d23a9c..0x82d23c80) | depth-to-colour registration as parameters; see "Calibration source" |
 | 25 | 0x82d20d28 | 64 bytes, `+4..+56` fourteen u32, in microseconds | timing parameters, multiplied by 50 into `g+1160..g+1212` in order (0x82d20d90-0x82d20e34). **Only `+36` (`g+1192`) is ever tested**, and a zero there skips the tail of the state-4 configuration and with it code 15 (0x82d24118), the whole body of the per-frame graphics callback (0x82d259e0), the exposure scheduler (0x82d21580) and a branch of the colour completion (0x82d24b38). The kernel answers `+36` with 33,333 - one 30 Hz frame, x50 = 1,666,650 ticks, the runtime's own hard-coded modulus at 0x82d241f0 - and zero everywhere else: on those four paths every division is by a constant (10, 50, or that 1,666,666), so no other value is a divisor, a modulus or a loop count. `+20` and `+40` are read nowhere; `+4` and `+24` head two four-value groups, one per stream, that the scheduler walks in its two passes. |
 | 15 | 0x82d21440 (async, completion 0x82d213a8) | 44 bytes `{15, .., +16 ctx, +20 completion, +24 u16, +28 u32, +32 u16, +36 u32, +40 u16}`; `+28` is code-25 `+4` and `+36` is code-25 `+24`, each multiplied by 50 and divided by 50 again (0x82d214c4-0x82d214d4), so both are zero as long as the kernel answers only code-25 `+36`. `+24` is 2 from the configuration | set timing; last step of the state-4 configuration (0x82d24268) and also sent by the exposure scheduler (0x82d21f38). Nothing acts on the values; the kernel completes it asynchronously, which is what clears the runtime's "a timing change is in flight" flag `g+1452` |
 | 5 | 0x82d20fd0 (depth), 0x82d21298 (colour), re-queued from the completion routines | header above with `image_type`, `buffer`, `length`; `+40` points at `request+64`, where the frame's 16-byte result goes: `+64 u32` sequence number, `+68 u32` the kernel does not write, `+72 u64` timestamp; `+92` buffer again, `+96` offset of the slot in the ring. The block is 8 bytes into a 128-byte descriptor (see "Buffers and rings") | **queue a frame buffer.** Return STATUS_PENDING; when a frame has been written into `buffer`, write its sequence number to `request+64` and its timestamp to `request+72`, and call `completion(request, 0, bytes)`. The frame processing (0x82d22ef0) makes `+64` the skeleton frame's `dwFrameNumber` and `+72` its `liTimeStamp` (0x82d2324c-0x82d2325c), and the image frames take their timestamps from the same word. xenia writes the guest's uptime in **milliseconds**, big-endian and never 0, into depth and colour frames alike, and leaves `+68` as the runtime left it (`WriteNuiCameraFrameResult`, `nui_camera_request.h`); it checks that the 80 bytes through the timestamp are writable when the request is queued, and the 16-byte result area (and the frame buffer) again when a frame is delivered. The unit is inferred from what the title does with it, and a stamp that never changes keeps the avatar's limbs still (see "The avatar"). `bytes` must be 0x96000 (640x480x16-bit) or 0x67200 (640x480 packed 11-bit, which the runtime then asks the kernel to unpack with code 30); any other size is recorded as STATUS_INVALID_BUFFER_SIZE. A negative status makes the runtime re-probe with code 0. |
@@ -1450,9 +1450,9 @@ tracker's own unsigned `lhzx` load of the same table expects. So an entry of the
 is the ceiling there, not 65535**, and the runtime's own "no reading" marker
 0x8000 (0x82d239a4, stored at 0x82d239f0) is simply the most negative integer
 rather than a separate flag bit. The code-11 builder confirms it by
-sign-extending each entry with `extsh` (0x82d237ec). That ceiling is the
-constraint on the calibration unit below; it says nothing about the code-24
-table, whose constraint is the tracker's: unsigned, 1..3999 millimetres, 0 = no
+sign-extending each entry with `extsh` (0x82d237ec). Signed is what a sideways
+shift needs: it changes direction at the sensor's reference plane. The code-24
+table's own constraint is the tracker's: unsigned, 1..3999 millimetres, 0 = no
 reading.
 
 Both sides of the raw encoding are therefore decoded rather than open: the byte
@@ -1543,13 +1543,11 @@ hardware comes from the camera's firmware; the kernel fills it from
 `xe::nui::LutDepthTableEntry`, inverting the ring encoding exactly: raw
 2000..3999 carry 4000..400 mm, and every other raw value, 0 included, reads 0.
 
-**Code 14 (or code 11) supplies the parameters the runtime builds its own
-8192-entry tables from** (`g+8648`, and the derived `g+8704`). Those are bound
-as shader samplers, not read by the tracker's CPU, and the shader that binds
-`g+8652` declares it `g_SensorDepthToRegistrationXShift`, so this pair looks
-like the depth-to-colour registration path rather than a depth source. That
-reading is not yet acted on: the answer below stands as it is, and the unit
-question it raises is open.
+**Code 14 (or code 11) says where a depth pixel lands in the colour camera's
+image.** The runtime builds its own 8192-entry tables from the answer (`g+8648`,
+and the derived `g+8704`). They are bound as shader samplers, not read by the
+tracker's CPU, and the shaders call them `g_SensorDepthToRegistrationXShift`.
+An entry is a **sideways shift in sixteenths of a pixel** of a 640-wide image.
 
 Two paths, chosen by the code-13 version answer:
 
@@ -1570,38 +1568,52 @@ Two paths, chosen by the code-13 version answer:
   `g+8568..g+8644` from the remaining parameters (0x82d23a98..0x82d23e60 via
   0x82d20b98).
 
-Both paths therefore produce their table in units of 1/16 of whatever unit the
-parameters use, and an entry is read back signed, so the unit cannot be
-millimetres: `mm * 16` caps the sensor at 2047.9 mm and makes 4000 mm arrive as
--1536. xenia uses **centimetres**, and the one line in the tree that expresses
-that choice is `constexpr double kLutUnitsPerMm = 0.1;`
-(`src/xenia/nui/nui_depth_convert.h`), which every one of `kLutCalibration`'s
-parameters is derived from. It puts 4000 mm at 6400, well below the ceiling,
-while still resolving 1/16 cm = 0.625 mm. Any unit of at least 1.96 mm would
-fit; centimetres are deduced from the ceiling and from the millimetres the NUI
-skeleton API works in (the runtime converts the floor plane's W from mm to m at
-0x82d23230), not observed. `XamNuiGetDepthCalibration` is not imported by this
-title.
+The remap table is the code-24 answer, so `g+8648` is indexed by **depth in
+millimetres** and `g+8704` is the same shift looked up by raw value.
 
-xenia answers code 13 with version 5.1 and therefore takes the code-14 path.
-Folding `k`, `w` and `h` into the expression leaves `LUT[i] = A - B/i`, a
-hyperbola, so the parameters it picks (`xe::nui::kLutCalibration`, derived in
-`src/xenia/nui/nui_depth_convert.h`) put the depth window 400..4000 mm on the
-raw values 2000..3999: the far end halfway up the range is what makes the widest
-table step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm at 400 mm. Raw 0
-and anything from 4000 up are "no reading" through the runtime's own remap rule;
-raw values at or below 326 would overflow the 16-bit entry, and the encoder
-never produces one, since its window starts at 2000. The values are `a = 1`,
-`b = -30007.50375187594`, `c = -320.2800900450226`, `d = 0.1`, `w = 640`,
-`h = 480` (`c` and `d` carry the centimetre unit; `b` does not, because it
-multiplies `d`), and the registration integers the runtime turns into shader
-constants are zeroed, because nothing is known about them. Zeroing them is safe:
-the helper that turns them into the twenty constants at `g+8568`/`g+8608`
-(0x82d20b98) is multiply-and-add only, with no division, so zeros cannot become
-NaN or infinity, and the code-11 path deliberately `memset`s eight of those same
-constants to zero on every old-firmware sensor (0x82d236a4, 0x82d236b4). They
-feed `g_SensorDepthToRegistrationXShift`, which only appears in the `st\cdrp\`
-depth-to-colour shaders, never in the `st\exemplar\` classifier.
+How the tables are used is read from the microcode of title `373307D9`, whose
+runtime (2.0.21173.0) builds them with the same arithmetic at 0x82811760. The
+shader that turns the 320x240 depth-and-player-index image into its colour-space
+form (`g_SamplerDepthSegInput`, container 0x8219F340) computes, for a pixel at
+column `x`:
+
+    new column = (639 - 2x) + polynomial + table[depth in mm] * 0.0625
+
+and drops the result outside 640x480. `polynomial` comes from the registration
+integers. This is the registration libfreenect applies
+(`freenect_init_depth_to_rgb` and `freenect_create_dxdy_tables` in its
+`registration.c`), and the parameters are its zero-plane information: `a` is the
+reference pixel size in mm, `b` the distance to the reference plane in cm, `c` a
+constant in pixels, `d` the distance between the two cameras in cm, `w` the
+sensor's 1280 columns and `h` the 10 mm in a cm. The integers from `+8` on
+appear to be its `freenect_reg_info` in order, `ax` at `+12` **[inference]**.
+
+xenia answers code 13 with version 5.1 and therefore takes the code-14 path, and
+answers it with the geometry of a sensor whose two cameras sit in the same place
+(`xe::nui::kRegistrationParameters`: `a = 0.1042`, `b = 120`, `c = 0`, `d = 0`,
+`w = 1280`, `h = 10`), with the integers zeroed, so every shift is 0. The guest
+gets no real colour image, so the depth camera's view is the only geometry its
+pictures can agree on. A Kinect's own cameras are about 2.4 cm apart, which
+moves a player at 2.5 m by 6 pixels; once the sensor's colour image is
+delivered, its calibration belongs in this answer.
+
+Until 2026-12-23 the table was taken for a depth in sixteenths of a centimetre,
+which moved a player at 2.5 m by 256 of the 640 columns. Title `4D5308ED` does
+not show it. Title `373307D9` draws each player's outline from the colour-space
+image, so the outline sat far to the left of the player while tracking was
+right.
+
+Zeroing the integers is safe: the helper that turns them into the twenty
+constants at `g+8568`/`g+8608` (0x82d20b98) is multiply-and-add only, with no
+division, so zeros cannot become NaN or infinity, and the code-11 path
+deliberately `memset`s eight of those same constants to zero on every
+old-firmware sensor (0x82d236a4, 0x82d236b4).
+
+The raw values of the depth ring are xenia's own choice, made in
+`src/xenia/nui/nui_depth_convert.h`: a hyperbola that puts the depth window
+400..4000 mm on the raw values 2000..3999. The far end halfway up the range is
+what makes the widest step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm
+at 400 mm. The code-24 answer inverts it.
 
 ### Notification bits
 
@@ -1842,11 +1854,11 @@ tracker reports no player at all.
 
 ## Open questions
 
-1. **Calibration units.** The signed registration tables' 32767 ceiling rules
-   out millimetres, but centimetres remain a deduction. Their shader scale is in
-   the Xenos microcode at 0x8203e033 and 0x8203e7e3. `kLutUnitsPerMm = 0.1`
-   expresses the current choice. Also unknown are the thirteen code-11 doubles
-   and the code-25 timing values other than `+36`.
+1. **Registration integers and timing.** Do the code-14 integers follow
+   libfreenect's `freenect_reg_info` in every field? xenia zeroes them, so a
+   title that matched depth to a real colour image would be off by the lens
+   part of the registration. Also unknown are the thirteen code-11 doubles and
+   the code-25 timing values other than `+36`.
 2. **The console guide.** What does xam draw from 0x2B002's locked depth and
    player-index textures? Does it fill the second engaged id? The runtime saves
    both ids in globals this title does not read. What should the title's

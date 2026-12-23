@@ -183,6 +183,48 @@ TEST_CASE("Post-hi-Z kills without a VIZ ID still suppress rasterization",
   CHECK_FALSE(draw_util::IsRasterizationPotentiallyDone(regs, true, true));
 }
 
+TEST_CASE("A single rectangle without depth is told from the rest of a frame",
+          "[draw_util]") {
+  using draw_util::IsSingleRectangleWithoutDepth;
+  using xenos::PrimitiveType;
+  reg::RB_DEPTHCONTROL no_tests;
+  no_tests.value = 0;
+
+  // Every way to draw one rectangle.
+  CHECK(IsSingleRectangleWithoutDepth(PrimitiveType::kRectangleList, 3,
+                                      no_tests));
+  CHECK(IsSingleRectangleWithoutDepth(PrimitiveType::kQuadList, 4, no_tests));
+  CHECK(IsSingleRectangleWithoutDepth(PrimitiveType::kQuadStrip, 4, no_tests));
+  CHECK(IsSingleRectangleWithoutDepth(PrimitiveType::kTriangleStrip, 4,
+                                      no_tests));
+  CHECK(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kTriangleFan, 4, no_tests));
+  CHECK(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kTriangleList, 6, no_tests));
+
+  // More than one, less than one, or not a rectangle.
+  CHECK_FALSE(IsSingleRectangleWithoutDepth(PrimitiveType::kRectangleList, 6,
+                                            no_tests));
+  CHECK_FALSE(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kQuadList, 400, no_tests));
+  CHECK_FALSE(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kTriangleList, 3, no_tests));
+  CHECK_FALSE(IsSingleRectangleWithoutDepth(PrimitiveType::kTriangleStrip, 900,
+                                            no_tests));
+  CHECK_FALSE(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kPointList, 4, no_tests));
+
+  // Something in the scene, which the depth or stencil test can hide.
+  reg::RB_DEPTHCONTROL depth = no_tests;
+  depth.z_enable = 1;
+  CHECK_FALSE(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kRectangleList, 3, depth));
+  reg::RB_DEPTHCONTROL stencil = no_tests;
+  stencil.stencil_enable = 1;
+  CHECK_FALSE(
+      IsSingleRectangleWithoutDepth(PrimitiveType::kQuadList, 4, stencil));
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

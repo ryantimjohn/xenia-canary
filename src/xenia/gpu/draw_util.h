@@ -578,6 +578,14 @@ void GetScissor(const RegisterFile& XE_RESTRICT regs,
 inline constexpr uint32_t kAsyncPipelineWaitMaxPitchTiles = 2;
 bool IsAsyncPipelineWaitNeededForDraw(const RegisterFile& XE_RESTRICT regs);
 
+// Whether a draw is one rectangle that tests neither depth nor stencil, the way
+// titles put a finished picture on the screen and run passes over it. A frame
+// that goes without such a draw can be nothing but its clear color, so it is
+// worth waiting for the pipeline here as well.
+bool IsSingleRectangleWithoutDepth(
+    xenos::PrimitiveType primitive_type, uint32_t vertex_count,
+    reg::RB_DEPTHCONTROL normalized_depth_control);
+
 // Returns the window offset in 32bpp tiles, doubled for 64bpp color, when it
 // can be moved into the render target bases. The vertices and scissor can then
 // use window offset 0, with PsParamGen getting the original offset back in the

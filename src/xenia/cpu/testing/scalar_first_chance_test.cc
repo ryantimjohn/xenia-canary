@@ -548,7 +548,8 @@ TEST_CASE("Scalar first chance rejects stale instruction and module identities",
   CHECK(callbacks == 0);
   xe::store_and_swap<uint32_t>(fixture.memory->TranslateVirtual(kCode + 4),
                                ScalarWord(true));
-  fixture.processor->RemoveModule("synthetic-scalar");
+  fixture.processor->RemoveModule(
+      fixture.processor->GetModule("synthetic-scalar"));
   REQUIRE(fixture.processor->AddModule(
       std::make_unique<ScalarModule>(fixture.processor.get())));
   REQUIRE(site->Call(fixture.thread.get(), 0xBCBCBCBC));

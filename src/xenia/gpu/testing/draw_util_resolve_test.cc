@@ -49,8 +49,9 @@ bool GetResolveInfoForTest(const RegisterFile& regs,
                            draw_util::ResolveInfo& info_out) {
   Memory memory;
   TraceWriter trace_writer(nullptr);
-  return draw_util::GetResolveInfo(regs, memory, trace_writer, 1, 1, false,
-                                   false, info_out);
+  return draw_util::GetResolveInfo(regs, memory, trace_writer, 1, 1,
+                                   xenos::kEdramTileCount, false, false,
+                                   info_out);
 }
 
 }  // namespace

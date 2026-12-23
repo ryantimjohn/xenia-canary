@@ -73,7 +73,6 @@ void Seed(PPCContext& input) {
   input.vscr_sat = 0xFF;
   // These are excluded from the canonical snapshot and must remain untouched.
   input.scratch = 0x8765432112345678ULL;
-  input.reserved_val = 0xCAFEF00D12345678ULL;
   input.thread_id = 0x12345678;
 }
 
@@ -203,7 +202,6 @@ TEST_CASE(
     CHECK(output.sequence == sequence++);
     CHECK(output.guest_ea == c.expected_ea);
     CHECK(input.scratch == 0x8765432112345678ULL);
-    CHECK(input.reserved_val == 0xCAFEF00D12345678ULL);
     CHECK(input.thread_id == 0x12345678);
     CHECK(memory.SentinelsIntact());
     FaultModeledState after{};

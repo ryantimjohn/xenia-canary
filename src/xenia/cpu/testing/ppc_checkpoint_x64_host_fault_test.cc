@@ -437,7 +437,6 @@ void Seed(PPCContext& input) {
   input.xer_so = 0xFE;
   input.vscr_sat = 0xFF;
   input.scratch = 0x8765432112345678ULL;
-  input.reserved_val = 0xCAFEF00D12345678ULL;
   input.thread_id = 0x12345678;
 }
 

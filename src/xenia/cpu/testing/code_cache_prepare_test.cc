@@ -107,6 +107,9 @@ uint64_t PlaceOrdinary(Fixture& fixture, X64Function& function) {
   void* execute = nullptr;
   void* write = nullptr;
   const auto info = CodeInfo(kOrdinaryBytes.size());
+  const uint32_t* slot =
+      fixture.slots() + (function.address() - kOldAddress) / 4;
+  const uint32_t slot_before = *slot;
   // Exercise the unchanged ordinary placement and native unwind-registration
   // path. This leaf-shaped byte fixture supplies no executable test entry.
   fixture.cache->PlaceGuestCode(function.address(),
@@ -120,7 +123,11 @@ uint64_t PlaceOrdinary(Fixture& fixture, X64Function& function) {
   REQUIRE(fixture.cache->LookupUnwindInfo(pc));
   DWORD64 image_base = 0;
   REQUIRE(RtlLookupFunctionEntry(pc, &image_base, nullptr));
-  REQUIRE(fixture.slots()[(function.address() - kOldAddress) / 4] == pc);
+  // Placement alone must not make the code callable. The assembler adds the
+  // indirection once the code is relocated.
+  REQUIRE(*slot == slot_before);
+  fixture.cache->AddIndirection(function.address(), static_cast<uint32_t>(pc));
+  REQUIRE(*slot == pc);
   return pc;
 }
 

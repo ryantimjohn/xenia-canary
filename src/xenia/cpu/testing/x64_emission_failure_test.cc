@@ -226,7 +226,8 @@ TEST_CASE("x64 missing sequence discards partial emission before publication",
   CHECK(output_size > 0);
   REQUIRE(output_map.size() == 1);
   CHECK(output_map[0].guest_address == kFailedAddress);
-  CHECK(slots[1] == reinterpret_cast<uintptr_t>(output));
+  // Only the assembler publishes a function, once its code is relocated.
+  CHECK(slots[1] == failed_slot_before);
   // Failed emission placed nothing, so this allocation immediately follows
   // the old function's code and unwind storage.
   CHECK(cache->LookupFunction(reinterpret_cast<uint64_t>(output) - 1) ==

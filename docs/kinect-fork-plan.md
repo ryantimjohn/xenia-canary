@@ -155,8 +155,6 @@ Known limitations to keep visible:
 - Tutorial animations may run slowly; investigation is deferred to separate
   game-patches work and no fix is claimed.
 - Color camera output is a placeholder, and microphone support is incomplete.
-- Debug title close/reopen can freeze rendering; the broader investigation is
-  outside the initial Kinect contribution.
 - Full activity coverage on Vulkan and broader Kinect-title compatibility are
   not established by the existing D3D12 checks.
 - Existing unrelated base-test and Windows trace-tool issues must be described
@@ -172,9 +170,9 @@ A new hardware or compatibility claim needs matching runtime evidence.
 
 After the initial rollout, prioritize reproducible problems and requested
 hardware/title coverage. Candidate work includes sensor setup diagnostics,
-additional title testing, session close/reopen behavior and the deferred
-tutorial investigation. Keep game-patch work and general emulator fixes in
-their appropriate repositories or branches.
+additional title testing and the deferred tutorial investigation. Keep
+game-patch work and general emulator fixes in their appropriate repositories or
+branches.
 
 Integrate upstream regularly into the development branch. Record conflicts and
 meaningful behavior changes, validate them, and carry upstream review fixes
@@ -188,6 +186,42 @@ For each release, record:
 - builds, automated tests and runtime observations;
 - required external patches, settings and known limitations;
 - archive checksum and a link to the matching source.
+
+## Upstream integrations
+
+Upstream is merged into the fork, never rebased onto, because the fork's
+history is public.
+
+### December 23, 2026: upstream `7dc8aa401`
+
+402 upstream commits since `2372a5410`; 36 files conflicted.
+
+Upstream's version replaces the fork's for LZX block decompression, guest
+object types, opening objects by handle, memory range checks, timers, audio
+pacing, and stopping or replacing a title inside one process. ALSA audio went
+with upstream's removal of it.
+
+The fork keeps what upstream has no equivalent for: the Kinect system, the
+`XeKeys` title-key slots, recursive mutants a title creates in its own memory,
+the default-off private timer, hardware faults on the zero page handed to the
+title, and the GPU read-back handling the skeletal tracker needs.
+
+What changed for Kinect titles:
+
+- `readback_resolve = "full"`, which the fork turns on for the tracker, now
+  copies a result when the CPU first touches it instead of waiting for the GPU
+  after every resolve. Memory-export results are copied at the title's next sync
+  point.
+- File > Stop Game is available in every build and stops the camera feed first.
+  The title can be opened again in the same process. Before, its picture stayed
+  frozen.
+
+Checked on Windows: the Release app and all unit test suites build, and the
+suites pass. In muted D3D12 replays, Kinect Adventures (`4D5308ED`) tracked the
+player, was stopped with File > Stop Game, opened again and tracked the player
+again. Dance Central 3 (`373307D9`) played a song from the original disc and
+scored the player, with the body outline in place. A live sensor and playing on
+Linux were not tested.
 
 ## Resume checklist
 

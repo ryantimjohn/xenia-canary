@@ -479,15 +479,13 @@ or the screen.
    searches nor steps up: no start-up 0 and no +4 or +12 of the no-floor branch
    (see "The block's tail: the remembered floor"). The framing's cut-at-top
    command, the pinned angle plus 34.2, can still repeat.
-6. **With a Debug build, check title close and camera reinitialization** in the
-   same process. File > Close and save-state restore reach the termination path
-   only in a build with `DEBUG` defined. Check for `NUI: title terminated: frame
-   feed stopped, N depth and M colour requests dropped.` and no frame delivery
-   while the title is closed. On the second launch, the camera should be probed
-   at state 4 again rather than at 2, then configured with a new depth table and
-   feed. Check the rendered game separately: camera reinitialization succeeds in
-   the tested File > Close case, but full game restart fails as described under
-   "Camera stop and title termination" below.
+6. **Check title close and camera reinitialization** in the same process with
+   File > Stop Game, then open the title again. Check for `NUI: title
+   terminated: frame feed stopped, N depth and M colour requests dropped.` and
+   no frame delivery while the title is closed. On the second launch, the camera
+   should be probed at state 4 again rather than at 2, then configured with a
+   new depth table and feed. Check the rendered game separately; see "Camera
+   stop and title termination" below.
 
 Compare errors and warnings with a baseline of the same recipe before the
 change. xenia prefixes errors with `!>` and warnings with `w>`; check for new
@@ -1717,7 +1715,11 @@ that case has not been established.
 xenia therefore turns both on by itself, once, when a title registers its
 skeletal-tracking runtime with message 0x2B003 (`readback_resolve` to `full`).
 Nothing else triggers it, so a title that never sends that message is emulated
-exactly as before.
+exactly as before. Since upstream `7dc8aa401` was merged, `full` copies a
+resolve when the CPU first touches its destination. A destination the CPU has
+read is then copied at the title's next sync point (fence, interrupt or swap)
+for the next 64 resolves (`readback_resolve_watch_fallback`). Memory-export
+results are copied at the next sync point as well, no longer after every draw.
 
 **The change lasts as long as the title, and it is never written to the config
 file.** So the next launch of xenia is back to whatever the config says, and
@@ -1815,14 +1817,14 @@ tracker reports no player at all.
   host thread handle directly; the join has no timeout. After it,
   `NuiState::OnTitleTerminated` drops queued requests without calling into the
   dying module, resets camera/per-title state and restores raised GPU read-back
-  settings. File > Close and save-state restore reach this path only in a Debug
-  build. A Debug File > Close check completed the reset without an assertion and
-  delivered no frames while the title was closed. Reopening in the same process
-  reprobed camera state 4, configured the camera, rebuilt its depth table and
-  delivered fresh frames. However, the rendered image remained frozen with
-  repeated GPU interrupt callback lookup errors: full game restart failed.
-  Restart the emulator process after File > Close. Save-state restore remains
-  unverified.
+  settings. File > Stop Game reaches this path in every build, and so does a
+  title that exits or launches another executable. Save-state restore reaches it
+  only in a Debug build. In a D3D12 depth replay of title `4D5308ED`, Stop Game
+  delivered no frames while the title was closed, and reopening the title in the
+  same process configured the camera again, delivered fresh frames, rendered
+  normally and tracked the player. Before upstream's title teardown was merged
+  (upstream `7dc8aa401`), the picture stayed frozen after reopening. Save-state
+  restore remains unverified.
 * **GPU validation.** A Vulkan replay of title `4D5308ED` displayed
   play-space detection, a hand cursor, a tracked player and the Kinect
   Guide. This covers menu and tracking behavior; it does not establish

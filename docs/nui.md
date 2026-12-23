@@ -1718,13 +1718,19 @@ Nothing else triggers it, so a title that never sends that message is emulated
 exactly as before. Since upstream `7dc8aa401` was merged, `full` copies a
 resolve when the CPU first touches its destination. A destination the CPU has
 read is then copied at the title's next sync point (fence, interrupt or swap)
-for the next 64 resolves (`readback_resolve_watch_fallback`). Memory-export
-results are copied at the next sync point as well, no longer after every draw.
+for the next `readback_resolve_watch_fallback` resolves. Memory-export results
+are copied at the next sync point as well, no longer after every draw.
+
+The registration also raises `readback_resolve_watch_fallback` from 64 to 1024.
+The tracker reads the same destinations all the time, and every return to the
+first touch makes its thread wait for the GPU inside a page fault while holding
+the lock that kernel calls need. The title's audio threads then deliver frames
+too late. `kTrackerResolveWatchFallback` in `nui_gpu_readback.h` is the value.
 
 **The change lasts as long as the title, and it is never written to the config
 file.** So the next launch of xenia is back to whatever the config says, and
 running a Kinect title once does not leave every other title paying the GPU-CPU
-synchronisation these two settings cost. A title opened into the same running
+synchronisation these settings cost. A title opened into the same running
 process after a Kinect title does not inherit the raised values either:
 `NuiState::OnTitleTerminated` puts back exactly the settings the registration
 raised, and a setting somebody had chosen was never raised, so it is not touched
@@ -1734,8 +1740,9 @@ on the way out any more than it was on the way in.
 one nobody touched (no cvar records where its value came from), so what it tests
 is whether the setting still holds its compiled default. A value that differs
 from the default is treated as chosen and left exactly as it is, with a log line
-saying so: `--readback_resolve=fast` or `--readback_resolve=full`, or
-`--readback_memexport=true`, all survive, as do the same values written into
+saying so: `--readback_resolve=fast` or `--readback_resolve=full`,
+`--readback_memexport=true`, or any `--readback_resolve_watch_fallback` other
+than 64, all survive, as do the same values written into
 `xenia-canary.config.toml`. The two values that mean "off",
 `--readback_resolve=none` and `--readback_memexport=false`, **are the compiled
 defaults and cannot be told apart from them**, so they are raised anyway; there

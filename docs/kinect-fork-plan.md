@@ -212,6 +212,11 @@ What changed for Kinect titles:
   copies a result when the CPU first touches it instead of waiting for the GPU
   after every resolve. Memory-export results are copied at the title's next sync
   point.
+- Two changes on top of upstream's read-back keep the title's audio on time. The
+  fork compares memory-export results outside the lock that kernel calls need,
+  and raises `readback_resolve_watch_fallback` while a tracker is registered.
+  With upstream's code unchanged, Dance Central 3 delivered 96 to 98% of its
+  audio frames; with both changes it delivers 99.8%, as before the merge.
 - File > Stop Game is available in every build and stops the camera feed first.
   The title can be opened again in the same process. Before, its picture stayed
   frozen.
@@ -219,9 +224,10 @@ What changed for Kinect titles:
 Checked on Windows: the Release app and all unit test suites build, and the
 suites pass. In muted D3D12 replays, Kinect Adventures (`4D5308ED`) tracked the
 player, was stopped with File > Stop Game, opened again and tracked the player
-again. Dance Central 3 (`373307D9`) played a song from the original disc and
-scored the player, with the body outline in place. A live sensor and playing on
-Linux were not tested.
+again; on Vulkan it tracked the player as well. Dance Central 3 (`373307D9`)
+played Y.M.C.A. from the original disc to the score screen, with the body
+outline in place. A live sensor, other songs and playing on Linux were not
+tested.
 
 ## Resume checklist
 

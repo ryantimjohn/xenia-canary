@@ -2871,9 +2871,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   if (cvars::async_shader_compilation) {
     // A skipped draw to a small target or with memexport may never be redone,
-    // so wait for the pipeline.
+    // and the whole picture may be missing without a full-screen pass, so wait
+    // for the pipeline.
     if (pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle) &&
-        (memexport_used || draw_util::IsAsyncPipelineWaitNeededForDraw(regs))) {
+        (memexport_used || draw_util::IsAsyncPipelineWaitNeededForDraw(regs) ||
+         draw_util::IsSingleRectangleWithoutDepth(primitive_type, index_count,
+                                                  normalized_depth_control))) {
       do {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
       } while (

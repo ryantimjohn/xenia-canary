@@ -2737,10 +2737,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
 
   // A placeholder draw to a small target, or in place of a pixel shader with
-  // memexport, may never be redone, so wait for the real pipeline.
+  // memexport, may never be redone, and the whole picture may be missing with
+  // one in place of a full-screen pass, so wait for the real pipeline.
   if (pipeline->is_placeholder.load(std::memory_order_acquire) &&
       ((pixel_shader && pixel_shader->memexport_eM_written() != 0) ||
-       draw_util::IsAsyncPipelineWaitNeededForDraw(regs))) {
+       draw_util::IsAsyncPipelineWaitNeededForDraw(regs) ||
+       draw_util::IsSingleRectangleWithoutDepth(prim_type, index_count,
+                                                normalized_depth_control))) {
     do {
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     } while (pipeline->is_placeholder.load(std::memory_order_acquire));

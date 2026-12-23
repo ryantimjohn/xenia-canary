@@ -1018,6 +1018,28 @@ bool IsAsyncPipelineWaitNeededForDraw(const RegisterFile& XE_RESTRICT regs) {
   return pitch_tiles_at_32bpp <= kAsyncPipelineWaitMaxPitchTiles;
 }
 
+bool IsSingleRectangleWithoutDepth(
+    xenos::PrimitiveType primitive_type, uint32_t vertex_count,
+    reg::RB_DEPTHCONTROL normalized_depth_control) {
+  if (normalized_depth_control.z_enable ||
+      normalized_depth_control.stencil_enable) {
+    return false;
+  }
+  switch (primitive_type) {
+    case xenos::PrimitiveType::kRectangleList:
+      return vertex_count == 3;
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kTriangleStrip:
+    case xenos::PrimitiveType::kQuadList:
+    case xenos::PrimitiveType::kQuadStrip:
+      return vertex_count == 4;
+    case xenos::PrimitiveType::kTriangleList:
+      return vertex_count == 6;
+    default:
+      return false;
+  }
+}
+
 int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
                              reg::RB_DEPTHCONTROL normalized_depth_control,
                              uint32_t normalized_color_mask,

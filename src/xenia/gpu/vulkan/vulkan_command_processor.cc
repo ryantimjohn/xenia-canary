@@ -3944,14 +3944,23 @@ void VulkanCommandProcessor::FlushReadback() {
       const ui::vulkan::VulkanDevice::Functions& dfn =
           vulkan_device->functions();
       const VkDevice device = vulkan_device->device();
-      // Earlier watched resolves go first, so they don't land over these.
-      auto global_lock = global_critical_region::Acquire();
+      {
+        // Earlier watched resolves go first, so they don't land over these.
+        auto global_lock = global_critical_region::Acquire();
 
-      for (const ResolveReadback& resolve : resolve_readback_pending_) {
-        DeliverWatchedResolves(resolve.address, resolve.length);
-        CopyResolveReadbackToGuest(resolve);
+        for (const ResolveReadback& resolve : resolve_readback_pending_) {
+          DeliverWatchedResolves(resolve.address, resolve.length);
+          CopyResolveReadbackToGuest(resolve);
+        }
+
+        for (const MemexportReadbackRange& range :
+             memexport_readback_pending_) {
+          DeliverWatchedResolves(range.address, range.size);
+        }
       }
 
+      // Not under the lock, as comparing the exports can take milliseconds, and
+      // kernel calls on all guest threads, including the audio ones, need it.
       void* mapping;
 
       if (memexport_copied) {
@@ -3964,7 +3973,6 @@ void VulkanCommandProcessor::FlushReadback() {
 
           for (const MemexportReadbackRange& range :
                memexport_readback_pending_) {
-            DeliverWatchedResolves(range.address, range.size);
             // Per byte, as 8 and 16 bit exports aren't a multiple of 4 bytes.
             const uint8_t* before_bytes = mapping_bytes + range.snapshot_offset;
             const uint8_t* after_bytes = before_bytes + half_size;

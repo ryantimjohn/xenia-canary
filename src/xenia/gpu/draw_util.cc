@@ -1220,6 +1220,66 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
   return normalized_color_mask;
 }
 
+static void ReplaceFactoredMinMaxBlend(xenos::BlendFactor& src_factor,
+                                       xenos::BlendOp& op,
+                                       xenos::BlendFactor& dest_factor) {
+  if (op != xenos::BlendOp::kMin && op != xenos::BlendOp::kMax) {
+    return;
+  }
+  if (src_factor == xenos::BlendFactor::kZero ||
+      dest_factor == xenos::BlendFactor::kZero) {
+    // One of the operands is 0, and the other is not negative.
+    // The maximum is the other operand, and the minimum is 0.
+    if (op == xenos::BlendOp::kMin) {
+      src_factor = xenos::BlendFactor::kZero;
+      dest_factor = xenos::BlendFactor::kZero;
+    }
+    op = xenos::BlendOp::kAdd;
+    return;
+  }
+  // The factors with an inverse are in pairs differing only in the lowest bit.
+  if (op == xenos::BlendOp::kMax &&
+      src_factor >= xenos::BlendFactor::kSrcColor &&
+      src_factor <= xenos::BlendFactor::kOneMinusConstantAlpha &&
+      (uint32_t(src_factor) ^ uint32_t(dest_factor)) == 1) {
+    // max(s * f, d * (1 - f)) <= s * f + d * (1 - f) <= max(s, d), so though
+    // the sum is not exact unless the factor is 0 or 1, it's never further from
+    // the needed value than the maximum without the factors.
+    op = xenos::BlendOp::kAdd;
+  }
+}
+
+reg::RB_BLENDCONTROL GetHostFixedFunctionBlendControl(
+    reg::RB_BLENDCONTROL blend_control, xenos::ColorRenderTargetFormat format) {
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      break;
+    default:
+      // The values may be negative.
+      return blend_control;
+  }
+  xenos::BlendFactor src_factor = blend_control.color_srcblend;
+  xenos::BlendOp op = blend_control.color_comb_fcn;
+  xenos::BlendFactor dest_factor = blend_control.color_destblend;
+  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor);
+  blend_control.color_srcblend = src_factor;
+  blend_control.color_comb_fcn = op;
+  blend_control.color_destblend = dest_factor;
+  src_factor = blend_control.alpha_srcblend;
+  op = blend_control.alpha_comb_fcn;
+  dest_factor = blend_control.alpha_destblend;
+  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor);
+  blend_control.alpha_srcblend = src_factor;
+  blend_control.alpha_comb_fcn = op;
+  blend_control.alpha_destblend = dest_factor;
+  return blend_control;
+}
+
 void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.memexport_eM_written()) {

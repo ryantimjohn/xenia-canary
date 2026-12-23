@@ -581,8 +581,12 @@ VulkanPipelineCache::GetCurrentPixelShaderModification(
         xenos::BlendFactor::kOne;
 
     if (shader.writes_color_target(0)) {
-      auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
-          reg::RB_BLENDCONTROL::rt_register_indices[0]);
+      auto blend_control = draw_util::GetHostFixedFunctionBlendControl(
+          regs.Get<reg::RB_BLENDCONTROL>(
+              reg::RB_BLENDCONTROL::rt_register_indices[0]),
+          regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[0])
+              .color_format);
 
       // Pre-multiply by kSrcAlpha for MIN/MAX blend ops when dstFactor is ONE.
       if ((blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
@@ -1474,8 +1478,12 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
                                 &color_rt_index)) {
       render_pass_color_rts_remaining &= ~(uint32_t(1) << color_rt_index);
       WritePipelineRenderTargetDescription(
-          regs.Get<reg::RB_BLENDCONTROL>(
-              reg::RB_BLENDCONTROL::rt_register_indices[color_rt_index]),
+          draw_util::GetHostFixedFunctionBlendControl(
+              regs.Get<reg::RB_BLENDCONTROL>(
+                  reg::RB_BLENDCONTROL::rt_register_indices[color_rt_index]),
+              regs.Get<reg::RB_COLOR_INFO>(
+                      reg::RB_COLOR_INFO::rt_register_indices[color_rt_index])
+                  .color_format),
           (normalized_color_mask >> (color_rt_index * 4)) & 0b1111,
           description_out.render_targets[color_rt_index]);
     }

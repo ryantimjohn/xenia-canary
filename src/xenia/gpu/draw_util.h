@@ -626,6 +626,15 @@ inline uint32_t AddWindowOffsetToEdramBase(uint32_t base_tiles,
 uint32_t GetNormalizedColorMask(const RegisterFile& regs,
                                 uint32_t pixel_shader_writes_color_targets);
 
+// Xenos multiplies the source and the destination by their blend factors for
+// all blend operations, but Direct3D 12 and Vulkan fixed-function blending
+// ignores the factors for MIN and MAX. Returns blending parameters for host
+// render targets with MIN and MAX replaced with ADD, for which the factors are
+// respected, for the color and the alpha separately, where this gives the same
+// result or is closer to it than MIN or MAX of the unscaled values.
+reg::RB_BLENDCONTROL GetHostFixedFunctionBlendControl(
+    reg::RB_BLENDCONTROL blend_control, xenos::ColorRenderTargetFormat format);
+
 // Never an identity conversion - can always write conditional move instructions
 // to shaders that will be no-ops for conversion from guest to host samples.
 // While we don't know the exact guest sample pattern, due to the way

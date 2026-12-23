@@ -4257,8 +4257,12 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
             !((normalized_color_mask >> (i * 4)) & 0b0111)) {
           continue;
         }
-        auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
-            reg::RB_BLENDCONTROL::rt_register_indices[i]);
+        auto blend_control = draw_util::GetHostFixedFunctionBlendControl(
+            regs.Get<reg::RB_BLENDCONTROL>(
+                reg::RB_BLENDCONTROL::rt_register_indices[i]),
+            regs.Get<reg::RB_COLOR_INFO>(
+                    reg::RB_COLOR_INFO::rt_register_indices[i])
+                .color_format);
         // Direct3D 12 ignores blend factors for MIN and MAX.
         if (blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
             blend_control.color_comb_fcn == xenos::BlendOp::kMax) {

@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <cstdint>
 
 #include "third_party/catch/include/catch.hpp"
@@ -223,6 +224,168 @@ TEST_CASE("A single rectangle without depth is told from the rest of a frame",
   stencil.stencil_enable = 1;
   CHECK_FALSE(
       IsSingleRectangleWithoutDepth(PrimitiveType::kQuadList, 4, stencil));
+}
+
+namespace {
+
+float GetTestBlendFactor(xenos::BlendFactor factor, float src, float src_alpha,
+                         float dest) {
+  switch (factor) {
+    case xenos::BlendFactor::kZero:
+      return 0.0f;
+    case xenos::BlendFactor::kOne:
+      return 1.0f;
+    case xenos::BlendFactor::kSrcColor:
+      return src;
+    case xenos::BlendFactor::kOneMinusSrcColor:
+      return 1.0f - src;
+    case xenos::BlendFactor::kSrcAlpha:
+      return src_alpha;
+    case xenos::BlendFactor::kOneMinusSrcAlpha:
+      return 1.0f - src_alpha;
+    case xenos::BlendFactor::kDstColor:
+      return dest;
+    case xenos::BlendFactor::kOneMinusDstColor:
+      return 1.0f - dest;
+    default:
+      FAIL("Factor not needed by the tests");
+      return 0.0f;
+  }
+}
+
+// The Xenos applies the factors for all operations, the host only for those
+// other than MIN and MAX.
+float TestBlend(xenos::BlendFactor src_factor, xenos::BlendOp op,
+                xenos::BlendFactor dest_factor, float src, float src_alpha,
+                float dest, bool host) {
+  bool is_min_max = op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+  float s = src, d = dest;
+  if (!host || !is_min_max) {
+    s *= GetTestBlendFactor(src_factor, src, src_alpha, dest);
+    d *= GetTestBlendFactor(dest_factor, src, src_alpha, dest);
+  }
+  switch (op) {
+    case xenos::BlendOp::kAdd:
+      return std::min(s + d, 1.0f);
+    case xenos::BlendOp::kMin:
+      return std::min(s, d);
+    case xenos::BlendOp::kMax:
+      return std::max(s, d);
+    default:
+      FAIL("Operation not needed by the tests");
+      return 0.0f;
+  }
+}
+
+reg::RB_BLENDCONTROL MakeTestBlendControl(xenos::BlendFactor src_factor,
+                                          xenos::BlendOp op,
+                                          xenos::BlendFactor dest_factor) {
+  reg::RB_BLENDCONTROL blend_control = {};
+  blend_control.color_srcblend = src_factor;
+  blend_control.color_comb_fcn = op;
+  blend_control.color_destblend = dest_factor;
+  blend_control.alpha_srcblend = src_factor;
+  blend_control.alpha_comb_fcn = op;
+  blend_control.alpha_destblend = dest_factor;
+  return blend_control;
+}
+
+}  // namespace
+
+TEST_CASE("MIN and MAX with a zero blend factor are exact on the host",
+          "[gpu][blend]") {
+  using xenos::BlendFactor;
+  using xenos::BlendOp;
+  BlendOp op = GENERATE(BlendOp::kMin, BlendOp::kMax);
+  BlendFactor factor =
+      GENERATE(BlendFactor::kZero, BlendFactor::kOne, BlendFactor::kSrcColor,
+               BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha,
+               BlendFactor::kDstColor);
+  bool src_is_zero = GENERATE(false, true);
+  BlendFactor src_factor = src_is_zero ? BlendFactor::kZero : factor;
+  BlendFactor dest_factor = src_is_zero ? factor : BlendFactor::kZero;
+  reg::RB_BLENDCONTROL host = draw_util::GetHostFixedFunctionBlendControl(
+      MakeTestBlendControl(src_factor, op, dest_factor),
+      xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  for (uint32_t i = 0; i < 125; ++i) {
+    float s = (i % 5) * 0.25f, a = (i / 5 % 5) * 0.25f, d = (i / 25) * 0.25f;
+    float guest = TestBlend(src_factor, op, dest_factor, s, a, d, false);
+    CHECK(TestBlend(host.color_srcblend, host.color_comb_fcn,
+                    host.color_destblend, s, a, d, true) == guest);
+    CHECK(TestBlend(host.alpha_srcblend, host.alpha_comb_fcn,
+                    host.alpha_destblend, s, a, d, true) == guest);
+  }
+}
+
+TEST_CASE("MAX with complementary blend factors is not worse on the host",
+          "[gpu][blend]") {
+  using xenos::BlendFactor;
+  using xenos::BlendOp;
+  BlendFactor src_factor =
+      GENERATE(BlendFactor::kSrcColor, BlendFactor::kOneMinusSrcColor,
+               BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha,
+               BlendFactor::kDstColor, BlendFactor::kOneMinusDstColor);
+  BlendFactor dest_factor = BlendFactor(uint32_t(src_factor) ^ 1);
+  reg::RB_BLENDCONTROL host = draw_util::GetHostFixedFunctionBlendControl(
+      MakeTestBlendControl(src_factor, BlendOp::kMax, dest_factor),
+      xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  for (uint32_t i = 0; i < 125; ++i) {
+    float s = (i % 5) * 0.25f, a = (i / 5 % 5) * 0.25f, d = (i / 25) * 0.25f;
+    float guest =
+        TestBlend(src_factor, BlendOp::kMax, dest_factor, s, a, d, false);
+    float unfactored =
+        TestBlend(src_factor, BlendOp::kMax, dest_factor, s, a, d, true);
+    float blended = TestBlend(host.color_srcblend, host.color_comb_fcn,
+                              host.color_destblend, s, a, d, true);
+    CHECK(blended >= guest);
+    CHECK(blended <= unfactored);
+  }
+  CHECK(host.color_comb_fcn == BlendOp::kAdd);
+  CHECK(host.alpha_comb_fcn == BlendOp::kAdd);
+}
+
+TEST_CASE("Other blending is passed to the host unchanged", "[gpu][blend]") {
+  using xenos::BlendFactor;
+  using xenos::BlendOp;
+  auto is_unchanged = [](reg::RB_BLENDCONTROL blend_control,
+                         xenos::ColorRenderTargetFormat format) {
+    return draw_util::GetHostFixedFunctionBlendControl(blend_control, format)
+               .value == blend_control.value;
+  };
+  const auto k_8_8_8_8 = xenos::ColorRenderTargetFormat::k_8_8_8_8;
+  // Factors that are respected anyway.
+  CHECK(is_unchanged(MakeTestBlendControl(BlendFactor::kZero, BlendOp::kAdd,
+                                          BlendFactor::kSrcColor),
+                     k_8_8_8_8));
+  CHECK(is_unchanged(
+      MakeTestBlendControl(BlendFactor::kZero, BlendOp::kRevSubtract,
+                           BlendFactor::kOne),
+      k_8_8_8_8));
+  // Factors that change nothing, or applied in the pixel shader.
+  CHECK(is_unchanged(
+      MakeTestBlendControl(BlendFactor::kOne, BlendOp::kMax, BlendFactor::kOne),
+      k_8_8_8_8));
+  CHECK(is_unchanged(MakeTestBlendControl(BlendFactor::kSrcAlpha, BlendOp::kMin,
+                                          BlendFactor::kOne),
+                     k_8_8_8_8));
+  // No sum is a safe replacement.
+  CHECK(is_unchanged(MakeTestBlendControl(BlendFactor::kSrcAlpha, BlendOp::kMin,
+                                          BlendFactor::kOneMinusSrcAlpha),
+                     k_8_8_8_8));
+  // The other operand may be below zero.
+  CHECK(is_unchanged(MakeTestBlendControl(BlendFactor::kZero, BlendOp::kMax,
+                                          BlendFactor::kSrcColor),
+                     xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
+
+  // The color and the alpha are independent.
+  reg::RB_BLENDCONTROL mixed = MakeTestBlendControl(
+      BlendFactor::kZero, BlendOp::kMax, BlendFactor::kSrcColor);
+  mixed.color_srcblend = BlendFactor::kOne;
+  mixed.color_destblend = BlendFactor::kOne;
+  reg::RB_BLENDCONTROL host =
+      draw_util::GetHostFixedFunctionBlendControl(mixed, k_8_8_8_8);
+  CHECK(host.color_comb_fcn == BlendOp::kMax);
+  CHECK(host.alpha_comb_fcn == BlendOp::kAdd);
 }
 
 }  // namespace test

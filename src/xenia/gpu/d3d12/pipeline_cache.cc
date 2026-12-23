@@ -755,8 +755,12 @@ PipelineCache::GetCurrentPixelShaderModification(
         xenos::BlendFactor::kOne;
 
     if (shader.writes_color_target(0)) {
-      auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
-          reg::RB_BLENDCONTROL::rt_register_indices[0]);
+      auto blend_control = draw_util::GetHostFixedFunctionBlendControl(
+          regs.Get<reg::RB_BLENDCONTROL>(
+              reg::RB_BLENDCONTROL::rt_register_indices[0]),
+          regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[0])
+              .color_format);
 
       // Pre-multiply by kSrcAlpha for MIN/MAX blend ops when dstFactor is ONE.
       if ((blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
@@ -1634,8 +1638,10 @@ bool PipelineCache::GetCurrentStateDescription(
           bound_depth_and_color_render_target_formats[1 + i]);
       rt.write_mask = (normalized_color_mask >> (i * 4)) & 0xF;
       if (rt.write_mask) {
-        auto blendcontrol = regs.Get<reg::RB_BLENDCONTROL>(
-            reg::RB_BLENDCONTROL::rt_register_indices[i]);
+        auto blendcontrol = draw_util::GetHostFixedFunctionBlendControl(
+            regs.Get<reg::RB_BLENDCONTROL>(
+                reg::RB_BLENDCONTROL::rt_register_indices[i]),
+            color_info.color_format);
         rt.src_blend = kBlendFactorMap[uint32_t(blendcontrol.color_srcblend)];
         rt.dest_blend = kBlendFactorMap[uint32_t(blendcontrol.color_destblend)];
         rt.blend_op = blendcontrol.color_comb_fcn;
@@ -3269,17 +3275,21 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
             blend_desc.BlendOp == D3D12_BLEND_OP_MAX) {
           blend_desc.SrcBlend = D3D12_BLEND_ONE;
           blend_desc.DestBlend = D3D12_BLEND_ONE;
-          blend_desc.SrcBlendAlpha = D3D12_BLEND_ONE;
-          blend_desc.DestBlendAlpha = D3D12_BLEND_ONE;
         } else {
           blend_desc.SrcBlend = kBlendFactorMap[uint32_t(rt.src_blend)];
           blend_desc.DestBlend = kBlendFactorMap[uint32_t(rt.dest_blend)];
+        }
+        blend_desc.BlendOpAlpha = kBlendOpMap[uint32_t(rt.blend_op_alpha)];
+        if (blend_desc.BlendOpAlpha == D3D12_BLEND_OP_MIN ||
+            blend_desc.BlendOpAlpha == D3D12_BLEND_OP_MAX) {
+          blend_desc.SrcBlendAlpha = D3D12_BLEND_ONE;
+          blend_desc.DestBlendAlpha = D3D12_BLEND_ONE;
+        } else {
           blend_desc.SrcBlendAlpha =
               kBlendFactorMap[uint32_t(rt.src_blend_alpha)];
           blend_desc.DestBlendAlpha =
               kBlendFactorMap[uint32_t(rt.dest_blend_alpha)];
         }
-        blend_desc.BlendOpAlpha = kBlendOpMap[uint32_t(rt.blend_op_alpha)];
       }
       blend_desc.RenderTargetWriteMask = rt.write_mask;
     }

@@ -35,51 +35,65 @@ enum class GuestDepthFormat : uint32_t {
   kMmShift3,
   // depth_mm as-is; 0 when unknown.
   kMm,
-  // Index into the lookup table the NUI runtime builds from the calibration
-  // parameters below; kLutIndexNoReading when unknown. This is what a Kinect
-  // title's depth ring holds.
+  // Raw value of the depth camera: an index into the raw-to-millimetre table
+  // the kernel answers code 24 with (LutDepthTableEntry); kLutIndexNoReading
+  // when unknown. This is what a Kinect title's depth ring holds.
   kLutIndex,
 };
 
-// Parameters the kernel answers a code-14 camera request with. The NUI
-// runtime builds its 8192-entry depth lookup table out of them:
-//   k = 1 / ((w / 640) * h * a)        (w / 640 is an integer division)
-//   LUT[i] = (uint16_t) trunc(16 * (d*k*h * (1 - b*k*h / (i*k)) + c))
-// so an entry is a depth in sixteenths of whatever unit a, b, c and d are
-// expressed in, and the curve reduces to LUT[i] = A - B/i. See docs/nui.md
-// "Calibration source".
-struct LutCalibration {
-  double a;
-  double b;
-  double c;
-  double d;
-  uint16_t w;
-  uint16_t h;
+// Where a depth pixel lands in the colour camera's image: the parameters the
+// kernel answers a code-14 camera request with. The NUI runtime turns them into
+// an 8192-entry table, indexed by depth in millimetres, of how far a depth
+// sample moves sideways in a 640-wide image, in sixteenths of a pixel:
+//   k = 1 / ((sensor_width / 640) * mm_per_cm * reference_pixel_size)
+//                                       (sensor_width / 640 divides integers)
+//   table[mm] = (int16_t) trunc(16 * (camera_distance * k * mm_per_cm *
+//       (1 - reference_distance * mm_per_cm / mm) + pixel_offset))
+// Its shaders read the table as g_SensorDepthToRegistrationXShift and add a
+// sixteenth of an entry to the sample's column. It is the parallax between two
+// cameras side by side, the expression libfreenect evaluates for the same
+// factory calibration. See docs/nui.md "Calibration source".
+struct RegistrationParameters {
+  // Size of a pixel on the reference plane, in millimetres.
+  double reference_pixel_size;
+  // Distance to the reference plane, in centimetres.
+  double reference_distance;
+  // Constant added to the shift, in pixels.
+  double pixel_offset;
+  // Distance between the depth and the colour camera, in centimetres.
+  double camera_distance;
+  // Columns of the depth sensor. Must be a multiple of 640 and not zero.
+  uint16_t sensor_width;
+  // Millimetres in the unit of the two distances. Must not be zero.
+  uint16_t mm_per_cm;
 };
 
-// The runtime's table entries count sixteenths of the calibration's unit.
-constexpr double kLutEntriesPerUnit = 16.0;
+// The entries count sixteenths of a pixel.
+constexpr double kRegistrationShiftPerPixel = 16.0;
 
-// The largest entry the guest can read back. The runtime binds its lookup
-// tables with all four sign fields set to kSigned and an integer number
-// format (D3DFORMAT 0x1A22AA58), so the shader receives each entry as a
-// signed 16-bit integer: anything above this is negative, and the runtime's
-// own "no reading" marker 0x8000 is the most negative value rather than a
-// separate flag bit.
-constexpr uint16_t kLutEntryMax = 32767;
+// A sensor whose two cameras sit in the same place, so that nothing moves. The
+// guest gets no real colour image, which leaves the depth camera's view as the
+// only geometry its pictures can agree on: a title that asks for depth in
+// colour space, as 373307D9 does for the outline of each player, has to find
+// the player where the skeleton is. A Kinect's own cameras are about 2.4 cm
+// apart, which moves a player at 2.5 m by 6 pixels; once the sensor's colour
+// image is delivered, its calibration belongs here. The reference plane is a
+// Kinect's, and only matters when the cameras are apart.
+constexpr RegistrationParameters kRegistrationParameters = {
+    /*reference_pixel_size=*/0.1042,
+    /*reference_distance=*/120.0,
+    /*pixel_offset=*/0.0,
+    /*camera_distance=*/0.0,
+    /*sensor_width=*/1280,
+    /*mm_per_cm=*/10,
+};
 
-// Calibration units per millimetre: how many of the units a, b, c and d are
-// expressed in go into one millimetre. A table entry for a depth is
-// kLutEntriesPerUnit * kLutUnitsPerMm * depth_mm, and the guest reads entries
-// as signed 16-bit integers (kLutEntryMax), so this cannot be 1.0:
-// millimetres would cap the sensor at 2047.9 mm and hand the tracker -1536
-// for a person four metres away. 0.1 is centimetres - 4000 mm becomes 6400, a
-// quarter of the ceiling, and one entry is still 1/16 cm = 0.625 mm, finer
-// than the table's own 0.9 to 3.6 mm steps. Anything from about 0.5 down
-// would fit the ceiling; metres would be 0.001. Centimetres are a deduction
-// from that ceiling and from the millimetres the NUI skeleton API works in,
-// not an observation, so this stays a one-line switch.
-constexpr double kLutUnitsPerMm = 0.1;
+// The entry the NUI runtime computes for a depth, in sixteenths of a pixel.
+// Reproduces its arithmetic: doubles throughout, a fused multiply-add,
+// truncation towards zero, and only the low 16 bits kept.
+int16_t RegistrationShiftFromDepthMm(
+    uint16_t mm,
+    const RegistrationParameters& parameters = kRegistrationParameters);
 
 // Switch (inferred, not observed): how the raw value sits in a 16-bit ring
 // slot. The runtime indexes its lookup table with the value itself, so 0
@@ -89,8 +103,8 @@ constexpr double kLutUnitsPerMm = 0.1;
 // multiples of 8.
 constexpr uint32_t kLutIndexSlotShift = 0;
 
-// A raw value of 0 means "no reading", and the runtime's own remap rule
-// treats everything from kLutIndexLimit up the same way.
+// A raw value of 0 means "no reading", and the encoding leaves everything from
+// kLutIndexLimit up unused.
 constexpr uint16_t kLutIndexNoReading = 0;
 constexpr uint32_t kLutIndexLimit = 4000;
 
@@ -119,34 +133,8 @@ constexpr double kLutDepthScaleMm =
 constexpr double kLutDepthOffsetMm =
     kLutDepthMaxMm - kLutDepthScaleMm / kLutIndexAtMaxDepth;
 
-// The image the calibration describes. The width must be a multiple of 640,
-// because the runtime divides it by 640 as an integer.
-constexpr uint16_t kLutCalibrationWidth = 640;
-constexpr uint16_t kLutCalibrationHeight = 480;
-
-// The parameters themselves, chosen so that the runtime's formula reproduces
-// the curve above: with a = 1 and w = 640 the runtime's k*h is 1, which
-// leaves depth(i) = d * (1 - b*h/i) + c.
-constexpr LutCalibration kLutCalibration = {
-    /*a=*/1.0,
-    /*b=*/-kLutDepthScaleMm / kLutCalibrationHeight,
-    /*c=*/(kLutDepthOffsetMm - 1.0) * kLutUnitsPerMm,
-    /*d=*/kLutUnitsPerMm,
-    /*w=*/kLutCalibrationWidth,
-    /*h=*/kLutCalibrationHeight,
-};
-
-// The lookup table entry the NUI runtime computes for a raw value, in
-// sixteenths of the calibration's unit. Reproduces the runtime's arithmetic:
-// doubles throughout, a fused multiply-add, truncation towards zero, and only
-// the low 16 bits kept. Keeping only those bits means that entries past
-// 65535, which is every raw value at or below 326 with these parameters, wrap
-// and are meaningless - exactly as they are in the runtime's own table.
-// LutIndexFromDepthMm never produces one: the window starts at 2000.
-uint16_t LutEntryFromIndex(uint32_t index);
-
-// The depth in millimetres the NUI runtime reads for a raw value. 0 for the
-// raw values the runtime treats as "no reading".
+// The depth in millimetres that a raw value stands for, on the curve above. 0
+// for the raw values that mean "no reading".
 uint16_t LutDepthMmFromIndex(uint32_t index);
 
 // The raw value that encodes a depth, inverting LutDepthMmFromIndex.

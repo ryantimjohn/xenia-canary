@@ -388,29 +388,25 @@ X_STATUS NuiCamera::HandleGetDepthParameters(uint32_t request_ptr) {
   std::memset(reinterpret_cast<uint8_t*>(block) + sizeof(uint32_t), 0,
               sizeof(*block) - sizeof(uint32_t));
 
-  const auto& calibration = xe::nui::kLutCalibration;
-  block->a = calibration.a;
-  block->b = calibration.b;
-  block->c = calibration.c;
-  block->d = calibration.d;
-  block->w = calibration.w;
-  block->h = calibration.h;
-  // Always said once per run: whether the far end of the depth window still
-  // fits in an entry the guest can read back as a positive number.
-  const uint16_t far_entry =
-      xe::nui::LutEntryFromIndex(xe::nui::kLutIndexAtMaxDepth);
-  XELOGI("NUI: depth table entry for {} mm is {}, ceiling {}{}",
-         xe::nui::kLutDepthMaxMm, far_entry, xe::nui::kLutEntryMax,
-         far_entry > xe::nui::kLutEntryMax ? " (NEGATIVE to the shader)" : "");
+  const auto& registration = xe::nui::kRegistrationParameters;
+  block->a = registration.reference_pixel_size;
+  block->b = registration.reference_distance;
+  block->c = registration.pixel_offset;
+  block->d = registration.camera_distance;
+  block->w = registration.sensor_width;
+  block->h = registration.mm_per_cm;
+  // Always said once per run: how far a player at an ordinary distance is moved
+  // sideways in the images the runtime puts into colour space.
+  constexpr uint16_t kPlayerMm = 2500;
+  XELOGI("NUI: depth-to-colour registration moves a player at {} mm by {} px",
+         kPlayerMm,
+         xe::nui::RegistrationShiftFromDepthMm(kPlayerMm) /
+             xe::nui::kRegistrationShiftPerPixel);
   if (cvars::nui_log_messages) {
-    XELOGI(
-        "NUI: depth calibration a={} b={} c={} d={} w={} h={}, raw {}..{} "
-        "covers {}..{} mm",
-        calibration.a, calibration.b, calibration.c, calibration.d,
-        calibration.w, calibration.h, xe::nui::kLutIndexAtMaxDepth,
-        xe::nui::kLutIndexMax,
-        xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexMax),
-        xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexAtMaxDepth));
+    XELOGI("NUI: raw depth values {}..{} cover {}..{} mm",
+           xe::nui::kLutIndexAtMaxDepth, xe::nui::kLutIndexMax,
+           xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexMax),
+           xe::nui::LutDepthMmFromIndex(xe::nui::kLutIndexAtMaxDepth));
   }
   return X_STATUS_SUCCESS;
 }

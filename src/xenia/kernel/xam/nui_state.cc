@@ -351,10 +351,12 @@ void NuiState::EnableSkeletalTrackerReadback() {
     return;
   }
   const gpu::ReadbackResolveMode resolve_mode = gpu::GetReadbackResolveMode();
+  const uint32_t watch_fallback = gpu::GetReadbackResolveWatchFallback();
   const xe::nui::GpuReadbackPlan plan = xe::nui::PlanSkeletalTrackerGpuReadback(
       resolve_mode == gpu::ReadbackResolveMode::kDisabled,
-      gpu::GetGPUSetting(gpu::GPUSetting::ReadbackMemexport));
-  // Both settings are raised for this session only. Xenia is deciding this for
+      gpu::GetGPUSetting(gpu::GPUSetting::ReadbackMemexport),
+      watch_fallback == gpu::kReadbackResolveWatchFallbackDefault);
+  // The settings are raised for this session only. Xenia is deciding this for
   // the user rather than being asked for it, so it must not end up in the
   // config the user keeps: a title that needs the stall should not leave every
   // other title paying it.
@@ -366,6 +368,11 @@ void NuiState::EnableSkeletalTrackerReadback() {
     gpu::SetGPUSettingForSession(gpu::GPUSetting::ReadbackMemexport, 1);
     readback_raised_memexport_.store(true, std::memory_order_relaxed);
   }
+  if (plan.raise_watch_fallback) {
+    gpu::SetReadbackResolveWatchFallbackForSession(
+        xe::nui::kTrackerResolveWatchFallback);
+    readback_raised_watch_fallback_.store(true, std::memory_order_relaxed);
+  }
   if (plan.enables_resolve_and_memexport()) {
     XELOGI(
         "NUI: enabling resolve and memexport read-back for the skeletal "
@@ -375,6 +382,12 @@ void NuiState::EnableSkeletalTrackerReadback() {
   } else if (plan.enable_memexport) {
     XELOGI("NUI: enabling memexport read-back for the skeletal tracker");
   }
+  if (plan.raise_watch_fallback) {
+    XELOGI(
+        "NUI: raising the resolve watch fallback from {} to {} for the "
+        "skeletal tracker",
+        watch_fallback, xe::nui::kTrackerResolveWatchFallback);
+  }
   if (plan.resolve_configured) {
     // The only two modes that are not the compiled default.
     XELOGI("NUI: resolve read-back is already configured as {}, leaving it",
@@ -382,6 +395,11 @@ void NuiState::EnableSkeletalTrackerReadback() {
   }
   if (plan.memexport_configured) {
     XELOGI("NUI: memexport read-back is already on, leaving it");
+  }
+  if (plan.watch_fallback_configured) {
+    XELOGI(
+        "NUI: resolve watch fallback is already configured as {}, leaving it",
+        watch_fallback);
   }
 }
 
@@ -397,6 +415,11 @@ void NuiState::RestoreSkeletalTrackerReadback() {
   }
   if (readback_raised_memexport_.exchange(false, std::memory_order_relaxed)) {
     gpu::SetGPUSettingForSession(gpu::GPUSetting::ReadbackMemexport, 0);
+  }
+  if (readback_raised_watch_fallback_.exchange(false,
+                                               std::memory_order_relaxed)) {
+    gpu::SetReadbackResolveWatchFallbackForSession(
+        gpu::kReadbackResolveWatchFallbackDefault);
   }
   XELOGI("NUI: skeletal tracker read-back settings put back");
 }

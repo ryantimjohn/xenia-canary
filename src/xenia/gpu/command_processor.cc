@@ -214,6 +214,15 @@ void SetReadbackResolveModeForSession(const std::string& mode) {
   SetConfigVarForSession(&ACCESS_CVar(readback_resolve), mode);
 }
 
+uint32_t GetReadbackResolveWatchFallback() {
+  return cvars::readback_resolve_watch_fallback;
+}
+
+void SetReadbackResolveWatchFallbackForSession(uint32_t resolves) {
+  SetConfigVarForSession(&ACCESS_CVar(readback_resolve_watch_fallback),
+                         resolves);
+}
+
 ZPDMode GetZPDMode() {
   const std::string& mode = cvars::occlusion_query;
   if (mode == "fake") {

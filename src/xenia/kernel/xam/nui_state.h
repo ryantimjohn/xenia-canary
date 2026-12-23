@@ -234,8 +234,9 @@ class NuiState {
 
   // Turns xenia's resolve and memory-export read-back on, once, so that a
   // title's skeletal tracker can read its own GPU results back out of guest
-  // memory. A setting that is not at its compiled default was chosen by
-  // somebody and is left as it is.
+  // memory, and keeps what it reads copied at the title's sync points. A
+  // setting that is not at its compiled default was chosen by somebody and is
+  // left as it is.
   void EnableSkeletalTrackerReadback();
 
   // Puts back exactly the settings the call above raised, so that a title
@@ -324,10 +325,11 @@ class NuiState {
   std::mutex runtime_transition_mutex_;
   NuiRuntimeState runtime_state_;
   std::atomic<bool> readback_enabled_for_tracker_ = {false};
-  // Which of the two read-back settings this title's registration raised, so
-  // that the title's end puts back those and only those.
+  // Which of the read-back settings this title's registration raised, so that
+  // the title's end puts back those and only those.
   std::atomic<bool> readback_raised_resolve_ = {false};
   std::atomic<bool> readback_raised_memexport_ = {false};
+  std::atomic<bool> readback_raised_watch_fallback_ = {false};
 
   // Guards remembered_floor_, whose plane and legs are one call's worth of
   // state and are only ever read and written together.

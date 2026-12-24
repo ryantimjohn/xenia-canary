@@ -104,6 +104,9 @@ int XamModalDialog::DrawButtons(const std::vector<std::string>& labels,
 
     if (i == focus_button) {
       ImGui::SetKeyboardFocusHere();
+      // A controller's A presses only a button whose selection is visible, and
+      // the focus alone leaves it hidden until a direction is pressed.
+      ImGui::SetNavCursorVisible(true);
     }
 
     if (ImGui::Button(labels[i].c_str(), ImVec2(widths[i], 0.0f))) {

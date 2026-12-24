@@ -109,9 +109,10 @@ constexpr uint8_t kCameraFirmwareMinor = 1;
 // request is not the one this kernel knows.
 constexpr uint32_t kRawToDepthTableEntries = 8192;
 
-// One YUY2 pixel pair is Y U Y V, and black is a luma of 16 with both chroma
-// channels at 128. Written as bytes, so the pattern does not depend on the
-// host's byte order.
+// The colour ring holds pixel pairs as U Y V Y: title 373307D9 shows the bytes
+// 0x10, 0x80 as green, which is what they are with the chroma first. Black is a
+// luma of 16 with both chroma channels at 128. Written as bytes, so the pattern
+// does not depend on the host's byte order.
 constexpr uint8_t kColourBlackLuma = 0x10;
 constexpr uint8_t kColourBlackChroma = 0x80;
 
@@ -1036,8 +1037,8 @@ void NuiCamera::FeedColourFrame() {
   auto* memory = kernel_state_->memory();
   auto* bytes = memory->TranslateVirtual<uint8_t*>(request.buffer);
   for (uint32_t i = 0; i + 1 < request.length; i += 2) {
-    bytes[i] = kColourBlackLuma;
-    bytes[i + 1] = kColourBlackChroma;
+    bytes[i] = kColourBlackChroma;
+    bytes[i + 1] = kColourBlackLuma;
   }
 
   const uint32_t sequence =

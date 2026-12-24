@@ -20,7 +20,8 @@
   is recognized by the checksum of the program, not by a stored number.
 
   Exit code 0: up to date, updated or gone back. 1: nothing was changed because
-  of a problem; the reason is the last line of update.log.
+  of a problem; the reason is the last line of update.log. 2: only with -Look,
+  a newer version can be installed.
 
 .PARAMETER InstallDir
   Folder of xenia_canary.exe. Default: the folder above this script's. If there
@@ -28,6 +29,11 @@
 .PARAMETER Back
   Swap the program with the previous version. The version you leave is not
   installed again; the next newer one is.
+.PARAMETER Look
+  Only say whether there is a newer version, and install nothing.
+.PARAMETER CancelFile
+  Stop the download as soon as this file exists, for a program that shows the
+  progress and lets somebody cancel. The swap itself can't be interrupted.
 .PARAMETER LookSeconds
   Longest time to wait for GitHub's answer about the newest release.
 .PARAMETER DownloadSeconds
@@ -43,6 +49,8 @@
 param(
     [string]$InstallDir = (Split-Path -Parent $PSScriptRoot),
     [switch]$Back,
+    [switch]$Look,
+    [string]$CancelFile,
     [int]$LookSeconds = 5,
     [int]$DownloadSeconds = 120,
     [string]$ReleaseUrl = 'https://api.github.com/repos/ryantimjohn/xenia-canary/releases/latest'
@@ -72,6 +80,14 @@ function Assert-NotRunning([string]$path) {
     }
 }
 
+function Wait-Task($task, [long]$milliseconds, [string]$problem) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $task.Wait([int][Math]::Max(1, [Math]::Min(200, $milliseconds - $clock.ElapsedMilliseconds)))) {
+        if ($CancelFile -and (Test-Path -LiteralPath $CancelFile)) { throw 'canceled' }
+        if ($clock.ElapsedMilliseconds -ge $milliseconds) { throw $problem }
+    }
+}
+
 # Every wait has its own limit, because the time limits built into .NET don't
 # cover the name lookup or a connection that stops delivering.
 function Save-Url([string]$url, [string]$path, [int]$seconds, [long]$most) {
@@ -79,7 +95,7 @@ function Save-Url([string]$url, [string]$path, [int]$seconds, [long]$most) {
     $response = $null; $file = $null
     try {
         $task = $http.GetAsync($url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-        if (-not $task.Wait($seconds * 1000)) { throw "no answer within $seconds s" }
+        Wait-Task $task ($seconds * 1000) "no answer within $seconds s"
         $response = $task.Result
         if (-not $response.IsSuccessStatusCode) { throw "the server answered $([int]$response.StatusCode)" }
         $length = $response.Content.Headers.ContentLength
@@ -90,7 +106,8 @@ function Save-Url([string]$url, [string]$path, [int]$seconds, [long]$most) {
             $left = $seconds * 1000 - $clock.ElapsedMilliseconds
             if ($left -le 0) { throw "not finished within $seconds s" }
             $read = $stream.ReadAsync($buffer, 0, $buffer.Length)
-            if (-not $read.Wait([int][Math]::Min($left, 15000))) { throw 'the connection stopped delivering' }
+            Wait-Task $read ([Math]::Min($left, 15000)) 'the connection stopped delivering'
+            if ($CancelFile -and (Test-Path -LiteralPath $CancelFile)) { throw 'canceled' }
             if ($read.Result -eq 0) { break }
             $file.Write($buffer, 0, $read.Result)
             if ($file.Length -gt $most) { throw "larger than the $most bytes allowed" }
@@ -201,6 +218,12 @@ try {
     if ($installed -and $skipped -and $known -contains $skipped) {
         Write-Log "Staying with $installedName. You went back from $tag; the next newer one will be installed."
         exit 0
+    }
+    if ($Look) {
+        $size = ($release.assets | Where-Object { $_.name -eq $package } | Select-Object -First 1).size
+        if (-not $size) { throw "release $tag has no $package" }
+        Write-Log "Newer version: $tag, $size bytes. Installed: $installedName."
+        exit 2
     }
     if ($installed) { Assert-NotRunning $exe }  # before a download that could not be used
 

@@ -116,7 +116,8 @@ installs a package only if it arrived completely and its SHA-256 matches the
 release's checksum file. Without a network, or while the emulator is running, it
 changes nothing. The version before is kept as `xenia_canary-previous.exe`; add
 `-Back` to return to it. The version you left is then not installed again, but
-the next newer one is. What happened is in `update\update.log`. Files from the
+the next newer one is. `-Look` only says whether there is a newer version (exit code
+2), for a start script that wants to ask first. What happened is in `update\update.log`. Files from the
 package are replaced, so change only copies of the presets.
 
 ## Replay a recording on Windows

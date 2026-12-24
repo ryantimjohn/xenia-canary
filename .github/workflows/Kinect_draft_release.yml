@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'New tag, for example kinect-v0.1.0-preview.1'
+        description: 'New tag with the date, for example kinect-v2026.12.27'
         required: true
         type: string
 
@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
           if [[ ! "$RELEASE_TAG" =~ ^kinect-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
-            echo "::error::Tag must look like kinect-v0.1.0-preview.1"
+            echo "::error::Tag must look like kinect-v2026.12.27"
             exit 1
           fi
           if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -84,7 +84,7 @@ jobs:
       llvm_version: 20
 
   draft-release:
-    name: Create draft prerelease
+    name: Create draft release
     needs: [preflight, lint, build-windows]
     if: >-
       github.event_name == 'workflow_dispatch' &&
@@ -116,7 +116,7 @@ jobs:
             exit 1
           fi
           cd release_assets
-          sha256sum --check xenia_canary_kinect_windows.7z.sha256
+          sha256sum --check xenia_canary_kinect_windows.zip.sha256
 
           # Recheck immediately before creating the draft, including draft releases
           # that may not yet have a remote git tag.
@@ -144,47 +144,68 @@ jobs:
           fi
 
           cat > release_notes.md <<EOF
-          Draft experimental Windows build of Xenia Canary Kinect from commit
-          [\`$GITHUB_SHA\`](https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA)
-          on the \`kinect\` development branch.
+          An experimental build of the Xbox 360 emulator Xenia Canary for Windows, with
+          Kinect support. It is an independent fork, not an official Xenia release.
 
-          The verified live setup uses an Xbox 360 Kinect with its PC power/USB
-          adapter and the Kinect for Windows SDK 1.8 installation, which provides
-          the runtime and drivers. D3D12 is the tested graphics path. A runtime-only
-          install and other sensor models have not received the same verification.
-          Read the [setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kinect-setup.md)
-          before testing and the [protocol and limitations](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/nui.md)
-          for the scope of current evidence.
+          ### New in this version
 
-          One tester reported live completion of all five activities in title ID
-          \`4D5308ED\`. The obstacle activity requires a matching external title
-          patch that is not bundled, and a separate optional startup workaround
-          has been used. This package alone does not provide that full setup.
-          Other titles are not established as compatible.
+          <!-- NEW -->
 
-          This run built and ran the Release Windows \`xenia-nui-tests\`,
-          \`xenia-apu-tests\`, and \`xenia-kernel-tests\` suites before packaging.
-          Hosted CI does not test a live Kinect or gameplay. Linux remains a
-          development and replay platform; this draft contains no Linux binary.
+          ### What works
 
-          Fork: https://github.com/$GITHUB_REPOSITORY
-          Upstream: https://github.com/xenia-canary/xenia-canary
+          - **Dance Central 3** (\`373307D9\`), from an image of the original disc, for one
+            or two players. The Kinect tracks you, the moves are scored, and the 45 songs
+            in the song list start.
+          - **Kinect Adventures** (\`4D5308ED\`): one tester completed all five activities.
+            Reflex Ridge needs an [extra patch](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kinect-setup.md#optional-title-patches).
 
-          Download \`xenia_canary_kinect_windows.7z\` and verify it with the
-          accompanying \`.sha256\` file. The executable remains \`xenia_canary.exe\`
-          for existing configuration compatibility.
+          Other Kinect games may or may not work.
 
-          Before publishing, review and update this draft's hardware and gameplay
-          coverage against the current test record.
+          ### What you need
+
+          - Windows 10 or 11, 64-bit, and a graphics card with Direct3D 12.
+          - An Xbox 360 Kinect with its power and USB adapter, and Microsoft's
+            [Kinect for Windows SDK 1.8](https://www.microsoft.com/en-us/download/details.aspx?id=40278).
+          - Your own game image. None is included.
+          - For Dance Central 3 also a title-key file, without which its songs can't be
+            decrypted. It is not included, and please don't ask for it here.
+
+          The [setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kinect-setup.md)
+          explains the rest, with settings for slow and fast computers.
+
+          ### What was tested
+
+          - GitHub built this package and ran the Kinect, audio and kernel unit tests.
+          - <!-- TESTED -->
+          - Not tested with this package: a live Kinect, how it sounds, and other
+            computers. Two players were tested only with recordings, and most songs only
+            for their first 20 seconds, both with earlier builds.
+
+          ### Known problems
+
+          - The photos Dance Central 3 takes of you are plain green shapes.
+          - Voice commands don't work.
+          - KINECT TUNER in Dance Central 3 opens windows of the emulator that stop the
+            game. Keep a controller at hand: press down, then A.
+          - About once in 25 starts, Dance Central 3 freezes on its logo. Start it again.
+
+          ### Download and update
+
+          Download \`xenia_canary_kinect_windows.zip\` and unpack it into a folder of its
+          own. The \`.sha256\` file holds its checksum. To update later, run
+          \`tools\\kinect_update.ps1\` from that folder; it can also go back one version.
+
+          Source: [\`${GITHUB_SHA:0:9}\`](https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA).
+          Based on [Xenia Canary](https://github.com/xenia-canary/xenia-canary).
           EOF
           if ! gh release create "$RELEASE_TAG" \
-              xenia_canary_kinect_windows.7z \
-              xenia_canary_kinect_windows.7z.sha256 \
+              xenia_canary_kinect_windows.zip \
+              xenia_canary_kinect_windows.zip.sha256 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Xenia Canary Kinect $RELEASE_TAG (Windows experimental)" \
+              --title "Xenia Canary Kinect ${RELEASE_TAG#kinect-v}" \
               --notes-file release_notes.md \
-              --draft --prerelease --latest=false; then
+              --draft --latest=false; then
             echo '::error::Draft creation or asset upload failed. A partial draft may exist; inspect it manually. This workflow will not overwrite that tag. Use a new version after recovery.'
             exit 1
           fi
@@ -200,7 +221,7 @@ jobs:
             fi
             sleep 2
           done
-          expected=$(printf '%s\t%s\ttrue\ttrue' "$RELEASE_TAG" "$GITHUB_SHA")
+          expected=$(printf '%s\t%s\ttrue\tfalse' "$RELEASE_TAG" "$GITHUB_SHA")
           if [[ "$metadata" != "$expected" ]]; then
             echo '::error::Created draft metadata does not match the dispatched commit. Leave the draft unpublished and inspect it manually.'
             exit 1

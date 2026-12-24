@@ -87,8 +87,10 @@ in their own voice. The monitor never posts replies as the owner.
   the Kinect config template, protocol documentation, third-party notices and
   source/upstream identity;
   include SHA-256 checksums.
-- Create a **draft prerelease** for each future candidate; never publish
-  automatically on push.
+- Create a **draft release** for each future candidate; never publish
+  automatically on push. Tags carry the date, such as `kinect-v2026.12.27`.
+- Publish normal releases, not prereleases, so that GitHub's latest release is
+  the one `tools/kinect_update.ps1` installs.
 - Reject attempts to replace an existing tag or release's files. A revised
   candidate receives a new version.
 - A failed upload or conflicting tag can leave an unpublished draft. Inspect
@@ -100,8 +102,8 @@ The first candidate, `kinect-v0.1.0-preview.1`, has been published as an
 experimental prerelease after its package and focused runtime evidence were
 reviewed. Future candidates remain drafts until their archives and runtime
 results have been checked and release notes reviewed. After publication, use
-the durable [releases index](https://github.com/ryantimjohn/xenia-canary/releases);
-do not use a `latest` alias.
+the durable [releases index](https://github.com/ryantimjohn/xenia-canary/releases)
+in links; only the update script asks for the latest release.
 
 ### 3. Repository rollout and release verification
 

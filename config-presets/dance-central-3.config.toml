@@ -1,0 +1,41 @@
+# Settings for Dance Central 3 (title ID 373307D9), played from the original
+# disc image. Copy this file into the folder with your test data and select the
+# copy with --config, because Xenia writes changes to the selected file. The
+# game image and the title-key file are given on the command line. See
+# "Dance Central 3" in docs/kinect-setup.md.
+[APU]
+apu = "any"
+
+[CPU]
+# The title relies on faults at address 0 reaching its own handlers. These
+# settings and those marked "faults" below belong together.
+full_optimization_even_with_debug = false
+store_all_context_values = true
+zero_page_scalar_first_chance = true
+
+[Display]
+fullscreen = false
+
+[GPU]
+# The title aims at 30 frames per second. 20 is the tested value, for computers
+# that are slow or get hot. On a fast computer try 30, or 0 for no extra limit.
+framerate_limit = 20
+gpu = "d3d12"
+
+[General]
+apply_patches = false
+debug = true  # faults
+
+[HID]
+hid = "xinput"
+
+[Kernel]
+allow_avatar_initialization = true
+private_zero_page_first_chance_dispatch = true  # faults
+
+[Kinect]
+nui = "kinect"
+nui_allow_tilt = true
+
+[Memory]
+protect_zero = true  # faults

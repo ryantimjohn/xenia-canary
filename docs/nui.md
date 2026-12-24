@@ -1116,7 +1116,59 @@ the tail would go on describing the old place until the tracker fitted a floor
 again: the driver would aim for a floor at the old height and the frame path
 would publish a floor where there is none. A console may make the driver search
 again after such a move using `status_flags & 0x10` at +0x2C **[inference]**;
-xenia does not detect that move.
+xenia does not detect that move. MMagTech's notes say what that bit is on the
+console; see "What the console does with the floor", next.
+
+#### What the console does with the floor
+
+All of this is from MMagTech's notes on the console's own software (xenia-edge,
+`kinect-console.md`, "Tilt motor and floor", read from xam 17559 and from the
+Kinect library in Fruit Ninja Kinect, 58410B79), with the addresses he names.
+Our own runs have not confirmed any of it, and the code was **not** changed for
+it, because a title that sees one of these bits can aim the motor differently
+and John's sensor is a real one that moves.
+
+* **"Floor forgotten" is bit 0x10 of the tilt status** (`status_flags`, +0x2C of
+  the block above: 0x816FAA60, 0x816FA5E8, 0x816FA618). It is **set at every
+  sensor start** (0x817FABA8) and cleared only when a title remembers a floor
+  with the "reset" argument. This confirms the reading above, that bit 0x10 makes
+  the title's driver search again, and says what sets it: the console, whenever
+  the sensor starts. xenia never sets it.
+* **Starting the sensor empties the remembered floor**, and the gravity kept with
+  it, so a floor from an earlier game is gone (0x816FA5E8). xenia keeps the floor
+  only for the title that remembered it, and empties it when the title ends
+  (`NuiState::ResetRuntime`).
+* **`XamNuiCameraRememberFloor`'s third argument is "reset".** That is the `flag`
+  above, 1 on the first call of a title and 0 on every later one on a replay,
+  of which the meaning was unknown. It is what clears bit 0x10.
+* **A title that sees the bit may tilt all the way down to look for the floor
+  again** (58410B79 at 0x821D10C0). Setting it here would make a title that sees
+  it move the real motor, which is why it is left alone.
+* **A motor event sets it too**, by bit 0x2 of what the motor reports, and wipes the
+  floor. What that event is on a 1414 is not known (the notes leave it out).
+* **Stopping the motor sends the title's own tilt code message 0x2B009**
+  (0x816FA520). Like 0x2B005 ("find the angle", 0x816FA3B8), 0x2B00A (0x816FA418)
+  and 0x2B00B (0x816FA338), it is a request xam makes of the title's tilt code
+  through the callback registered with `XamNuiCameraTiltSetCallback` (the
+  "xam → title" row of the message table), and the title's code does the work
+  and reports back. xenia has no controller that sends 0x2B009 on a stop, and
+  none was added.
+* **What a title is told with a floor remembered:** the accelerometer, the
+  filtered and the gravity readings are turned by the rotation that carries the
+  gravity kept with the floor onto the floor's normal, scaled to 819 for a g and
+  cut to whole numbers; 58410B79 aims the sensor again when the angle it works
+  out from them differs from the floor it saw by more than 2 degrees (0x816FAA60,
+  0x816FA478). With no floor the readings go through as they are. This is the
+  rotation the tail above lets the title apply itself.
+* **What is sent to the motor** is the angle the title asks for, less an offset
+  that xam works out from the same two directions; the offset is in radians but is
+  subtracted from degrees, so it only decides whether truncation drops one degree
+  (0x816FA0D0).
+* **Reading the motor:** the console reads it about every 15 ms and gives titles
+  the newest reading and two averages (kernel 0x80156454 and 0x801578F0, from
+  Kixenia's notes by davicarlos, CC BY 4.0, which MMagTech cites).
+* **Bit 0x4 of the motor state** is set for every motor code except stopped and
+  moving; on a 1414 it is "probably" the motor at its limit, a guess (0x816FAEB8).
 
 #### The block's second consumer: the skeleton frame's gravity vector
 
@@ -2013,8 +2065,11 @@ tracker reports no player at all.
    `(0, 255)`? Gesture-driven opening and closing already work, but this export
    is still a stub.
 3. **Unmeasured tilt fields.** What do message 0x2B00A's three floats, reported
-   statuses 3/5/6/7, tilt-block `status_flags & 4` and `& 8`, and floor flag bit
-   0 mean on a console? A capture could also confirm the accelerometer axis
+   statuses 3/5/6/7 and tilt-block `status_flags & 4` and `& 8` mean on a
+   console? (MMagTech's notes answer two of the older questions: floor flag bit 0,
+   the third argument of `XamNuiCameraRememberFloor`, is "reset", and `& 0x10`
+   is "floor forgotten", set at every sensor start; see "What the console does
+   with the floor". Neither is confirmed by us.) A capture could also confirm the accelerometer axis
    assignment, tail layout and handling of an unreachable target or a moved
    stand.
 4. **Colour and identity.** Must the colour ring be fed for progress, or is

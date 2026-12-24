@@ -79,6 +79,7 @@
 // Available NUI (Kinect) systems:
 #include "xenia/nui/nop/nop_nui_system.h"
 #include "xenia/nui/replay/replay_nui_system.h"
+#include "xenia/nui/sdl/sdl_recording_device.h"
 #if XE_PLATFORM_WIN32
 #include "xenia/nui/kinect/kinect_nui_system.h"
 #endif  // XE_PLATFORM_WIN32
@@ -520,6 +521,8 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorApp::CreateInputDrivers(
 }
 
 std::unique_ptr<nui::NuiSystem> EmulatorApp::CreateNuiSystem() {
+  nui::SetRecordingDeviceOpener(nui::sdl::OpenRecordingDevice);
+
   Factory<nui::NuiSystem> factory;
   // Registration order is what "any" means: Create takes the first backend
   // that reports itself available. The replay comes first because it is only

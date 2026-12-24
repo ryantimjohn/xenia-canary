@@ -1,5 +1,5 @@
 xe_test_suite(xenia-nui-tests ${CMAKE_CURRENT_SOURCE_DIR}
-  LINKS fmt xenia-base xenia-nui xenia-nui-replay
+  LINKS fmt xenia-base xenia-nui xenia-nui-replay xenia-nui-sdl
 )
 
 # The Kinect backend is built on Windows only, and so are its tests, which

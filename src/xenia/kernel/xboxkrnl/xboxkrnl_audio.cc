@@ -11,6 +11,9 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/nui_microphones.h"
+#include "xenia/kernel/xam/nui_state.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/xbox.h"
 
@@ -106,6 +109,62 @@ dword_result_t XAudioSubmitRenderDriverFrame_entry(lpunknown_t driver_ptr,
   return X_ERROR_SUCCESS;
 }
 DECLARE_XBOXKRNL_EXPORT2(XAudioSubmitRenderDriverFrame, kAudio, kImplemented,
+                         kHighFrequency);
+
+// The next four follow dcwestra (https://github.com/dcwestra/xenia-edge) and
+// MMagTech (https://github.com/MMagTech/xenia-edge).
+
+// The echo cancellation (MEC) client of a Kinect title, {callback, argument}:
+// called at every 256-sample frame of the render driver, a tic.
+dword_result_t XAudioRegisterRenderDriverMECClient_entry(lpdword_t client_ptr,
+                                                         lpdword_t handle_ptr) {
+  if (!client_ptr || !client_ptr[0] || !handle_ptr) {
+    return X_E_INVALIDARG;
+  }
+  auto* nui_state = kernel_state()->xam_state()->nui_state();
+  if (!nui_state->HasMicrophones()) {
+    return X_STATUS_DEVICE_NOT_CONNECTED;
+  }
+  uint32_t handle = 0;
+  const X_STATUS result = nui_state->microphones()->RegisterMecClient(
+      client_ptr[0], client_ptr[1], &handle);
+  if (XSUCCEEDED(result)) {
+    *handle_ptr = handle;
+  }
+  return result;
+}
+DECLARE_XBOXKRNL_EXPORT1(XAudioRegisterRenderDriverMECClient, kAudio,
+                         kImplemented);
+
+dword_result_t XAudioUnregisterRenderDriverMECClient_entry(dword_t handle) {
+  return kernel_state()
+      ->xam_state()
+      ->nui_state()
+      ->microphones()
+      ->UnregisterMecClient(handle);
+}
+DECLARE_XBOXKRNL_EXPORT1(XAudioUnregisterRenderDriverMECClient, kAudio,
+                         kImplemented);
+
+// A frame of the sound being played, which the title takes out of what the
+// microphones hear.
+dword_result_t XAudioCaptureRenderDriverFrame_entry(dword_t handle,
+                                                    lpvoid_t samples_ptr) {
+  if (!samples_ptr) {
+    return X_E_INVALIDARG;
+  }
+  kernel_state()->emulator()->audio_system()->CapturePlayedFrame(
+      samples_ptr.as<float*>());
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT2(XAudioCaptureRenderDriverFrame, kAudio, kImplemented,
+                         kHighFrequency);
+
+// What the tic in a microphone window is compared with.
+dword_result_t XAudioGetRenderDriverTic_entry() {
+  return kernel_state()->xam_state()->nui_state()->microphones()->render_tic();
+}
+DECLARE_XBOXKRNL_EXPORT2(XAudioGetRenderDriverTic, kAudio, kImplemented,
                          kHighFrequency);
 
 }  // namespace xboxkrnl

@@ -99,6 +99,7 @@ target_link_libraries(xenia-app PRIVATE
   xenia-hid-sdl
   xenia-hid-keyboard
   xenia-hid-replay
+  xenia-nui-sdl
 )
 
 # Architecture-specific backend

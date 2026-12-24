@@ -154,10 +154,11 @@ One tester reported live completion of all five activities in title
 patch described below. A separate optional startup workaround skips forced
 selection of the introductory activity; enabling both patch entries together
 has not been verified. Neither patch is bundled with the emulator.
-The avatar is a translucent stand-in, the tutorial movies run slowly, color
-frames are black, and microphone support is incomplete. File > Stop Game closes a
-title without closing the emulator, and the same title can be opened again
-afterwards. See [nui.md](nui.md) for the full evidence and open questions.
+The avatar is a translucent stand-in, the tutorial movies run slowly and color
+frames are black. [Voice commands](nui.md#voice-commands) have been checked in
+Dance Central 3 only, with recorded speech. File > Stop Game closes a title
+without closing the emulator, and the same title can be opened again afterwards.
+See [nui.md](nui.md) for the full evidence and open questions.
 
 ## Optional title patches
 

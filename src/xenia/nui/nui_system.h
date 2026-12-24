@@ -119,6 +119,9 @@ class NuiSystem {
   // for has not been handed to the motor yet, or the motor has not finished
   // it. A backend without a motor need not override this.
   virtual bool IsTiltMotorMoving() { return false; }
+  // True for a backend whose sensor has a microphone array that the host can
+  // record from. Only then is a real microphone ever opened.
+  virtual bool HasMicrophones() const { return false; }
 
   // Sequence number of the most recently published frame, 0 before the first
   // one arrives.

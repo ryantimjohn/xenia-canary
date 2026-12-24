@@ -100,6 +100,10 @@ which is in `General`.
 | `--nui_accelerometer` | `true` | Read the sensor's real tilt; `false` uses the angle read at open, then the last accepted motor target. |
 | `--nui_color_camera` | `true` | Give titles that ask for it the picture of the sensor's colour camera (see [Colour pictures](#colour-pictures)); `false` never switches the camera on, and titles get a black picture. |
 | `--nui_guide_gesture` | `true` | Recognise the Kinect Guide gesture; additional settings are below. |
+| `--nui_microphone` | `true` | Let titles hear the Kinect's microphones; see [Voice commands](#voice-commands). |
+| `--nui_microphone_device` | `Kinect USB Audio` | The recording device to use, by its name or a part of it. |
+| `--nui_microphone_file` | empty | WAV file to play to the title in place of the microphones. |
+| `--nui_microphone_gain` | `8` | Multiply the sound by this, up to a limit. |
 | `--allow_avatar_initialization` | `false` | Allow xam's avatar initialisation, required for body-controlled gameplay. |
 | `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Dance Central 3 below 30 FPS". |
 
@@ -455,6 +459,42 @@ host clock rather than the frame timestamp. Its ImGui layer consumes character
 events, while key presses and releases still reach the keyboard driver.
 `XamShowNuiGuideUI` remains a separate stub reached by the title's script,
 observed as `(0, 255)` during normal play.
+
+### Voice commands
+
+A title that knows spoken commands recognises them itself. xenia hands it the
+sound of the Kinect's four microphones, as the console does. Dance Central 3
+(`373307D9`) shows "Say Xbox" on the screens that take commands: say "Xbox",
+then one of the words on the screen.
+
+* **On Windows with a live Kinect** (`--nui=kinect`) the microphones are the
+  recording device "Microphone Array (Kinect USB Audio)" that Microsoft's driver
+  provides. `--nui_microphone_device` picks another one by its name, or by a
+  part of its name that no other device has. If it is missing or can't be
+  opened, the log says so and the title hears silence; another microphone is
+  never used in its place.
+* **With `--nui_microphone_file=<file>`** the title hears a WAV file (16 kHz PCM,
+  16 or 32 bits, 1 or 4 channels) once, from the moment it starts to listen, and
+  silence after that. This works with a depth replay too, and no microphone is
+  opened. A depth replay without a file has no microphones.
+* **The microphones are open only while a title listens:** from its first request
+  for sound until it has made none for five seconds, or ends. The sound goes to
+  the title and nowhere else. The log says when they open and close, how many of
+  the first 625 windows came, and whether all of those were silent.
+* **`--nui_microphone=false`** keeps them closed. The title is then told that the
+  sensor has no usable microphone array.
+
+If the log says that the device can't be opened, look at Windows' Settings >
+Privacy & security > Microphone: "Let desktop apps access your microphone" has to
+be on. If the title hears sound but misses words, try another
+`--nui_microphone_gain`. The default of 8 is what dcwestra, MMagTech and Kixenia
+found right for the sound as it comes from the sensor. For another recording
+device try 1. Sound that would get louder than -18 dB of full scale gets less
+gain; see [Microphones](#microphones-xamvoicegetmicarray-and-the-echo-cancellation-client).
+
+A title takes its own music out of what the microphones hear, but only partly:
+the music has to be clearly quieter than the voice at the Kinect. Nobody has
+tried it with a live Kinect yet; all checks used recorded speech.
 
 ## Recording and replaying
 
@@ -1847,6 +1887,65 @@ The raw values of the depth ring are xenia's own choice, made in
 what makes the widest step as narrow as it can be, 3.6 mm at 4000 mm and 0.9 mm
 at 400 mm. The code-24 answer inverts it.
 
+### Microphones: `XamVoiceGetMicArray*` and the echo cancellation client
+
+This follows the work of dcwestra and MMagTech on Xenia Edge and the notes on xam
+in davicarlos's [Kixenia](https://github.com/davicarlos/kixenia) (CC BY 4.0). It
+was checked against title `373307D9`, not against a console.
+
+`XamVoiceGetMicArrayStatus` answers 0 without a sensor, 1 with its microphone
+array and 2 if the array can't be used. `XamVoiceGetMicArrayAudioEx(request,
+event)` asks for the next window of 256 samples at 16 kHz, 16 ms, and returns at
+once; the `KEVENT` is set when the window is in the buffers. All fields are
+big-endian:
+
+| offset | field |
+|---|---|
+| `+0x00` | size of the request |
+| `+0x04` | five buffers: the array's processed mix (16-bit samples), then the four microphones (32-bit) |
+| `+0x18` | the five buffers' sizes in bytes |
+| `+0x40` | `uint16`: the tic at which the window ends, only if the size is over 0x40 |
+| `+0x44` | system time, high and low half, only if the size is over 0x64 |
+
+A tic is one frame of the audio render driver, 256 samples at 48 kHz or 5.33 ms,
+so a window is three tics. `XAudioRegisterRenderDriverMECClient` registers a
+callback that runs at every tic. In it the title fetches the frame being played
+with `XAudioCaptureRenderDriverFrame`, six channels of 256 floats one after the
+other, to take that sound out of the microphones' (echo cancellation).
+
+`NuiMicrophones` keeps the tic on a thread of its own, apart from the one that
+paces the sound. Every third tic it completes the oldest request, with silence if
+no window has arrived. The processed mix is the average of the four microphones.
+`PlayedFrames` copies the frames on their way to the audio driver, and only
+while such a client is registered.
+
+What the speech library in title `373307D9` (addresses in its image) needs
+besides the sound:
+
+* **Status flag 2, "ready".** Its handler of notice 0x60019 (0x8286E960) passes
+  the flags to 0x8286E708, which starts taking sound only if they contain 2.
+* **`KeSetTimer`.** Its event thread waits for two events and a timer at once
+  (0x82869F14). See `docs/private_native_timer_candidate.md`.
+* **Window tics that are 3 apart.** Its client (0x82850558) starts over when they
+  are not, or when the tic of a window is not the one `XAudioGetRenderDriverTic`
+  gave when the window ended.
+
+The sound may be neither too quiet nor too loud. Its echo cancellation raises
+speech by about 15 dB, and "Xbox" from a file, with noise at -60 dB, was taken
+with peaks at -22 dB of full scale but not at -32 dB. The canceller also takes
+noise out, until its estimate at +0x200C of the object at *(0x82F0235C) passes
+130.5 (0x82853688). The estimate grows about fourfold for every 6 dB, adds up
+while somebody speaks and does not fall in silence: five seconds of speech with
+peaks at -12 dB, or two words at full scale, were enough, and no word was taken
+after that. `MicrophoneLevel` therefore keeps the peaks at -18 dB. That does not
+keep the estimate down for ever: twenty seconds of loud speech or a song that
+the microphones hear still pass it. Words at the limit were taken then too, but
+one of four was missed.
+
+Music in the room matters as well. With the title's own sound mixed into the file
+53 ms late, "Xbox" was taken while the music was about 5 dB or more below the
+voice, and not when it was as loud.
+
 ### Notification bits
 
 The title's notification handler (0x82aaa880) reacts to
@@ -1990,8 +2089,8 @@ tracker reports no player at all.
   on an Xbox 360 Kinect through runtime 1.8, using D3D12. It does not establish
   compatibility with other Kinect titles. The obstacle activity needs a matching
   external patch; its other variants and second-player path have not been
-  separately verified. The avatar remains a translucent stand-in. Voice and
-  Kinect ID sign-in are stubs.
+  separately verified. The avatar remains a translucent stand-in. Kinect ID
+  sign-in is a stub.
 * **Sensor lifetime.** Under `--nui=any`, an available Kinect backend opens an
   attached sensor for every title, publishes depth frames, reads its angle once
   at open, sets `KinectInitialized` and reports readiness even if the title

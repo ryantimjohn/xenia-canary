@@ -32,6 +32,10 @@ DECLARE_int32(nui_guide_hold_time_ms);
 DECLARE_int32(nui_guide_gap_ms);
 DECLARE_string(nui_guide_arm);
 DECLARE_int32(nui_guide_rest_angle_max);
+DECLARE_bool(nui_microphone);
+DECLARE_string(nui_microphone_device);
+DECLARE_string(nui_microphone_file);
+DECLARE_int32(nui_microphone_gain);
 
 namespace xe {
 namespace nui {

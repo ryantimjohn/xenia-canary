@@ -307,7 +307,7 @@ separate verification.
 ### The Kinect Guide
 
 Hold the left arm straight out to the side and down about 45 degrees, with the
-right arm hanging at the side, and stay still for about a second. xam recognises
+right arm hanging at the side, and stay still for three seconds. xam recognises
 this in the skeleton frames received through 0x2B002. The title teaches it on
 its guide-gesture tutorial page.
 
@@ -319,12 +319,18 @@ its guide-gesture tutorial page.
 * Extend the hand at least 0.9 of the arm's length from the shoulder, point
   within 60 degrees of the body's outward axis, and have tracked shoulder, elbow
   and hand joints rather than inferred ones.
+* Bend the elbow less than 35 degrees (the angle between upper arm and
+  forearm), with the body turned less than 32 degrees from facing the sensor
+  (seen from above, from the line across the shoulders) and the trunk leaning
+  less than 9 degrees to the side. These three are the console's own limits,
+  according to MMagTech's notes (below).
+* Not be held back: message 0x2B001 holds the gesture back for the time it names.
 * Have the other arm outside the band and at most 20 degrees from down, with its
   hand below the hip centre.
 * Turn at most 10 degrees from its starting direction while the hip centre moves
   at most 0.15 m from its starting position during the hold.
 
-The pose must last 1000 ms. A gap longer than 200 ms breaks the hold. After
+The pose must last 3000 ms. A gap longer than 200 ms breaks the hold. After
 completion, the arm must be seen out of the band for longer than the gap
 tolerance before it can fire again; lost tracking or a stalled feed does not
 rearm it. Direction, rather than hand position, measures stillness because
@@ -347,22 +353,63 @@ setting and were also stopped by hip motion.
 | `nui_guide_angle_min` | `30` | Minimum angle from down, in degrees. |
 | `nui_guide_angle_max` | `60` | Maximum angle from down, in degrees. |
 | `nui_guide_rest_angle_max` | `20` | Maximum other-arm angle from down, in degrees. |
-| `nui_guide_hold_ms` | `1000` | Required hold duration. |
+| `nui_guide_hold_time_ms` | `3000` | Required hold duration. Named `nui_guide_hold_ms` until the default became 3000; a config file from before still holds that name with 1000, which is now ignored (xenia writes every cvar to the config file, so the old entry would otherwise have kept the one-second hold). |
 | `nui_guide_gap_ms` | `200` | Gap tolerance; values below 50 count as 50. |
 
 All are in the Kinect category. Extension, heading and stillness limits are the
 `NuiGuideGesture` constants `kMinimumExtension`, `kMinimumSidewaysFraction`,
-`kMaximumArmTurnDegrees` and `kMaximumHipMovement`.
+`kMaximumArmTurnDegrees` and `kMaximumHipMovement`. The elbow, facing and lean
+limits are in `NuiGuideGestureSettings` (`max_bend_degrees`,
+`max_facing_degrees`, `max_lean_degrees`, defaults in `nui_guide_defaults.h`)
+and have no cvar.
+
+**Hold time and the console's limits.** The first version of the recogniser held
+for about a second because its task said so (commit 731e7093b); nothing was
+measured for that number. What the git history does record is why the other rules
+exist: with that hold and only the band, poses caught for a second in the middle
+of River Rush opened the guide by accident (five times in one session, twice in
+another), and the resting other arm, the still arm and the still hip were added
+to stop that (04b903448, b7158b682). The hold time was left alone then ("the
+band and the hold time do not tell the two apart"). The console holds the
+gesture for 3 seconds and looks at the elbow, the way the body faces the sensor
+and the lean, according to MMagTech's notes on the console's own software
+(xenia-edge, "The Guide gesture", read from xam 17559; the limits are set at
+0x81809558, the hold time at 0x81AD21A4). Our own runs have not confirmed those
+numbers, and a console's posture rules differ in their form from ours (the
+console smooths the hands and shoulders over frames and measures the arm in the
+body's own planes). Three seconds is the number that matters most: a pose a
+dancer passes through for a second or two no longer opens the guide, however
+the other rules judge it. The stillness rules stay, because they only make
+accidental holds rarer.
+
+**What the replays showed (2026-12-24).** Dance Central 3, Y.M.C.A. from the menus to
+the score screen with the recorded dancer, twice, with the hold at 1000 ms
+(the old default) and the new rules logged: the left arm was in the band on 106 and
+110 frames of about 10,000, never for more than 10 frames in a row (0.33 s), and no
+hold started, so that dance could not have paused the game before either. No log
+of about 240 earlier Dance Central 3 and Kinect Adventures runs (replays and John's live song) shows the guide opening. Other
+songs' moves were not tried. Kinect Adventures with the October recording of
+deliberate gestures: with the 3 s hold the first gesture completes at 3.0 s; the
+later close and re-open gestures, held about 2.5 s in that recording, no longer
+count (`--nui_guide_hold_time_ms=1000` gives the old behaviour back). On the frames where a
+hold started, the elbow was bent at most 18 degrees, the shoulders turned at most
+20 and the trunk leaned at most 6 to the side, inside the console's 35, 32 and 9.
+
+What the console does and we do not: it forgives one lost frame, where we forgive
+200 ms; it lets nothing count for 1.5 seconds after a completion, where our arm
+has to leave the band first; and it uses wider limits for seated tracking, which
+we do not tell apart.
 
 With `--nui_log_messages=true --log_level=3`, `NUI: guide trace` lines report
 each arm that is in the band or whose hold changes. Fields are: HUD frame
 number, tracking id, arm, angle, extension, sideways cosine, other-arm angle,
-other-hand height above the hip, trunk lean, arm rotation, hip movement and held
+other-hand height above the hip, trunk lean, arm rotation, hip movement, elbow
+bend, the turn from facing the sensor, the lean to the side and held
 milliseconds. Unavailable values are `nan`; lean is diagnostic only. `fails`
 names broken rules (`seen`, `angle`, `extension`, `sideways`, `tracked`, `arm`,
 `other-arm-out-of-band`, `other-arm-at-rest`, `other-hand-lowered`, `arm-still`,
-`hip-still`) or `none`. Hold events are `hold started`, `hold broken`,
-`completed` and `disarmed`. A successful hold reaches `held 1000 ms`; a few
+`hip-still`, `held-back`, `bend`, `facing`, `lean`) or `none`. Hold events are `hold started`, `hold broken`,
+`completed` and `disarmed`. A successful hold reaches `held 3000 ms`; a few
 failing frames within the gap tolerance are allowed. These frame numbers also
 appear in `HUD skeleton frame` and `play frame` lines.
 

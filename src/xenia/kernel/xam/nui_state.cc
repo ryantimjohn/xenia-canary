@@ -108,7 +108,8 @@ void LogGuideTrace(uint64_t frame_number, const NuiGuideTrace& trace) {
     XELOGD(
         "NUI: guide trace frame {}: id {} {} arm: angle {:.1f} extension "
         "{:.2f} sideways {:.2f} other arm {:.1f} other hand {:.3f} lean {:.1f} "
-        "arm turned {:.1f} hip moved {:.3f} held {} ms; fails {}{}",
+        "arm turned {:.1f} hip moved {:.3f} bend {:.1f} facing {:.1f} "
+        "side lean {:.1f} held {} ms; fails {}{}",
         frame_number, trace.tracking_id,
         GuideArmName(i == 0 ? NuiGuideArm::kLeft : NuiGuideArm::kRight),
         ShownOrNan(measurement.seen, measurement.angle_degrees),
@@ -117,6 +118,8 @@ void LogGuideTrace(uint64_t frame_number, const NuiGuideTrace& trace) {
         ShownOrNan(measurement.other_arm_seen, measurement.other_angle_degrees),
         ShownOrNan(measurement.other_hand_seen, measurement.other_hand_height),
         trace.lean_degrees, arm.arm_turned_degrees, arm.hip_moved,
+        ShownOrNan(measurement.seen, measurement.bend_degrees),
+        trace.facing_degrees, trace.side_lean_degrees,
         arm.holding ? arm.held_us / 1000 : 0, FormatNuiGuideRules(arm.failed),
         events);
   }

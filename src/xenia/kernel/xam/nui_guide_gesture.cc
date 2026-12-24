@@ -74,7 +74,7 @@ struct RuleName {
   NuiGuideRule rule;
   std::string_view name;
 };
-constexpr std::array<RuleName, 12> kRuleNames = {{
+constexpr std::array<RuleName, 15> kRuleNames = {{
     {kNuiGuideRuleSeen, "seen"},
     {kNuiGuideRuleAngle, "angle"},
     {kNuiGuideRuleExtension, "extension"},
@@ -87,6 +87,9 @@ constexpr std::array<RuleName, 12> kRuleNames = {{
     {kNuiGuideRuleArmStill, "arm-still"},
     {kNuiGuideRuleHipStill, "hip-still"},
     {kNuiGuideRuleHeldBack, "held-back"},
+    {kNuiGuideRuleBend, "bend"},
+    {kNuiGuideRuleFacing, "facing"},
+    {kNuiGuideRuleLean, "lean"},
 }};
 
 // The widest angle an arm can make with straight down.
@@ -227,6 +230,8 @@ NuiGuideArmMeasurement MeasureArm(const ArmJoints& arm, Joints joints,
   measurement.seen = true;
   measurement.hand_from_shoulder = reach;
   measurement.angle_degrees = AngleFrom(reach, down);
+  measurement.bend_degrees =
+      AngleBetween(Subtract(elbow, shoulder), Subtract(hand, elbow));
   // The arm is at least as long as the reach, which is not zero.
   measurement.extension = reach_length / (Length(Subtract(elbow, shoulder)) +
                                           Length(Subtract(hand, elbow)));
@@ -253,6 +258,63 @@ float MeasureLean(Joints joints, TrackingStates tracking_states,
     return kNotANumber;
   }
   return AngleFrom(Subtract(shoulder_center, hip), Scale(down, -1.0f));
+}
+
+// What the frame shows of how the body stands, for the console's limits on
+// facing and lean.
+struct BodyMeasurement {
+  float facing_degrees = kNotANumber;
+  float side_lean_degrees = kNotANumber;
+};
+
+// Measures how far the line across the shoulders is turned from facing the
+// sensor, seen from above, and how far the trunk leans to the side, in
+// degrees, from a frame whose gravity axis is down, of unit length. This
+// follows the console's gesture as MMagTech's notes describe it (xenia-edge,
+// from xam 17559: 0x818098E0 and 0x81809AF0). The body's front is the line
+// across the shoulders, from the right one to the left one, turned a quarter
+// about straight up; it faces the sensor when it lies along the camera's z
+// axis in the horizontal plane. The trunk's lean is the angle from straight up
+// of the line from the hip centre to the shoulder centre once its part along
+// the front is taken out, so a forward or backward lean does not count. Each
+// value is not a number when the joints it needs are not shown.
+BodyMeasurement MeasureBody(Joints joints, TrackingStates tracking_states,
+                            const NuiGuideVector& down) {
+  BodyMeasurement body;
+  const NuiGuideVector& left = joints[kShoulderLeft];
+  const NuiGuideVector& right = joints[kShoulderRight];
+  if (!IsShown(tracking_states[kShoulderLeft]) ||
+      !IsShown(tracking_states[kShoulderRight]) || !IsFinite(left) ||
+      !IsFinite(right)) {
+    return body;
+  }
+  const NuiGuideVector up = Scale(down, -1.0f);
+  const NuiGuideVector across = Subtract(left, right);
+  // The cross product of up and across, which lies in the horizontal plane.
+  const NuiGuideVector front = Horizontal(
+      {up.y * across.z - up.z * across.y, up.z * across.x - up.x * across.z,
+       up.x * across.y - up.y * across.x},
+      down);
+  const float front_length = Length(front);
+  if (!(front_length >= kMinimumLength)) {
+    return body;
+  }
+  const NuiGuideVector toward_far = Horizontal({0.0f, 0.0f, 1.0f}, down);
+  body.facing_degrees = AngleBetween(front, toward_far);
+
+  const NuiGuideVector& hip = joints[kHipCenter];
+  const NuiGuideVector& shoulder_center = joints[kShoulderCenter];
+  if (!IsShown(tracking_states[kHipCenter]) ||
+      !IsShown(tracking_states[kShoulderCenter]) || !IsFinite(hip) ||
+      !IsFinite(shoulder_center)) {
+    return body;
+  }
+  const NuiGuideVector trunk = Subtract(shoulder_center, hip);
+  const NuiGuideVector unit_front = Scale(front, 1.0f / front_length);
+  const NuiGuideVector sideways_trunk =
+      Subtract(trunk, Scale(unit_front, Dot(trunk, unit_front)));
+  body.side_lean_degrees = AngleFrom(sideways_trunk, up);
+  return body;
 }
 
 uint64_t MillisecondsToMicroseconds(int32_t milliseconds) {
@@ -328,6 +390,9 @@ bool NuiGuideGesture::Update(
   last_trace_.tracking_id = tracking_id;
   if (has_gravity) {
     last_trace_.lean_degrees = MeasureLean(joints, tracking_states, down);
+    const BodyMeasurement body = MeasureBody(joints, tracking_states, down);
+    last_trace_.facing_degrees = body.facing_degrees;
+    last_trace_.side_lean_degrees = body.side_lean_degrees;
   }
   for (size_t i = 0; i < kArms.size(); ++i) {
     NuiGuideArmTrace& arm_trace = last_trace_.arms[i];
@@ -348,6 +413,23 @@ bool NuiGuideGesture::Update(
     }
     if (!IsArmChosen(settings_.arms, kArms[i].arm)) {
       arm_trace.failed |= kNuiGuideRuleArm;
+    }
+    // The elbow must be nearly straight. The band's own extension rule only
+    // asks that the hand be most of an arm's length from the shoulder.
+    if (measurement.seen &&
+        !(measurement.bend_degrees < settings_.max_bend_degrees)) {
+      arm_trace.failed |= kNuiGuideRuleBend;
+    }
+    // The body must face the sensor and stand upright to the side. A frame
+    // that does not show them fails, the way a missing value fails the rules
+    // above; with no gravity axis no rule can pass anyway.
+    if (has_gravity) {
+      if (!(last_trace_.facing_degrees < settings_.max_facing_degrees)) {
+        arm_trace.failed |= kNuiGuideRuleFacing;
+      }
+      if (!(last_trace_.side_lean_degrees < settings_.max_lean_degrees)) {
+        arm_trace.failed |= kNuiGuideRuleLean;
+      }
     }
     // While the title has the gesture held back, no frame counts.
     if (timestamp_us < held_back_until_us_) {

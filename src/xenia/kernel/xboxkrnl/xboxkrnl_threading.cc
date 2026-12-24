@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 
+#include <atomic>
 #include <cstring>
 
 #include "xenia/base/atomic.h"
@@ -2076,6 +2077,19 @@ object_ref<XTimer> ResolveCandidateTimer(PPCContext* context) {
   return XObject::GetNativeObject<XTimer>(kernel, timer, UndefinedObject, true);
 }
 
+// A call this timer has no answer for does nothing, as all calls did before
+// there was one.
+void RefuseTimerCall(PPCContext* context, const char* name,
+                     const char* reason) {
+  static std::atomic<uint32_t> refused{0};
+  if (refused.fetch_add(1, std::memory_order_relaxed) < 16) {
+    XELOGW("{}: timer {:08X}, due {:016X}, DPC {:08X}: {}, nothing done", name,
+           uint32_t(context->r[3]), context->r[4], uint32_t(context->r[5]),
+           reason);
+  }
+  context->r[3] = 0;
+}
+
 void PrivateKeSetTimer(PPCContext* context) {
   // Private compiler/game contract inference: r4 is the complete signed
   // LARGE_INTEGER and r5 the pointer. Not independent Xbox export ABI proof.
@@ -2085,13 +2099,15 @@ void PrivateKeSetTimer(PPCContext* context) {
   if (context->r[5] || Clock::guest_time_scalar() != 1.0 ||
       !NativeTimerState::RelativeDeadline(due, NativeTimerState::Clock::now(),
                                           &checked)) {
-    xe::FatalError("Private KeSetTimer candidate: unsupported due/DPC/scalar");
+    RefuseTimerCall(context, "KeSetTimer",
+                    "only relative times without a DPC, at time_scalar 1");
+    return;
   }
   auto timer = ResolveCandidateTimer(context);
   bool previous = false;
   if (!timer || !timer->SetNativeTimer(due, &previous)) {
-    xe::FatalError(
-        "Private KeSetTimer candidate: unavailable timer association");
+    RefuseTimerCall(context, "KeSetTimer", "not an initialized timer");
+    return;
   }
   context->r[3] = previous ? 1 : 0;
 }
@@ -2100,8 +2116,8 @@ void PrivateKeCancelTimer(PPCContext* context) {
   auto timer = ResolveCandidateTimer(context);
   bool previous = false;
   if (!timer || !timer->CancelNativeTimer(&previous)) {
-    xe::FatalError(
-        "Private KeCancelTimer candidate: unavailable timer association");
+    RefuseTimerCall(context, "KeCancelTimer", "not an initialized timer");
+    return;
   }
   context->r[3] = previous ? 1 : 0;
 }

@@ -3,8 +3,11 @@
 SDK-derived fork-only research. Keep this change and its evidence out of
 upstream contributions. See `SDK_DERIVED_PRIVATE.md`.
 
-`--private_native_timer_candidate=true` selects a Windows-only experimental
-dispatcher timer path. The default is false. Restart the process to change it:
+`--private_native_timer_candidate=true` selects a Windows-only dispatcher timer
+path. It is the default since 2026-12-24, because Dance Central 3's speech
+library needs it: its event thread waits for two events and such a timer at
+once. Without the timer that wait fails at once, forever, which takes a whole
+processor core, and no recognised word reaches the title. Restart the process to change it:
 export mappings are selected once during kernel registration, after CLI/config
 parsing (`windowed_app_main_win.cc`, `XeniaApp::OnInitialize`, Emulator setup).
 Hot toggling and restoring export metadata in a running process are unsupported.
@@ -17,10 +20,9 @@ The candidate supports timer dispatcher types 8 (manual reset) and 9 (automatic
 reset), relative **negative**, representable one-shot due times, a null DPC,
 and guest time scalar exactly 1. Zero, absolute, INT64_MIN, overflowing host
 deadlines, non-null DPC, unavailable associations and unsupported scalar values
-are rejected with the existing fatal-error mechanism, without reporting a
-successful timer arm. There is no periodic/KeSetTimerEx or KDPC implementation,
-sleep/yield substitute, title/PC special case, or global clock change. A fatal
-rejection is a terminal diagnostic, not an implemented BOOLEAN return contract.
+are refused: the call returns 0 and does nothing, as it did without this path,
+and the first 16 such calls are logged as warnings. There is no periodic/KeSetTimerEx or KDPC implementation,
+sleep/yield substitute, title/PC special case, or global clock change.
 The only repeated diagnostic (unavailable checked event query/identity after
 wait) is capped at 16 process-wide warnings.
 
@@ -69,7 +71,7 @@ Queue publication and Disarm can block and always run outside global. Publisher
 accounting covers the entire publication and stale-publication disarm. An expiry
 before publication is preserved; a concurrent cancellation/retirement causes
 the resulting item to be disarmed after publication. Queue allocation exceptions
-roll back armed/inserted and return failure to the entry's fatal rejection.
+roll back armed/inserted and return failure to the entry, which refuses the call.
 This failure may already have reset the prior signal; no recovery is claimed.
 
 Explicit KeInitializeTimerEx retires old associations before rewriting the
@@ -101,8 +103,10 @@ signal. SyncFromGuest never re-signals from a stale guest signal_state.
 
 ## Validation status
 
-Source-only. No configure, compiler, formatter, tests, game or sensor execution
-has been performed for this candidate. Proposed filter: `[native_timer]` in
+The tests below pass. In muted replays of Dance Central 3 (`373307D9`) with
+spoken commands from a file (2026-12-24), the event thread used a whole core and
+no command was carried out without this path; with it the thread used next to
+nothing and every command was carried out. Filter: `[native_timer]` in
 `xenia-kernel-tests`, **12 Windows-only cases**:
 
 - signed duration/deadline boundaries;

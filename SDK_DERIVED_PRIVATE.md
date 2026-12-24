@@ -91,6 +91,9 @@ loaded rules is insufficient. The primary title's LoadContinue/title update and
 normal setup precede guest launch. Guest DLL loading also calls the patcher;
 the fresh empty PatchDB makes that path nonmutating. There must be no concurrent
 host reload/setup/patch or self-modifying guest code during search/invocation.
+The corrections of `builtin_patches.cc` don't depend on `apply_patches`. They are
+written once to the primary executable during its setup, before it is compiled
+or run, so they are part of the image that the callback sees.
 
 The callback retains the primary UserModule, requires all frames/handlers/filter
 code in its current CPU XEX allocation, and copies PE sections declared readable

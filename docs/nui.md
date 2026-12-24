@@ -84,7 +84,8 @@ probes for a sensor every second and reports readiness changes to the guest.
 ### Flags
 
 These flags are in the `Kinect` category of `xenia-canary.config.toml`, except
-`allow_avatar_initialization`, which is in `Kernel`.
+`allow_avatar_initialization`, which is in `Kernel`, and `builtin_patches`,
+which is in `General`.
 
 | flag | default | purpose |
 |---|---|---|
@@ -99,6 +100,7 @@ These flags are in the `Kinect` category of `xenia-canary.config.toml`, except
 | `--nui_accelerometer` | `true` | Read the sensor's real tilt; `false` uses the angle read at open, then the last accepted motor target. |
 | `--nui_guide_gesture` | `true` | Recognise the Kinect Guide gesture; additional settings are below. |
 | `--allow_avatar_initialization` | `false` | Allow xam's avatar initialisation, required for body-controlled gameplay. |
+| `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Two new players at once in Dance Central 3". |
 
 ### Depth preview and dashboard state
 
@@ -218,6 +220,28 @@ Once a feed binds, the play-space page advances on its dwell timer. The periodic
 "PRESS (X) ... KINECT TUNER, OR (Y) TO DISABLE AUTO-TILT" hint does not indicate
 a tilt loop. A cursor moving against the hand indicates a missing guest
 depth-row mirror; see "Pixel format".
+
+### Two new players at once in Dance Central 3
+
+Title `373307D9` makes a person a player after 750 ms of standing still in the
+menus, or of a raised hand during a song. While several people are in view who
+are not players yet, it has the tracker follow one after the other and goes on
+to the next one after 0.08 seconds unless that count has begun (0x82763990 for
+standing still, 0x82763578 for the raised hand).
+
+The title gets the skeleton of the person it asked for two of its frames later.
+At 30 frames per second it still looks at that person then. At 20, with
+`--framerate_limit=20`, the 0.08 seconds are over after two frames, so it has
+always just moved on. Two people who walk in together are then not accepted,
+unless the tracker follows both of them anyway, as it does right after the
+start. One person, or a second one once the first is a player, is accepted
+within a few seconds.
+
+With `--builtin_patches=true`, the default, the title loads 0.2 seconds instead,
+from a constant it already has. The three instructions are changed when the main
+executable is loaded, if they are the expected ones. This needs no patch file
+and also works with `--apply_patches=false`. Without it, one of the two has to
+leave the picture until the other one is a player.
 
 ### The avatar
 

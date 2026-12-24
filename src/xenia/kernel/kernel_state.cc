@@ -38,6 +38,7 @@
 #include "xenia/kernel/xobject.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xtimer.h"
+#include "xenia/patcher/builtin_patches.h"
 #include "xenia/ui/imgui_host_notification.h"
 
 #include "third_party/crypto/TinySHA1.hpp"
@@ -722,6 +723,9 @@ X_RESULT KernelState::FinishLoadingUserModule(
   module->Dump();
   emulator_->patcher()->ApplyPatchesForTitle(memory_, module->title_id(),
                                              module->hash());
+  if (!module->is_dll_module()) {
+    patcher::ApplyBuiltinPatches(memory_, module->title_id());
+  }
   emulator_->on_patch_apply();
   if (module->xex_module()) {
     module->xex_module()->Precompile();

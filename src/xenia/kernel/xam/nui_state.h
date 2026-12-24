@@ -250,6 +250,11 @@ class NuiState {
   X_HRESULT HandleHudSkeletonFrame(uint32_t buffer_ptr, uint32_t buffer_length);
   X_HRESULT HandleTitleShutdown();
 
+  // Message 0x2B001's other effect: starts every hold of the Kinect Guide
+  // gesture over and holds the gesture back for duration_ms (see
+  // NuiGuideGesture::HoldBack). Does nothing when nui_guide_gesture is off.
+  void HoldBackGuideGesture(uint32_t duration_ms);
+
   // Feeds a HUD skeleton frame, number frame_number, to the Kinect Guide: to
   // the gesture recogniser when nui_guide_gesture is on, which may open or
   // close the guide, and to the guide's hand position while it is up. With

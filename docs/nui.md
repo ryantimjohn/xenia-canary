@@ -366,6 +366,21 @@ names broken rules (`seen`, `angle`, `extension`, `sideways`, `tracked`, `arm`,
 failing frames within the gap tolerance are allowed. These frame numbers also
 appear in `HUD skeleton frame` and `play frame` lines.
 
+**Message 0x2B001 holds the gesture back.** The console starts every hold of the
+gesture over when a title sends 0x2B001 and holds the gesture back for the
+milliseconds the message names, according to MMagTech's notes on the console's
+own software (xenia-edge, "The Guide gesture", read from xam 17559 at
+0x816AC460 and 0x81809708; the notes call the call `XNuiDelayUI`). Our own runs
+cannot confirm it. `NuiState::HandleCameraKeepAlive`, which has always recorded
+the message as a keep-alive request, now also calls `NuiGuideGesture::HoldBack`:
+holds under way end, and until the time is over no frame qualifies, whatever
+the pose (the trace names the rule `held-back`). A later message replaces an
+earlier one, and a time of 0 only starts the holds over. Kinect Adventures
+sends it many times, with 120000 ms at start-up among its values (see the
+message table). **Dance Central 3 sent none in the replays logged with
+`nui_log_messages`** (a whole song of Y.M.C.A., 6,784 skeleton frames): its
+effect there, if it has one on a console, is unknown.
+
 Opening records the player's tracking id for `XamNuiHudGetEngagedTrackingID`,
 broadcasts `kXNotificationSystemNUIPause` (0x0006001A) with 1, and logs `NUI:
 Kinect Guide opened by tracking id N`. While open, a 0x2B002 frame containing
@@ -723,7 +738,7 @@ tracked skeleton to one of its two player feeds (see "The engagement chain").
 
 | id | direction / call | buffer | meaning | xenia |
 |---|---|---|---|---|
-| 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
+| 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without. It also holds the Kinect Guide gesture back for `timeout_ms` and starts every hold over (`NuiGuideGesture::HoldBack`), see "The Kinect Guide" |
 | 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, the skeleton frame's `liTimeStamp` (copied from `NUI_SKELETON_FRAME+0` at 0x82d3599c): the depth frame's stamp from request code 5, on xenia the guest's uptime in milliseconds; `+2744 u32` 0 in every frame sampled on replays, so not the frame number, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, feeds the tracked skeletons to the Kinect Guide's gesture recogniser, and returns **`X_E_SUCCESS`**, or, while the Kinect Guide is up and the frame holds the player who opened it, **0x8301000B** with that player's id written to `+2764` and 0 to `+2768` (see "The engagement chain" and "The Kinect Guide") |
 | 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back. It also turns on the GPU read-back the tracker needs (see "GPU read-back") |
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |

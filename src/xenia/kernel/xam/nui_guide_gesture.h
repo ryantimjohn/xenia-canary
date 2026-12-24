@@ -72,6 +72,9 @@ enum NuiGuideRule : uint32_t {
   // While a hold is under way, the hip centre has stayed near where it was on
   // the hold's first frame.
   kNuiGuideRuleHipStill = 1u << 10,
+  // The title has asked, with message 0x2B001, for the gesture to be held back
+  // for a while longer (NuiGuideGesture::HoldBack).
+  kNuiGuideRuleHeldBack = 1u << 11,
 };
 
 // Returns the short names of the rules in failed, a set of NuiGuideRule bits,
@@ -316,7 +319,20 @@ class NuiGuideGesture {
   // was fed; an empty trace before the first one and after Reset.
   const NuiGuideTrace& last_trace() const { return last_trace_; }
 
-  // Forgets every tracking id's hold and re-arms both arms.
+  // Starts every hold over and holds the gesture back for duration_ms from
+  // now_us: until then no frame qualifies, whatever the pose. This is what the
+  // console does with message 0x2B001, according to MMagTech's notes on the
+  // console's own system software (xenia-edge, "The Guide gesture"); both
+  // Dance Central 3 and Kinect Adventures send it. A later call replaces an
+  // earlier one, as it does on the console, and a duration of 0 only starts
+  // the holds over. now_us is on the clock that Update's timestamps use.
+  void HoldBack(uint64_t now_us, uint32_t duration_ms);
+
+  // Returns the time the gesture is held back until, 0 when it is not. A frame
+  // counts once its timestamp has reached this.
+  uint64_t held_back_until_us() const { return held_back_until_us_; }
+
+  // Forgets every tracking id's hold, re-arms both arms and ends a hold-back.
   void Reset();
 
  private:
@@ -384,6 +400,7 @@ class NuiGuideGesture {
 
   NuiGuideGestureSettings settings_;
   std::array<SkeletonState, kSkeletonCapacity> skeletons_;
+  uint64_t held_back_until_us_ = 0;
   uint64_t update_count_ = 0;
   NuiGuideArm last_fired_arm_ = NuiGuideArm::kNone;
   NuiGuideTrace last_trace_;

@@ -74,7 +74,7 @@ struct RuleName {
   NuiGuideRule rule;
   std::string_view name;
 };
-constexpr std::array<RuleName, 11> kRuleNames = {{
+constexpr std::array<RuleName, 12> kRuleNames = {{
     {kNuiGuideRuleSeen, "seen"},
     {kNuiGuideRuleAngle, "angle"},
     {kNuiGuideRuleExtension, "extension"},
@@ -86,6 +86,7 @@ constexpr std::array<RuleName, 11> kRuleNames = {{
     {kNuiGuideRuleOtherHandLowered, "other-hand-lowered"},
     {kNuiGuideRuleArmStill, "arm-still"},
     {kNuiGuideRuleHipStill, "hip-still"},
+    {kNuiGuideRuleHeldBack, "held-back"},
 }};
 
 // The widest angle an arm can make with straight down.
@@ -348,6 +349,10 @@ bool NuiGuideGesture::Update(
     if (!IsArmChosen(settings_.arms, kArms[i].arm)) {
       arm_trace.failed |= kNuiGuideRuleArm;
     }
+    // While the title has the gesture held back, no frame counts.
+    if (timestamp_us < held_back_until_us_) {
+      arm_trace.failed |= kNuiGuideRuleHeldBack;
+    }
     // With both arms in the band the pose is not the gesture, whichever of
     // them the hands' heights would allow.
     if (last_trace_.arms[kArms.size() - 1 - i].in_band) {
@@ -382,8 +387,22 @@ bool NuiGuideGesture::Update(
   return true;
 }
 
+void NuiGuideGesture::HoldBack(uint64_t now_us, uint32_t duration_ms) {
+  // Every hold starts over, whatever the arms were doing; whether an arm may
+  // complete again after a completion is not a hold and is left as it was.
+  for (SkeletonState& skeleton : skeletons_) {
+    for (ArmState& arm : skeleton.arms) {
+      arm.holding = false;
+    }
+  }
+  held_back_until_us_ =
+      duration_ms ? now_us + uint64_t(duration_ms) * kMicrosecondsPerMillisecond
+                  : 0;
+}
+
 void NuiGuideGesture::Reset() {
   skeletons_.fill(SkeletonState());
+  held_back_until_us_ = 0;
   last_fired_arm_ = NuiGuideArm::kNone;
   last_trace_ = NuiGuideTrace();
 }

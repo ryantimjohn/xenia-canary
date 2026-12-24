@@ -484,12 +484,29 @@ X_HRESULT NuiState::HandleCameraKeepAlive(uint32_t buffer_ptr,
     std::lock_guard<std::mutex> lock(keep_alive_mutex_);
     keep_alive_.Request(timeout_ms, NowUs());
   }
+  // The console takes the same message as a request to hold the Guide gesture
+  // back for that long, according to MMagTech's notes (xenia-edge, from xam
+  // 17559, 0x816AC460); Dance Central 3 and Kinect Adventures send it.
+  HoldBackGuideGesture(timeout_ms);
 
   if (cvars::nui_log_messages) {
     XELOGI("NUI: camera keep-alive requested for {} ms", timeout_ms);
   }
 
   return IsDevicePresent() ? X_E_SUCCESS : X_E_DEVICE_NOT_CONNECTED;
+}
+
+void NuiState::HoldBackGuideGesture(uint32_t duration_ms) {
+  if (!cvars::nui_guide_gesture) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(guide_mutex_);
+  // The recogniser is made by the first frame; the hold-back can come before.
+  if (!guide_gesture_) {
+    guide_gesture_ =
+        std::make_unique<NuiGuideGesture>(NuiGuideGestureSettingsFromCvars());
+  }
+  guide_gesture_->HoldBack(NowUs(), duration_ms);
 }
 
 X_HRESULT NuiState::HandleHudInitialize(uint32_t buffer_ptr,

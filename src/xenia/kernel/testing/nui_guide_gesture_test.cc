@@ -1107,6 +1107,98 @@ TEST_CASE("A timestamp that goes backwards starts a new hold",
   CHECK(FiredOnTime(fire_times[0], kRestartUs));
 }
 
+// MMagTech's notes on the console's own gesture say that message 0x2B001 starts
+// every hold over and holds the gesture back for the milliseconds it names; the
+// tests below check what HoldBack does with that.
+
+TEST_CASE("A hold-back keeps the gesture from counting for the time it names",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  constexpr uint64_t kHoldBackUs = 2500000;
+  gesture.HoldBack(0, 2500);
+  CHECK(gesture.held_back_until_us() == kHoldBackUs);
+
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, held, 0, kHoldBackUs + 3 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  // The hold starts on the first frame the hold-back no longer covers.
+  const uint64_t first_counted_us =
+      (kHoldBackUs + kFrameUs - 1) / kFrameUs * kFrameUs;
+  CHECK(FiredOnTime(fire_times[0], first_counted_us));
+}
+
+TEST_CASE("A frame inside a hold-back names the hold-back in its trace",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 1000);
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  Feed(gesture, held, 500000);
+  const NuiGuideArmTrace& inside = gesture.last_trace().arms[0];
+  CHECK((inside.failed & kNuiGuideRuleHeldBack) != 0);
+  CHECK_FALSE(inside.holding);
+  // The arm is in the band all the same: only the time is held back.
+  CHECK(inside.in_band);
+
+  Feed(gesture, held, 1000000);
+  const NuiGuideArmTrace& after = gesture.last_trace().arms[0];
+  CHECK((after.failed & kNuiGuideRuleHeldBack) == 0);
+  CHECK(after.holding);
+}
+
+TEST_CASE("A hold-back starts a hold under way over", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  // Three quarters of the hold go by, then the title asks for 0 ms: the hold
+  // is lost, though nothing is held back.
+  constexpr uint64_t kRestartUs = kHoldUs * 3 / 4;
+  for (uint64_t t = 0; t < kRestartUs; t += kFrameUs) {
+    CHECK_FALSE(Feed(gesture, held, t));
+  }
+  gesture.HoldBack(kRestartUs, 0);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, held, kRestartUs, kRestartUs + 2 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], kRestartUs));
+}
+
+TEST_CASE("A hold-back ends every skeleton's hold", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  for (uint64_t t = 0; t < kHoldUs / 2; t += kFrameUs) {
+    Feed(gesture, held, t, kPlayerId);
+    Feed(gesture, held, t, kOtherPlayerId);
+  }
+  gesture.HoldBack(kHoldUs / 2, 1000);
+  // Both players start again once the hold-back is over.
+  constexpr uint64_t kEndUs = kHoldUs / 2 + 1000000;
+  for (uint32_t id : {kPlayerId, kOtherPlayerId}) {
+    NuiGuideGesture probe = gesture;
+    const std::vector<uint64_t> fire_times =
+        FireTimes(probe, held, kHoldUs / 2, kEndUs + 2 * kHoldUs, id);
+    REQUIRE(fire_times.size() == 1);
+    CHECK(fire_times[0] >= kEndUs + kHoldUs);
+  }
+}
+
+TEST_CASE("A later hold-back replaces an earlier one", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 5000);
+  gesture.HoldBack(1000000, 500);
+  CHECK(gesture.held_back_until_us() == 1500000);
+}
+
+TEST_CASE("Reset ends a hold-back", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 60000);
+  gesture.Reset();
+  CHECK(gesture.held_back_until_us() == 0);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), 0, 3 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
+}
+
 TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
   CHECK(FormatNuiGuideRules(0) == "none");
   CHECK(FormatNuiGuideRules(kNuiGuideRuleAngle) == "angle");
@@ -1120,6 +1212,8 @@ TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
                             kNuiGuideRuleOtherArmAtRest |
                             kNuiGuideRuleArmStill) ==
         "arm,other-arm-at-rest,arm-still,hip-still");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleHeldBack | kNuiGuideRuleHipStill) ==
+        "hip-still,held-back");
 }
 
 TEST_CASE("The trace reports the numbers the rules read",

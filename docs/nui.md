@@ -100,7 +100,7 @@ which is in `General`.
 | `--nui_accelerometer` | `true` | Read the sensor's real tilt; `false` uses the angle read at open, then the last accepted motor target. |
 | `--nui_guide_gesture` | `true` | Recognise the Kinect Guide gesture; additional settings are below. |
 | `--allow_avatar_initialization` | `false` | Allow xam's avatar initialisation, required for body-controlled gameplay. |
-| `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Two new players at once in Dance Central 3". |
+| `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Dance Central 3 below 30 FPS". |
 
 ### Depth preview and dashboard state
 
@@ -221,27 +221,48 @@ Once a feed binds, the play-space page advances on its dwell timer. The periodic
 a tilt loop. A cursor moving against the hand indicates a missing guest
 depth-row mirror; see "Pixel format".
 
-### Two new players at once in Dance Central 3
+### Dance Central 3 below 30 FPS
 
-Title `373307D9` makes a person a player after 750 ms of standing still in the
-menus, or of a raised hand during a song. While several people are in view who
-are not players yet, it has the tracker follow one after the other and goes on
-to the next one after 0.08 seconds unless that count has begun (0x82763990 for
-standing still, 0x82763578 for the raised hand).
+Title `373307D9` counts on 30 frames per second. With `--framerate_limit=20`, or
+on a computer that is no faster, three places in it don't work as they should.
+With `--builtin_patches=true`, the default, a few instructions there are changed
+when the main executable is loaded, if they are the expected ones. This needs no
+patch file and also works with `--apply_patches=false`.
 
-The title gets the skeleton of the person it asked for two of its frames later.
-At 30 frames per second it still looks at that person then. At 20, with
-`--framerate_limit=20`, the 0.08 seconds are over after two frames, so it has
-always just moved on. Two people who walk in together are then not accepted,
-unless the tracker follows both of them anyway, as it does right after the
-start. One person, or a second one once the first is a player, is accepted
-within a few seconds.
+**Two new players at once.** The title makes a person a player after 750 ms of
+standing still in the menus, or of a raised hand during a song. While several
+people are in view who are not players yet, it has the tracker follow one after
+the other and goes on to the next one after 0.08 seconds unless that count has
+begun (0x82763990 for standing still, 0x82763578 for the raised hand). It gets
+the skeleton of the person it asked for two of its frames later. At 30 frames
+per second it still looks at that person then. At 20 the 0.08 seconds are over
+after two frames, so it has nearly always just moved on. Two people who walk in
+together are then not accepted for as long as they stand there, unless the
+tracker follows both of them anyway, as it does right after the start. During a
+song it matters when a third person is in view: a hand that stays up for a few
+seconds is accepted without the patch too, but the title may never show that it
+waits for one. One person, or a second one once the first is a player, is
+accepted within a few seconds. The patch loads 0.2 seconds from a constant that
+the title already has. Without it, one of the two has to leave the picture until
+the other one is a player.
 
-With `--builtin_patches=true`, the default, the title loads 0.2 seconds instead,
-from a constant it already has. The three instructions are changed when the main
-executable is loaded, if they are the expected ones. This needs no patch file
-and also works with `--apply_patches=false`. Without it, one of the two has to
-leave the picture until the other one is a player.
+**Music.** Once a frame the title moves decoded samples of a stream to the ring
+buffer that is played, 2,048 at most (0x82C57280). A song plays 44,100 a second,
+so this needs 21.5 frames per second. At 20 the reserve runs out about every 15
+seconds. Then the last lap of the ring buffer, 49,152 samples or 1.11 seconds,
+is played once more, and the song's clock, which the moves and the scoring
+follow, goes back by as much. At 16 frames per second it happens every four or
+five seconds. The patch makes it 4,096 samples a frame, which is all that the
+title's decoder keeps ready and enough down to 11 frames per second. A dance
+that was recorded without the patch below 21.5 frames per second has the same
+slips in it, so it gets out of step when it is replayed with the patch.
+
+**A stream that starts too early.** Battles repeat parts of a song by fading
+over to a second stream, which the title starts without checking whether it has
+filled it (0x82484B78). The second stream is not ready if the clock went back
+just before that. When it plays past what is filled of the first lap, the loop
+that looks for an earlier lap (0x8262BFD8) never ends, and the title freezes.
+With the patch the position in the first lap is returned as it is.
 
 ### The avatar
 

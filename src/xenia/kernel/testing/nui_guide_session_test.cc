@@ -37,9 +37,17 @@ constexpr size_t kShoulderRight = 8;
 constexpr size_t kElbowRight = 9;
 constexpr size_t kHandRight = 11;
 
-// The sensor delivers 30 frames a second, and the default hold is a second.
+// The sensor delivers 30 frames a second. These tests hold the pose for a
+// second, which keeps their runs short; the settings' own default is the
+// console's three seconds.
 constexpr uint64_t kFrameUs = 33333;
 constexpr uint64_t kHoldUs = 1000000;
+
+NuiGuideGestureSettings OneSecondHoldSettings() {
+  NuiGuideGestureSettings settings;
+  settings.hold_us = kHoldUs;
+  return settings;
+}
 
 // Returns an empty frame on the heap: it is 2784 bytes long.
 std::unique_ptr<NuiMsg2B002> EmptyFrame() {
@@ -203,7 +211,7 @@ TEST_CASE("The open guide takes the frames that hold the engaged player",
 TEST_CASE("A completed gesture opens the guide, which takes the frame",
           "[nui][guide_session]") {
   NuiGuideSession session;
-  NuiGuideGesture gesture{NuiGuideGestureSettings()};
+  NuiGuideGesture gesture{OneSecondHoldSettings()};
   auto frame = EmptyFrame();
   PutPlayer(*frame, 2, kPlayerId, Pose::kGesture);
 
@@ -235,7 +243,7 @@ TEST_CASE("A completed gesture opens the guide, which takes the frame",
 TEST_CASE("Only tracked skeletons are fed to the recogniser",
           "[nui][guide_session]") {
   NuiGuideSession session;
-  NuiGuideGesture gesture{NuiGuideGestureSettings()};
+  NuiGuideGesture gesture{OneSecondHoldSettings()};
   auto frame = EmptyFrame();
   PutPlayer(*frame, 0, kPlayerId, Pose::kGesture, kPositionOnly);
 
@@ -248,7 +256,7 @@ TEST_CASE("Only tracked skeletons are fed to the recogniser",
 
 TEST_CASE("A frame changes the guide at most once", "[nui][guide_session]") {
   NuiGuideSession session;
-  NuiGuideGesture gesture{NuiGuideGestureSettings()};
+  NuiGuideGesture gesture{OneSecondHoldSettings()};
   auto frame = EmptyFrame();
 
   SECTION("The engaged player closes it; another's completion is ignored") {
@@ -304,7 +312,7 @@ TEST_CASE("A frame changes the guide at most once", "[nui][guide_session]") {
 TEST_CASE("The result keeps the recogniser's trace of each tracked skeleton",
           "[nui][guide_session]") {
   NuiGuideSession session;
-  NuiGuideGesture gesture{NuiGuideGestureSettings()};
+  NuiGuideGesture gesture{OneSecondHoldSettings()};
   auto frame = EmptyFrame();
   PutPlayer(*frame, 1, kPlayerId, Pose::kGesture);
   PutPlayer(*frame, 2, kOtherPlayerId, Pose::kStanding, kPositionOnly);

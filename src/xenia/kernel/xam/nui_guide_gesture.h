@@ -72,6 +72,15 @@ enum NuiGuideRule : uint32_t {
   // While a hold is under way, the hip centre has stayed near where it was on
   // the hold's first frame.
   kNuiGuideRuleHipStill = 1u << 10,
+  // The title has asked, with message 0x2B001, for the gesture to be held back
+  // for a while longer (NuiGuideGesture::HoldBack).
+  kNuiGuideRuleHeldBack = 1u << 11,
+  // The arm's elbow is bent less than the settings allow.
+  kNuiGuideRuleBend = 1u << 12,
+  // The line across the shoulders faces the sensor within the settings' limit.
+  kNuiGuideRuleFacing = 1u << 13,
+  // The trunk leans to the side less than the settings allow.
+  kNuiGuideRuleLean = 1u << 14,
 };
 
 // Returns the short names of the rules in failed, a set of NuiGuideRule bits,
@@ -95,6 +104,10 @@ struct NuiGuideArmMeasurement {
   bool tracked = false;
   // The shoulder-to-hand vector's angle from straight down.
   float angle_degrees = 0.0f;
+  // How far the elbow is bent: the angle between the upper arm, shoulder to
+  // elbow, and the forearm, elbow to hand, 0 for a straight arm. Not a number
+  // when either segment is too short to have a direction.
+  float bend_degrees = 0.0f;
   // The hand's distance from the shoulder as a fraction of the arm's length,
   // shoulder to elbow plus elbow to hand: 1 for a straight arm.
   float extension = 0.0f;
@@ -160,6 +173,12 @@ struct NuiGuideTrace {
   // does not show it. No rule reads it: it is traced because a player leaning
   // through a game can hold an arm the way the gesture does.
   float lean_degrees = std::numeric_limits<float>::quiet_NaN();
+  // How far the line across the shoulders is turned from facing the sensor,
+  // seen from above, and how far the trunk leans to the side, in degrees: the
+  // two measures the console's gesture limits besides the arm's. Each is not a
+  // number when the frame does not show what it needs.
+  float facing_degrees = std::numeric_limits<float>::quiet_NaN();
+  float side_lean_degrees = std::numeric_limits<float>::quiet_NaN();
   // The left arm's trace, then the right arm's.
   std::array<NuiGuideArmTrace, 2> arms;
 };
@@ -177,7 +196,7 @@ bool ParseNuiGuideArmChoice(std::string_view value, NuiGuideArmChoice* choice);
 
 // The settings hold the gesture's thresholds. Their defaults are those of the
 // cvars that set them, nui_guide_angle_min, nui_guide_angle_max,
-// nui_guide_arm, nui_guide_rest_angle_max, nui_guide_hold_ms and
+// nui_guide_arm, nui_guide_rest_angle_max, nui_guide_hold_time_ms and
 // nui_guide_gap_ms, taken from the same constants.
 struct NuiGuideGestureSettings {
   // The arm's angle from straight down must lie in this band, ends included.
@@ -191,6 +210,14 @@ struct NuiGuideGestureSettings {
       static_cast<float>(xe::nui::kGuideRestAngleMaxDefault);
   // The pose must be held this long.
   uint64_t hold_us = uint64_t(xe::nui::kGuideHoldMsDefault) * 1000;
+  // The arm's elbow must be bent less than this, the line across the shoulders
+  // turned less than this from facing the sensor and the trunk leaning to the
+  // side less than this, all in degrees: the console's limits, according to
+  // MMagTech's notes. There are no cvars for them.
+  float max_bend_degrees = static_cast<float>(xe::nui::kGuideBendMaxDefault);
+  float max_facing_degrees =
+      static_cast<float>(xe::nui::kGuideFacingMaxDefault);
+  float max_lean_degrees = static_cast<float>(xe::nui::kGuideLeanMaxDefault);
   // A hold survives a stretch of missing or non-qualifying frames up to this
   // long.
   uint64_t gap_us = uint64_t(xe::nui::kGuideGapMsDefault) * 1000;
@@ -214,7 +241,8 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // Recognises the Kinect Guide gesture, the console's system gesture that opens
 // the guide over a Kinect title: the left arm held still, straight out to the
 // side and down at about 45 degrees, with the right arm hanging at the side,
-// for about a second. The settings say which arm may make it.
+// for the hold time (3 seconds by default, as on the console). The settings say
+// which arm may make it.
 //
 // The recogniser is fed one skeleton per call, in the order the frames arrive,
 // and keeps its state per tracking id so that two players cannot complete each
@@ -242,6 +270,11 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars();
 // A frame qualifies for an arm when all of these hold:
 // - The arm is in the band, and its shoulder, elbow and hand are tracked
 //   rather than inferred.
+// - The elbow is bent less than settings.max_bend_degrees.
+// - The body faces the sensor within settings.max_facing_degrees and leans to
+//   the side less than settings.max_lean_degrees. These three are the
+//   console's own limits, according to MMagTech's notes.
+// - No hold-back is in force (HoldBack).
 // - The arm is one that settings.arms allows.
 // - The other arm is not in the band itself, and it hangs at the side: its
 //   shoulder-to-hand angle from straight down is at most
@@ -316,7 +349,20 @@ class NuiGuideGesture {
   // was fed; an empty trace before the first one and after Reset.
   const NuiGuideTrace& last_trace() const { return last_trace_; }
 
-  // Forgets every tracking id's hold and re-arms both arms.
+  // Starts every hold over and holds the gesture back for duration_ms from
+  // now_us: until then no frame qualifies, whatever the pose. This is what the
+  // console does with message 0x2B001, according to MMagTech's notes on the
+  // console's own system software (xenia-edge, "The Guide gesture"); both
+  // Dance Central 3 and Kinect Adventures send it. A later call replaces an
+  // earlier one, as it does on the console, and a duration of 0 only starts
+  // the holds over. now_us is on the clock that Update's timestamps use.
+  void HoldBack(uint64_t now_us, uint32_t duration_ms);
+
+  // Returns the time the gesture is held back until, 0 when it is not. A frame
+  // counts once its timestamp has reached this.
+  uint64_t held_back_until_us() const { return held_back_until_us_; }
+
+  // Forgets every tracking id's hold, re-arms both arms and ends a hold-back.
   void Reset();
 
  private:
@@ -384,6 +430,7 @@ class NuiGuideGesture {
 
   NuiGuideGestureSettings settings_;
   std::array<SkeletonState, kSkeletonCapacity> skeletons_;
+  uint64_t held_back_until_us_ = 0;
   uint64_t update_count_ = 0;
   NuiGuideArm last_fired_arm_ = NuiGuideArm::kNone;
   NuiGuideTrace last_trace_;

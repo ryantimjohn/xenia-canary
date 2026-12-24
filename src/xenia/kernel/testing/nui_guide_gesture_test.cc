@@ -448,7 +448,190 @@ TEST_CASE("The side rule leaves the angle band alone", "[nui][guide_gesture]") {
 
 TEST_CASE("A bent arm does not fire", "[nui][guide_gesture]") {
   CHECK_FALSE(Fires(ArmOut(Side::kLeft, 45.0f, 0.0f, 0.8f)));
-  CHECK(Fires(ArmOut(Side::kLeft, 45.0f, 0.0f, 0.95f)));
+  CHECK(Fires(ArmOut(Side::kLeft, 45.0f, 0.0f, 0.97f)));
+}
+
+TEST_CASE("The elbow may be bent less than the settings allow",
+          "[nui][guide_gesture]") {
+  // With both segments of an arm the same length, a hand at reach times the
+  // arm's length bends the elbow by 2 acos(reach): 0.95 is 36.4 degrees and
+  // 0.96 is 32.5.
+  const TestSkeleton bent_too_far = ArmOut(Side::kLeft, 45.0f, 0.0f, 0.95f);
+  const TestSkeleton bent_a_little = ArmOut(Side::kLeft, 45.0f, 0.0f, 0.96f);
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, bent_too_far, 0);
+  CHECK(gesture.last_trace().arms[0].measurement.bend_degrees ==
+        Approx(36.4f).margin(0.1f));
+  CHECK(gesture.last_trace().arms[0].failed == kNuiGuideRuleBend);
+  Feed(gesture, bent_a_little, kFrameUs);
+  CHECK(gesture.last_trace().arms[0].measurement.bend_degrees ==
+        Approx(32.5f).margin(0.1f));
+  CHECK(gesture.last_trace().arms[0].failed == 0);
+
+  CHECK_FALSE(Fires(bent_too_far));
+  CHECK(Fires(bent_a_little));
+  // The limit is the settings'.
+  NuiGuideGestureSettings loose = DefaultSettings();
+  loose.max_bend_degrees = 40.0f;
+  CHECK(FiresWith(loose, bent_too_far));
+  NuiGuideGestureSettings tight = DefaultSettings();
+  tight.max_bend_degrees = 30.0f;
+  CHECK_FALSE(FiresWith(tight, bent_a_little));
+}
+
+// Turns the standing skeleton about the vertical through its hip centre, the
+// way a player turns away from the sensor, by degrees.
+static TestSkeleton TurnedAboutVertical(const TestSkeleton& skeleton,
+                                        float degrees) {
+  TestSkeleton turned = skeleton;
+  const NuiGuideVector hip = skeleton.joints[kHipCenter];
+  const float c = std::cos(Radians(degrees));
+  const float s = std::sin(Radians(degrees));
+  for (size_t i = 0; i < kNuiGuideJointCount; ++i) {
+    const NuiGuideVector v = Add(skeleton.joints[i], Scale(hip, -1.0f));
+    turned.joints[i] = Add(hip, {v.x * c + v.z * s, v.y, -v.x * s + v.z * c});
+  }
+  return turned;
+}
+
+TEST_CASE("The body must face the sensor within the settings' limit",
+          "[nui][guide_gesture]") {
+  const TestSkeleton facing = ArmOut(Side::kLeft, 45.0f);
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, facing, 0);
+  CHECK(gesture.last_trace().facing_degrees == Approx(0.0f).margin(0.01f));
+
+  // 25 degrees turned is within the console's 32, 40 degrees is not.
+  const TestSkeleton turned_25 = TurnedAboutVertical(facing, 25.0f);
+  Feed(gesture, turned_25, 0);
+  CHECK(gesture.last_trace().facing_degrees == Approx(25.0f).margin(0.1f));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleFacing) == 0);
+  CHECK(Fires(turned_25));
+
+  const TestSkeleton turned_40 = TurnedAboutVertical(facing, 40.0f);
+  Feed(gesture, turned_40, 0);
+  CHECK(gesture.last_trace().facing_degrees == Approx(40.0f).margin(0.1f));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleFacing) != 0);
+  CHECK_FALSE(Fires(turned_40));
+  // Either way round.
+  CHECK_FALSE(Fires(TurnedAboutVertical(facing, -40.0f)));
+  CHECK(Fires(TurnedAboutVertical(facing, -25.0f)));
+
+  // A player with the back to the sensor is as turned as can be.
+  CHECK_FALSE(Fires(TurnedAboutVertical(facing, 180.0f)));
+
+  NuiGuideGestureSettings loose = DefaultSettings();
+  loose.max_facing_degrees = 45.0f;
+  CHECK(FiresWith(loose, turned_40));
+}
+
+TEST_CASE("A sensor tipped down does not turn or lean the player",
+          "[nui][guide_gesture]") {
+  // The sensor looks down by 20 degrees, so gravity is no longer the camera's
+  // -y axis, and an upright player seen by it is tipped about the camera's x
+  // axis through the hip centre. They still face the sensor and stand upright.
+  const float tip = Radians(20.0f);
+  const NuiGuideVector gravity = {0.0f, -std::cos(tip), std::sin(tip)};
+  TestSkeleton skeleton = ArmOut(Side::kLeft, 45.0f);
+  const NuiGuideVector hip = skeleton.joints[kHipCenter];
+  for (NuiGuideVector& joint : skeleton.joints) {
+    const NuiGuideVector v = Add(joint, Scale(hip, -1.0f));
+    joint = Add(hip, {v.x, v.y * std::cos(tip) + v.z * std::sin(tip),
+                      -v.y * std::sin(tip) + v.z * std::cos(tip)});
+  }
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, skeleton, 0, kPlayerId, gravity);
+  CHECK(gesture.last_trace().facing_degrees == Approx(0.0f).margin(0.1f));
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(0.0f).margin(0.1f));
+  CHECK(gesture.last_trace().arms[0].failed == 0);
+}
+
+TEST_CASE("The trunk must lean to the side less than the settings allow",
+          "[nui][guide_gesture]") {
+  const TestSkeleton upright = ArmOut(Side::kLeft, 45.0f);
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, upright, 0);
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(0.0f).margin(0.01f));
+
+  // A roll of the whole picture is not a lean when gravity rolls with it, so
+  // the player is leaned by moving the shoulder centre sideways alone.
+  auto leaned = [&upright](float degrees) {
+    TestSkeleton skeleton = upright;
+    const NuiGuideVector hip = skeleton.joints[kHipCenter];
+    const float height = kShoulderHeight;
+    skeleton.joints[kShoulderCenter] = {
+        hip.x + height * std::sin(Radians(degrees)),
+        hip.y + height * std::cos(Radians(degrees)), hip.z};
+    return skeleton;
+  };
+  Feed(gesture, leaned(6.0f), 0);
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(6.0f).margin(0.1f));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleLean) == 0);
+  Feed(gesture, leaned(-6.0f), 0);
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(6.0f).margin(0.1f));
+  Feed(gesture, leaned(12.0f), 0);
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(12.0f).margin(0.1f));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleLean) != 0);
+  CHECK(FiresWith(DefaultSettings(), leaned(6.0f)));
+  CHECK_FALSE(FiresWith(DefaultSettings(), leaned(12.0f)));
+}
+
+TEST_CASE("Leaning forward or back is not a lean to the side",
+          "[nui][guide_gesture]") {
+  TestSkeleton skeleton = ArmOut(Side::kLeft, 45.0f);
+  const NuiGuideVector hip = skeleton.joints[kHipCenter];
+  // The shoulder centre 30 degrees ahead of the hip centre, towards the
+  // sensor (the player's front is -z).
+  skeleton.joints[kShoulderCenter] = {
+      hip.x, hip.y + kShoulderHeight * std::cos(Radians(30.0f)),
+      hip.z - kShoulderHeight * std::sin(Radians(30.0f))};
+  NuiGuideGesture gesture(DefaultSettings());
+  Feed(gesture, skeleton, 0);
+  CHECK(gesture.last_trace().side_lean_degrees == Approx(0.0f).margin(0.1f));
+  // The trace's plain lean does see it.
+  CHECK(gesture.last_trace().lean_degrees == Approx(30.0f).margin(0.1f));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleLean) == 0);
+}
+
+TEST_CASE(
+    "A frame that does not show the shoulders or the trunk fails the "
+    "body's rules",
+    "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  TestSkeleton no_shoulder = ArmOut(Side::kLeft, 45.0f);
+  no_shoulder.states[kShoulderRight] = kNotTracked;
+  Feed(gesture, no_shoulder, 0);
+  CHECK(std::isnan(gesture.last_trace().facing_degrees));
+  CHECK(std::isnan(gesture.last_trace().side_lean_degrees));
+
+  TestSkeleton no_hip = ArmOut(Side::kLeft, 45.0f);
+  no_hip.states[kHipCenter] = kNotTracked;
+  Feed(gesture, no_hip, kFrameUs);
+  CHECK(gesture.last_trace().facing_degrees == Approx(0.0f).margin(0.01f));
+  CHECK(std::isnan(gesture.last_trace().side_lean_degrees));
+  CHECK((gesture.last_trace().arms[0].failed & kNuiGuideRuleLean) != 0);
+  CHECK_FALSE(Fires(no_hip));
+}
+
+TEST_CASE("The default hold is the console's three seconds",
+          "[nui][guide_gesture]") {
+  // The settings' own defaults, not the test's. MMagTech's notes: 3 seconds.
+  const NuiGuideGestureSettings defaults;
+  CHECK(defaults.hold_us == 3000000);
+  CHECK(defaults.max_bend_degrees == 35.0f);
+  CHECK(defaults.max_facing_degrees == 32.0f);
+  CHECK(defaults.max_lean_degrees == 9.0f);
+
+  NuiGuideGesture gesture(defaults);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), 0, 5000000);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(fire_times[0] >= 3000000);
+  CHECK(fire_times[0] < 3000000 + kFrameUs);
+  // Two seconds are not enough: a move that holds an arm out that long does
+  // not open the guide.
+  NuiGuideGesture short_hold(defaults);
+  CHECK(FireTimes(short_hold, ArmOut(Side::kLeft, 45.0f), 0, 2900000).empty());
 }
 
 TEST_CASE("A gap longer than the tolerance resets the hold",
@@ -1107,6 +1290,98 @@ TEST_CASE("A timestamp that goes backwards starts a new hold",
   CHECK(FiredOnTime(fire_times[0], kRestartUs));
 }
 
+// MMagTech's notes on the console's own gesture say that message 0x2B001 starts
+// every hold over and holds the gesture back for the milliseconds it names; the
+// tests below check what HoldBack does with that.
+
+TEST_CASE("A hold-back keeps the gesture from counting for the time it names",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  constexpr uint64_t kHoldBackUs = 2500000;
+  gesture.HoldBack(0, 2500);
+  CHECK(gesture.held_back_until_us() == kHoldBackUs);
+
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, held, 0, kHoldBackUs + 3 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  // The hold starts on the first frame the hold-back no longer covers.
+  const uint64_t first_counted_us =
+      (kHoldBackUs + kFrameUs - 1) / kFrameUs * kFrameUs;
+  CHECK(FiredOnTime(fire_times[0], first_counted_us));
+}
+
+TEST_CASE("A frame inside a hold-back names the hold-back in its trace",
+          "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 1000);
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  Feed(gesture, held, 500000);
+  const NuiGuideArmTrace& inside = gesture.last_trace().arms[0];
+  CHECK((inside.failed & kNuiGuideRuleHeldBack) != 0);
+  CHECK_FALSE(inside.holding);
+  // The arm is in the band all the same: only the time is held back.
+  CHECK(inside.in_band);
+
+  Feed(gesture, held, 1000000);
+  const NuiGuideArmTrace& after = gesture.last_trace().arms[0];
+  CHECK((after.failed & kNuiGuideRuleHeldBack) == 0);
+  CHECK(after.holding);
+}
+
+TEST_CASE("A hold-back starts a hold under way over", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  // Three quarters of the hold go by, then the title asks for 0 ms: the hold
+  // is lost, though nothing is held back.
+  constexpr uint64_t kRestartUs = kHoldUs * 3 / 4;
+  for (uint64_t t = 0; t < kRestartUs; t += kFrameUs) {
+    CHECK_FALSE(Feed(gesture, held, t));
+  }
+  gesture.HoldBack(kRestartUs, 0);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, held, kRestartUs, kRestartUs + 2 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], kRestartUs));
+}
+
+TEST_CASE("A hold-back ends every skeleton's hold", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  const TestSkeleton held = ArmOut(Side::kLeft, 45.0f);
+  for (uint64_t t = 0; t < kHoldUs / 2; t += kFrameUs) {
+    Feed(gesture, held, t, kPlayerId);
+    Feed(gesture, held, t, kOtherPlayerId);
+  }
+  gesture.HoldBack(kHoldUs / 2, 1000);
+  // Both players start again once the hold-back is over.
+  constexpr uint64_t kEndUs = kHoldUs / 2 + 1000000;
+  for (uint32_t id : {kPlayerId, kOtherPlayerId}) {
+    NuiGuideGesture probe = gesture;
+    const std::vector<uint64_t> fire_times =
+        FireTimes(probe, held, kHoldUs / 2, kEndUs + 2 * kHoldUs, id);
+    REQUIRE(fire_times.size() == 1);
+    CHECK(fire_times[0] >= kEndUs + kHoldUs);
+  }
+}
+
+TEST_CASE("A later hold-back replaces an earlier one", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 5000);
+  gesture.HoldBack(1000000, 500);
+  CHECK(gesture.held_back_until_us() == 1500000);
+}
+
+TEST_CASE("Reset ends a hold-back", "[nui][guide_gesture]") {
+  NuiGuideGesture gesture(DefaultSettings());
+  gesture.HoldBack(0, 60000);
+  gesture.Reset();
+  CHECK(gesture.held_back_until_us() == 0);
+  const std::vector<uint64_t> fire_times =
+      FireTimes(gesture, ArmOut(Side::kLeft, 45.0f), 0, 3 * kHoldUs);
+  REQUIRE(fire_times.size() == 1);
+  CHECK(FiredOnTime(fire_times[0], 0));
+}
+
 TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
   CHECK(FormatNuiGuideRules(0) == "none");
   CHECK(FormatNuiGuideRules(kNuiGuideRuleAngle) == "angle");
@@ -1120,6 +1395,11 @@ TEST_CASE("The rules' names are listed in order", "[nui][guide_gesture]") {
                             kNuiGuideRuleOtherArmAtRest |
                             kNuiGuideRuleArmStill) ==
         "arm,other-arm-at-rest,arm-still,hip-still");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleHeldBack | kNuiGuideRuleHipStill) ==
+        "hip-still,held-back");
+  CHECK(FormatNuiGuideRules(kNuiGuideRuleLean | kNuiGuideRuleBend |
+                            kNuiGuideRuleFacing | kNuiGuideRuleSeen) ==
+        "seen,bend,facing,lean");
 }
 
 TEST_CASE("The trace reports the numbers the rules read",
@@ -1184,7 +1464,7 @@ TEST_CASE("The trace names the rules a frame breaks", "[nui][guide_gesture]") {
   CHECK(left_failed(ArmOut(Side::kLeft, 45.0f)) == 0);
   CHECK(left_failed(ArmOut(Side::kLeft, 70.0f)) == kNuiGuideRuleAngle);
   CHECK(left_failed(ArmOut(Side::kLeft, 45.0f, 0.0f, 0.8f)) ==
-        kNuiGuideRuleExtension);
+        (kNuiGuideRuleExtension | kNuiGuideRuleBend));
   CHECK(left_failed(ArmOut(Side::kLeft, 45.0f, 90.0f)) ==
         kNuiGuideRuleSideways);
 

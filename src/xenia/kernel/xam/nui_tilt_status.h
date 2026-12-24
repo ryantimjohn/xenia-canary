@@ -183,7 +183,11 @@ struct NuiRememberedFloor {
   // millimetres, where the HUD skeleton frame carries metres. All zeros
   // until the title has remembered a floor.
   std::array<float, 4> plane = {};
-  // The export's third argument, whose meaning is not known.
+  // The export's third argument. It is "reset", according to MMagTech's notes
+  // on the console's own software: it clears the tilt status's "floor
+  // forgotten" bit (0x10), which the console sets at every sensor start.
+  // Nothing here acts on it; see "What the console does with the floor" in
+  // docs/nui.md.
   uint32_t flag = 0;
   // The accelerometer legs the block would have carried at that moment, or
   // nothing when the sensor's angle could not be read then.

@@ -75,7 +75,12 @@ DEFINE_int32(nui_guide_angle_max, xe::nui::kGuideAngleMaxDefault,
              "degrees from straight down.",
              "Kinect");
 
-DEFINE_int32(nui_guide_hold_ms, xe::nui::kGuideHoldMsDefault,
+// This was nui_guide_hold_ms until the default changed from 1000 to the
+// console's 3000: xenia writes every cvar to the config file, so a config made
+// by an earlier version holds nui_guide_hold_ms = 1000 as if somebody had
+// chosen it, and would have kept the old hold time. A new name has no such
+// entry.
+DEFINE_int32(nui_guide_hold_time_ms, xe::nui::kGuideHoldMsDefault,
              "The Kinect Guide gesture must be held for this many "
              "milliseconds.",
              "Kinect");

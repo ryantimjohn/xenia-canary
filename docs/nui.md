@@ -307,7 +307,7 @@ separate verification.
 ### The Kinect Guide
 
 Hold the left arm straight out to the side and down about 45 degrees, with the
-right arm hanging at the side, and stay still for about a second. xam recognises
+right arm hanging at the side, and stay still for three seconds. xam recognises
 this in the skeleton frames received through 0x2B002. The title teaches it on
 its guide-gesture tutorial page.
 
@@ -319,12 +319,18 @@ its guide-gesture tutorial page.
 * Extend the hand at least 0.9 of the arm's length from the shoulder, point
   within 60 degrees of the body's outward axis, and have tracked shoulder, elbow
   and hand joints rather than inferred ones.
+* Bend the elbow less than 35 degrees (the angle between upper arm and
+  forearm), with the body turned less than 32 degrees from facing the sensor
+  (seen from above, from the line across the shoulders) and the trunk leaning
+  less than 9 degrees to the side. These three are the console's own limits,
+  according to MMagTech's notes (below).
+* Not be held back: message 0x2B001 holds the gesture back for the time it names.
 * Have the other arm outside the band and at most 20 degrees from down, with its
   hand below the hip centre.
 * Turn at most 10 degrees from its starting direction while the hip centre moves
   at most 0.15 m from its starting position during the hold.
 
-The pose must last 1000 ms. A gap longer than 200 ms breaks the hold. After
+The pose must last 3000 ms. A gap longer than 200 ms breaks the hold. After
 completion, the arm must be seen out of the band for longer than the gap
 tolerance before it can fire again; lost tracking or a stalled feed does not
 rearm it. Direction, rather than hand position, measures stillness because
@@ -347,24 +353,80 @@ setting and were also stopped by hip motion.
 | `nui_guide_angle_min` | `30` | Minimum angle from down, in degrees. |
 | `nui_guide_angle_max` | `60` | Maximum angle from down, in degrees. |
 | `nui_guide_rest_angle_max` | `20` | Maximum other-arm angle from down, in degrees. |
-| `nui_guide_hold_ms` | `1000` | Required hold duration. |
+| `nui_guide_hold_time_ms` | `3000` | Required hold duration. Named `nui_guide_hold_ms` until the default became 3000; a config file from before still holds that name with 1000, which is now ignored (xenia writes every cvar to the config file, so the old entry would otherwise have kept the one-second hold). |
 | `nui_guide_gap_ms` | `200` | Gap tolerance; values below 50 count as 50. |
 
 All are in the Kinect category. Extension, heading and stillness limits are the
 `NuiGuideGesture` constants `kMinimumExtension`, `kMinimumSidewaysFraction`,
-`kMaximumArmTurnDegrees` and `kMaximumHipMovement`.
+`kMaximumArmTurnDegrees` and `kMaximumHipMovement`. The elbow, facing and lean
+limits are in `NuiGuideGestureSettings` (`max_bend_degrees`,
+`max_facing_degrees`, `max_lean_degrees`, defaults in `nui_guide_defaults.h`)
+and have no cvar.
+
+**Hold time and the console's limits.** The first version of the recogniser held
+for about a second because its task said so (commit 731e7093b); nothing was
+measured for that number. What the git history does record is why the other rules
+exist: with that hold and only the band, poses caught for a second in the middle
+of River Rush opened the guide by accident (five times in one session, twice in
+another), and the resting other arm, the still arm and the still hip were added
+to stop that (04b903448, b7158b682). The hold time was left alone then ("the
+band and the hold time do not tell the two apart"). The console holds the
+gesture for 3 seconds and looks at the elbow, the way the body faces the sensor
+and the lean, according to MMagTech's notes on the console's own software
+(xenia-edge, "The Guide gesture", read from xam 17559; the limits are set at
+0x81809558, the hold time at 0x81AD21A4). Our own runs have not confirmed those
+numbers, and a console's posture rules differ in their form from ours (the
+console smooths the hands and shoulders over frames and measures the arm in the
+body's own planes). Three seconds is the number that matters most: a pose a
+dancer passes through for a second or two no longer opens the guide, however
+the other rules judge it. The stillness rules stay, because they only make
+accidental holds rarer.
+
+**What the replays showed (2026-12-24).** Dance Central 3, Y.M.C.A. from the menus to
+the score screen with the recorded dancer, twice, with the hold at 1000 ms
+(the old default) and the new rules logged: the left arm was in the band on 106 and
+110 frames of about 10,000, never for more than 10 frames in a row (0.33 s), and no
+hold started, so that dance could not have paused the game before either. No log
+of about 240 earlier Dance Central 3 and Kinect Adventures runs (replays and John's live song) shows the guide opening. Other
+songs' moves were not tried. Kinect Adventures with the October recording of
+deliberate gestures: with the 3 s hold the first gesture completes at 3.0 s; the
+later close and re-open gestures, held about 2.5 s in that recording, no longer
+count (`--nui_guide_hold_time_ms=1000` gives the old behaviour back). On the frames where a
+hold started, the elbow was bent at most 18 degrees, the shoulders turned at most
+20 and the trunk leaned at most 6 to the side, inside the console's 35, 32 and 9.
+
+What the console does and we do not: it forgives one lost frame, where we forgive
+200 ms; it lets nothing count for 1.5 seconds after a completion, where our arm
+has to leave the band first; and it uses wider limits for seated tracking, which
+we do not tell apart.
 
 With `--nui_log_messages=true --log_level=3`, `NUI: guide trace` lines report
 each arm that is in the band or whose hold changes. Fields are: HUD frame
 number, tracking id, arm, angle, extension, sideways cosine, other-arm angle,
-other-hand height above the hip, trunk lean, arm rotation, hip movement and held
+other-hand height above the hip, trunk lean, arm rotation, hip movement, elbow
+bend, the turn from facing the sensor, the lean to the side and held
 milliseconds. Unavailable values are `nan`; lean is diagnostic only. `fails`
 names broken rules (`seen`, `angle`, `extension`, `sideways`, `tracked`, `arm`,
 `other-arm-out-of-band`, `other-arm-at-rest`, `other-hand-lowered`, `arm-still`,
-`hip-still`) or `none`. Hold events are `hold started`, `hold broken`,
-`completed` and `disarmed`. A successful hold reaches `held 1000 ms`; a few
+`hip-still`, `held-back`, `bend`, `facing`, `lean`) or `none`. Hold events are `hold started`, `hold broken`,
+`completed` and `disarmed`. A successful hold reaches `held 3000 ms`; a few
 failing frames within the gap tolerance are allowed. These frame numbers also
 appear in `HUD skeleton frame` and `play frame` lines.
+
+**Message 0x2B001 holds the gesture back.** The console starts every hold of the
+gesture over when a title sends 0x2B001 and holds the gesture back for the
+milliseconds the message names, according to MMagTech's notes on the console's
+own software (xenia-edge, "The Guide gesture", read from xam 17559 at
+0x816AC460 and 0x81809708; the notes call the call `XNuiDelayUI`). Our own runs
+cannot confirm it. `NuiState::HandleCameraKeepAlive`, which has always recorded
+the message as a keep-alive request, now also calls `NuiGuideGesture::HoldBack`:
+holds under way end, and until the time is over no frame qualifies, whatever
+the pose (the trace names the rule `held-back`). A later message replaces an
+earlier one, and a time of 0 only starts the holds over. Kinect Adventures
+sends it many times, with 120000 ms at start-up among its values (see the
+message table). **Dance Central 3 sent none in the replays logged with
+`nui_log_messages`** (a whole song of Y.M.C.A., 6,784 skeleton frames): its
+effect there, if it has one on a console, is unknown.
 
 Opening records the player's tracking id for `XamNuiHudGetEngagedTrackingID`,
 broadcasts `kXNotificationSystemNUIPause` (0x0006001A) with 1, and logs `NUI:
@@ -723,7 +785,7 @@ tracked skeleton to one of its two player feeds (see "The engagement chain").
 
 | id | direction / call | buffer | meaning | xenia |
 |---|---|---|---|---|
-| 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without |
+| 0x2B001 | `XMsgSystemProcessCall(0xFE, id, &ms, 4)` from the title (wrapper 0x831aef60) | `u32 timeout_ms` | keep the camera awake for `timeout_ms`; 0 releases it. Call sites use 120000 (startup, 0x82a55bf4), 60000 (0x82a6019c), 30000 (0x82b5d214), a value from a settings table (0x82a574a8) and 0 (release, e.g. 0x82b05540). The result is never used by this title. | `NuiState::HandleCameraKeepAlive`: `X_E_SUCCESS` with a sensor, `X_E_DEVICE_NOT_CONNECTED` without. It also holds the Kinect Guide gesture back for `timeout_ms` and starts every hold over (`NuiGuideGesture::HoldBack`), see "The Kinect Guide" |
 | 0x2B002 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aef98, sent from 0x82d35a40) | 2784 bytes (0xAE0): `+0 u64 5`, `+8 u64 11775`, `+16..+48` floor clip plane and normal-to-gravity (two Vector4), `+48..+2736` six 448-byte `NUI_SKELETON_DATA`, `+2736 u64` timestamp, the skeleton frame's `liTimeStamp` (copied from `NUI_SKELETON_FRAME+0` at 0x82d3599c): the depth frame's stamp from request code 5, on xenia the guest's uptime in milliseconds; `+2744 u32` 0 in every frame sampled on replays, so not the frame number, `+2748` depth texture `pBits`, `+2752` its pitch, `+2756` player-index texture `pBits`, `+2760` its pitch | hands the Kinect guide/HUD the latest skeleton frame plus the two locked textures it can draw a silhouette from; sent from the frame-processing path (0x82d23610) only once frames flow and the runtime's HUD flag is set. The runtime treats a return of **0x8301000B** as "HUD engaged" (`g+96 = 1`, 0x82d35ad8) and anything else as not engaged. | `NuiState::HandleHudSkeletonFrame` parses it as `NuiMsg2B002` (`nui_messages.h`: `X_NUI_VECTOR4` 16 bytes, `X_NUI_SKELETON_DATA` 448, the message 2784, every offset `static_assert`ed), keeps the six tracking states and ids for the log and the overlay, feeds the tracked skeletons to the Kinect Guide's gesture recogniser, and returns **`X_E_SUCCESS`**, or, while the Kinect Guide is up and the frame holds the player who opened it, **0x8301000B** with that player's id written to `+2764` and 0 to `+2768` (see "The engagement chain" and "The Kinect Guide") |
 | 0x2B003 | `XMsgInProcessCall(0xFE, id, buf, 0)` (wrapper 0x831aefb0, sent from 0x82d359f0 during init) | 24 bytes `{u64 version_major = 5, u64 version_build = 11775, u32 NuiInitialize flags, u32 0}` | registers the runtime version and init flags with xam (HUD init) | `NuiState::HandleHudInitialize` stores them; `XamNuiHudGetVersions` / `XamNuiHudGetInitializeFlags` read them back. It also turns on the GPU read-back the tracker needs (see "GPU read-back") |
 | 0x2B004 | `XMsgInProcessCall(0xFE, id, 0, 0)` (wrapper 0x831aefc8, from the shutdown path 0x82d22868) | none | NUI shut down / release | `NuiState::HandleCameraRelease` |
@@ -735,7 +797,7 @@ tracked skeleton to one of its two player feeds (see "The engagement chain").
 | 0x2C003, 0x2C004 | `XMsgSystemProcessCall` (0x831b31f0, 0x831b3238) | 24 bytes `{u32, u32, u32, u32, u64}` | identity | unhandled |
 | 0x2C005 | `XMsgSystemProcessCall` (0x831b3280) | 12 bytes `{u32, u32, u32}` | identity | unhandled |
 | 0x2C009 | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32c0, sent from 0x82d35948 at the end of the identity init) | `{u32 callback}` (0x82d31f18 in this title) | registers the identity event callback; **its result is the identity init's result**, so it must return `S_OK` for `NuiInitialize` to succeed | `NuiState::HandleIdentityRegisterCallback` stores the callback and returns `X_E_SUCCESS`; nothing calls it back yet |
-| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | registers an identity feature/classifier | `NuiState::HandleIdentityRegisterFeature` logs the name and returns `X_E_SUCCESS` |
+| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | a setting by name (operation 2): `u32 2`, then a flags word (`KXA0` in Dance Central 3), `u64` parameter 0x0101, the name's pointer and size (terminator counted in), the answer's buffer and the pointer to its capacity word. The layout is MMagTech's, from xam 17559 (0x8180DB88): xenia first took the message for a registration of "features" | `NuiState::HandleIdentityRegisterFeature` follows the console, according to MMagTech's notes: it checks the name ("Nui", at most 0x13 bytes with its end mark) and the buffer (`E_INVALIDARG` otherwise), empties the buffer for its whole capacity, answers `NuiV1FaceLoRes`, `NuiV1FaceHiRes`, `NuiV1UpFaceLoRes`, `NuiV1UpFaceHiRes` and `NuiIdCfgVer` with the console's texts (`nui_identity_settings.h`), `0x8007007A` when a text and its end mark do not fit and `0x80151802` for every other name, with the buffer left empty. The capacity word is left as it was. Other operations are accepted as before. |
 | 0x2C00D | `XMsgInProcessCall` (0x831b3348) | 32 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity | unhandled |
 
 xam routes the 0x2Bxxx and 0x2Cxxx ranges and 0x2A005-0x2A008 to
@@ -748,7 +810,9 @@ its dump, only under `nui_log_messages`.
 
 | export | signature (from the call sites) | behaviour |
 |---|---|---|
-| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The title only looks at bits 0x2 and 0x4 of `status` (see "`X_NUI_DEVICE_STATUS`"), which xenia never sets, so the call can land before or after the sensor becomes ready with the same outcome. |
+| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 3` (present and ready) and `X_ERROR_SUCCESS` with a sensor, 1 while the backend still starts the sensor, and `0xC0050006` with flags 0 and each part's status 0xC000009D without; see "`X_NUI_DEVICE_STATUS`". Before 2026-12-24 xenia said 1 for a ready sensor; the title only looks at bits 0x2 and 0x4 of `status`, which xenia then never set, so the call could land before or after the sensor became ready with the same outcome. |
+| `XamNuiGetDeviceSerialNumber(char* buffer, uint32_t size)` | Dance Central 3 calls it in every run (373307D9, from 0x82CE84FC); it was an undefined call before | twelve `'0'` characters and an end mark, for every sensor, never the sensor's real number (a real one would let a title tell one person's Kinect from another's). Buffer of at least 13 bytes: the text and 0x10000000; a smaller one: an empty string and 0; no sensor: 0xD000009D, nothing written; a null or unwritable buffer: `E_INVALIDARG`. All of it is MMagTech's, from xam 17559 (0x817F99A0); our runs have not confirmed what a console answers. |
+| `XamNuiGetFanRate(uint8_t* rate)` | Dance Central 3 looks it up by ordinal (0x8E1, `GetProcAddressByOrdinal`) when it starts, and used to be told it was not implemented | writes nothing, as the console does when it cannot read the sensor's fan (property 0x838, 0x816F9BF0 in MMagTech's notes). |
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see "Title startup sequence" | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header). Every failure is `X_ERROR_FILE_NOT_FOUND`: a missing root name or path, a root that is already in use, a path that does not resolve, a directory, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a copy that could not be staged, or a file that is not a mountable package (`xeXamContentOpenFile` in `xam_content.cc`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, logs it under `nui_log_messages` without keeping it, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
@@ -822,6 +886,14 @@ Troubleshooter once that is closed. xenia answers each with a message box, which
 A or B on a controller closes. The title goes on behind the first and stands
 still behind the second, because that call comes from its main thread.
 
+Two more calls of MMagTech's list are left undefined on purpose:
+`XamNuiGetTrueColorInfo` (ordinal 0x8DF) and `XamFitnessInitialize` (0x4CC),
+which Dance Central 3 also looks up by ordinal and is told are not implemented.
+His code does not say what the console answers; his notes only say that Dance
+Central 2 and 3 are told fitness is not available (in the log, `XamFitnessInitialize:
+0x80004001`), and a guess would give a title an empty body profile with a
+weight of 0.
+
 ### `X_NUI_DEVICE_STATUS`
 
 The 24-byte block `XamNuiGetDeviceStatus` fills
@@ -838,6 +910,23 @@ receive the NTSTATUS of xam's camera (`PsCamDeviceRequest`) and microphone-array
 (`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active, and
 one branch ors it with 0x40 or 0x44. The meaning of `unk0`, `unk4`, `unk5` and
 of the status bits other than 0x2/0x4 is unknown.
+
+**What the console answers.** According to MMagTech's notes on the console's own
+software (xenia-edge, "Is the Kinect there?", read from xam 17559 at 0x817FC990,
+0x817FC750 and 0x817F9988), the four words of the block (the code and the
+struct in `nui_abi.h` have four, 0x10 bytes) are the status of the camera, of
+the motor and of the microphones, then the flags. A sensor that is ready gives 0
+for each part and flags **3**: bit 0x1 is "present" and bit 0x2 "ready", and
+"ready" on its own is 2. A sensor that is still starting gives flags 1. An absent
+one gives 0xC000009D for each part and flags 0. Titles that read the flags take
+the sensor as connected only with both bits. xenia now answers so by the
+backend's state (`NuiDeviceState`, `NuiState::GetDeviceState`): ready, starting
+(`NuiSystem::DeviceStatus::kInitializing`) or absent, which includes a sensor the
+user has hidden. The answer of the call itself was not changed. The notes also
+describe the Troubleshooter that opens when a title starts its Kinect code
+(message 0x2B003) and flag 1 is missing or 0x4 or 0x40 is set; xenia does not do
+that.
+
 
 ### The tilt status word
 
@@ -1034,7 +1123,59 @@ the tail would go on describing the old place until the tracker fitted a floor
 again: the driver would aim for a floor at the old height and the frame path
 would publish a floor where there is none. A console may make the driver search
 again after such a move using `status_flags & 0x10` at +0x2C **[inference]**;
-xenia does not detect that move.
+xenia does not detect that move. MMagTech's notes say what that bit is on the
+console; see "What the console does with the floor", next.
+
+#### What the console does with the floor
+
+All of this is from MMagTech's notes on the console's own software (xenia-edge,
+`kinect-console.md`, "Tilt motor and floor", read from xam 17559 and from the
+Kinect library in Fruit Ninja Kinect, 58410B79), with the addresses he names.
+Our own runs have not confirmed any of it, and the code was **not** changed for
+it, because a title that sees one of these bits can aim the motor differently
+and John's sensor is a real one that moves.
+
+* **"Floor forgotten" is bit 0x10 of the tilt status** (`status_flags`, +0x2C of
+  the block above: 0x816FAA60, 0x816FA5E8, 0x816FA618). It is **set at every
+  sensor start** (0x817FABA8) and cleared only when a title remembers a floor
+  with the "reset" argument. This confirms the reading above, that bit 0x10 makes
+  the title's driver search again, and says what sets it: the console, whenever
+  the sensor starts. xenia never sets it.
+* **Starting the sensor empties the remembered floor**, and the gravity kept with
+  it, so a floor from an earlier game is gone (0x816FA5E8). xenia keeps the floor
+  only for the title that remembered it, and empties it when the title ends
+  (`NuiState::ResetRuntime`).
+* **`XamNuiCameraRememberFloor`'s third argument is "reset".** That is the `flag`
+  above, 1 on the first call of a title and 0 on every later one on a replay,
+  of which the meaning was unknown. It is what clears bit 0x10.
+* **A title that sees the bit may tilt all the way down to look for the floor
+  again** (58410B79 at 0x821D10C0). Setting it here would make a title that sees
+  it move the real motor, which is why it is left alone.
+* **A motor event sets it too**, by bit 0x2 of what the motor reports, and wipes the
+  floor. What that event is on a 1414 is not known (the notes leave it out).
+* **Stopping the motor sends the title's own tilt code message 0x2B009**
+  (0x816FA520). Like 0x2B005 ("find the angle", 0x816FA3B8), 0x2B00A (0x816FA418)
+  and 0x2B00B (0x816FA338), it is a request xam makes of the title's tilt code
+  through the callback registered with `XamNuiCameraTiltSetCallback` (the
+  "xam → title" row of the message table), and the title's code does the work
+  and reports back. xenia has no controller that sends 0x2B009 on a stop, and
+  none was added.
+* **What a title is told with a floor remembered:** the accelerometer, the
+  filtered and the gravity readings are turned by the rotation that carries the
+  gravity kept with the floor onto the floor's normal, scaled to 819 for a g and
+  cut to whole numbers; 58410B79 aims the sensor again when the angle it works
+  out from them differs from the floor it saw by more than 2 degrees (0x816FAA60,
+  0x816FA478). With no floor the readings go through as they are. This is the
+  rotation the tail above lets the title apply itself.
+* **What is sent to the motor** is the angle the title asks for, less an offset
+  that xam works out from the same two directions; the offset is in radians but is
+  subtracted from degrees, so it only decides whether truncation drops one degree
+  (0x816FA0D0).
+* **Reading the motor:** the console reads it about every 15 ms and gives titles
+  the newest reading and two averages (kernel 0x80156454 and 0x801578F0, from
+  Kixenia's notes by davicarlos, CC BY 4.0, which MMagTech cites).
+* **Bit 0x4 of the motor state** is set for every motor code except stopped and
+  moving; on a 1414 it is "probably" the motor at its limit, a guess (0x816FAEB8).
 
 #### The block's second consumer: the skeleton frame's gravity vector
 
@@ -1678,8 +1819,12 @@ parameter is then posted as an internal event (0x82aaa8fc..0x82aaaa28). So bit
 0x4 means "the sensor needs attention"; xenia only ever sends 1 or 0.
 `kXNotificationSystemNUIPause` (0x0006001A) is handled at 0x82aaa9c4 and
 `kXNotificationSystemAvatarChanged` (0x00040017) at 0x82aaa924. xenia broadcasts
-the hardware notification with 1 (ready) or 0 when the backend's status changes;
-nothing in the title waits for it before initialising NUI (that is gated on
+the hardware notification, since 2026-12-24 with the same flags
+`XamNuiGetDeviceStatus` gives: 3 when the sensor is ready, 1 while the backend
+starts it and 0 when it is not there. (Before, it sent 1 for ready and 0 for the
+rest.) The console does the same, according to MMagTech's notes (xam 17559,
+0x817F96A8 and 0x817FBB68), apart from sending 0 only about three seconds after
+it loses the sensor, and sending the notice once at the start of every title. Nothing in the title waits for it before initialising NUI (that is gated on
 `NuiInitialize`, above).
 
 ### The engagement chain: from a tracked skeleton to an engaged player
@@ -1927,14 +2072,20 @@ tracker reports no player at all.
    `(0, 255)`? Gesture-driven opening and closing already work, but this export
    is still a stub.
 3. **Unmeasured tilt fields.** What do message 0x2B00A's three floats, reported
-   statuses 3/5/6/7, tilt-block `status_flags & 4` and `& 8`, and floor flag bit
-   0 mean on a console? A capture could also confirm the accelerometer axis
+   statuses 3/5/6/7 and tilt-block `status_flags & 4` and `& 8` mean on a
+   console? (MMagTech's notes answer two of the older questions: floor flag bit 0,
+   the third argument of `XamNuiCameraRememberFloor`, is "reset", and `& 0x10`
+   is "floor forgotten", set at every sensor start; see "What the console does
+   with the floor". Neither is confirmed by us.) A capture could also confirm the accelerometer axis
    assignment, tail layout and handling of an unreachable target or a moved
    stand.
 4. **Colour and identity.** Must the colour ring be fed for progress, or is
-   depth sufficient? What do 0x2C00C, 0x2A005-0x2A008 and 0x2C009 do beyond
-   their present success answers, particularly the cached biometric stamp from
-   0x2A008 and the callback registered at 0x82d31f18?
+   depth sufficient? What do 0x2A005-0x2A008 and 0x2C009 do beyond their
+   present success answers, particularly the cached biometric stamp from 0x2A008
+   and the callback registered at 0x82d31f18? (0x2C00C operation 2 is answered
+   as MMagTech's notes say the console does, but nothing of ours has confirmed
+   it; operations 0 and 1, which the notes say copy what the identity data
+   store gave back, are still only accepted.)
 5. **One-bit resolves.** Does hardware include a partly covered block row in the
    FGDataHi case above? Which three textures does the tracker lock, and are any
    among its 22 one-bit masks? If none are, GPU-packed one-bit destinations may

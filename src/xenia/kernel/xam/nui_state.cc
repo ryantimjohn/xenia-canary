@@ -16,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <span>
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -24,6 +25,7 @@
 #include "xenia/kernel/util/guest_range.h"
 #include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_guide_frame.h"
+#include "xenia/kernel/xam/nui_identity_settings.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xam/nui_player_mask.h"
 #include "xenia/kernel/xam/nui_tracking_observer.h"
@@ -108,7 +110,8 @@ void LogGuideTrace(uint64_t frame_number, const NuiGuideTrace& trace) {
     XELOGD(
         "NUI: guide trace frame {}: id {} {} arm: angle {:.1f} extension "
         "{:.2f} sideways {:.2f} other arm {:.1f} other hand {:.3f} lean {:.1f} "
-        "arm turned {:.1f} hip moved {:.3f} held {} ms; fails {}{}",
+        "arm turned {:.1f} hip moved {:.3f} bend {:.1f} facing {:.1f} "
+        "side lean {:.1f} held {} ms; fails {}{}",
         frame_number, trace.tracking_id,
         GuideArmName(i == 0 ? NuiGuideArm::kLeft : NuiGuideArm::kRight),
         ShownOrNan(measurement.seen, measurement.angle_degrees),
@@ -117,6 +120,8 @@ void LogGuideTrace(uint64_t frame_number, const NuiGuideTrace& trace) {
         ShownOrNan(measurement.other_arm_seen, measurement.other_angle_degrees),
         ShownOrNan(measurement.other_hand_seen, measurement.other_hand_height),
         trace.lean_degrees, arm.arm_turned_degrees, arm.hip_moved,
+        ShownOrNan(measurement.seen, measurement.bend_degrees),
+        trace.facing_degrees, trace.side_lean_degrees,
         arm.holding ? arm.held_us / 1000 : 0, FormatNuiGuideRules(arm.failed),
         events);
   }
@@ -260,8 +265,24 @@ bool NuiState::IsDevicePresent() const {
   return (retail_flags & X_RETAIL_FLAGS::KinectDisabled) == 0;
 }
 
+NuiDeviceState NuiState::GetDeviceState() const {
+  if (IsDevicePresent()) {
+    return NuiDeviceState::kReady;
+  }
+  // A sensor that is still starting is there and not ready, unless the user has
+  // hidden it.
+  auto* system = nui_system();
+  if (system &&
+      system->device_status() ==
+          xe::nui::NuiSystem::DeviceStatus::kInitializing &&
+      !force_off_.load(std::memory_order_relaxed)) {
+    return NuiDeviceState::kStarting;
+  }
+  return NuiDeviceState::kAbsent;
+}
+
 void NuiState::FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const {
-  FillNuiDeviceStatus(out, IsDevicePresent());
+  FillNuiDeviceStatus(out, GetDeviceState());
 }
 
 X_RESULT NuiState::GetTiltDegrees(int32_t* out_degrees) {
@@ -323,10 +344,22 @@ void NuiState::OnDeviceStatusChanged(xe::nui::NuiSystem::DeviceStatus status) {
     // title reading it while handling the notification sees the new value.
     MarkKinectInitialized();
   }
+  // Notice 0x60019 carries the same flags that XamNuiGetDeviceStatus gives: 3
+  // when ready, 1 while the sensor starts and 0 when it is not there, according
+  // to MMagTech's notes on the console's own software (xenia-edge, from xam
+  // 17559: 0x817F96A8 and 0x817FBB68). The console waits about three seconds
+  // before it says 0 for a lost sensor; here it is said at once.
+  NuiDeviceState state = NuiDeviceState::kAbsent;
+  if (ready) {
+    state = NuiDeviceState::kReady;
+  } else if (status == xe::nui::NuiSystem::DeviceStatus::kInitializing) {
+    state = NuiDeviceState::kStarting;
+  }
+  const uint32_t flags = NuiDeviceStatusBits(state);
   XELOGI("NUI: device status is now {}, notifying the guest with {}",
-         DeviceStatusName(status), ready ? 1 : 0);
+         DeviceStatusName(status), flags);
   kernel_state_->BroadcastNotification(
-      kXNotificationSystemNUIHardwareStatusChanged, ready ? 1 : 0);
+      kXNotificationSystemNUIHardwareStatusChanged, flags);
 }
 
 void NuiState::MarkKinectInitialized() {
@@ -484,12 +517,29 @@ X_HRESULT NuiState::HandleCameraKeepAlive(uint32_t buffer_ptr,
     std::lock_guard<std::mutex> lock(keep_alive_mutex_);
     keep_alive_.Request(timeout_ms, NowUs());
   }
+  // The console takes the same message as a request to hold the Guide gesture
+  // back for that long, according to MMagTech's notes (xenia-edge, from xam
+  // 17559, 0x816AC460); Dance Central 3 and Kinect Adventures send it.
+  HoldBackGuideGesture(timeout_ms);
 
   if (cvars::nui_log_messages) {
     XELOGI("NUI: camera keep-alive requested for {} ms", timeout_ms);
   }
 
   return IsDevicePresent() ? X_E_SUCCESS : X_E_DEVICE_NOT_CONNECTED;
+}
+
+void NuiState::HoldBackGuideGesture(uint32_t duration_ms) {
+  if (!cvars::nui_guide_gesture) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(guide_mutex_);
+  // The recogniser is made by the first frame; the hold-back can come before.
+  if (!guide_gesture_) {
+    guide_gesture_ =
+        std::make_unique<NuiGuideGesture>(NuiGuideGestureSettingsFromCvars());
+  }
+  guide_gesture_->HoldBack(NowUs(), duration_ms);
 }
 
 X_HRESULT NuiState::HandleHudInitialize(uint32_t buffer_ptr,
@@ -953,22 +1003,53 @@ X_HRESULT NuiState::HandleIdentityRegisterCallback(uint32_t buffer_ptr,
 
 X_HRESULT NuiState::HandleIdentityRegisterFeature(uint32_t buffer_ptr,
                                                   uint32_t buffer_length) {
-  // A feature registration names one of the classifiers the identity database
-  // holds. Nothing is kept: the tracker runs inside the title, so xam only has
-  // to accept the registration.
+  // The title asks the identity runtime's service for a setting by name,
+  // NuiV1FaceHiRes for one. Nothing is kept: the tracker runs inside the
+  // title, so xam only has to answer.
   if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2C00C)) ||
       !IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2C00C))) {
     return X_E_INVALIDARG;
   }
+  // Copy the guest's request once.
+  const NuiMsg2C00C args =
+      *kernel_state_->memory()->TranslateVirtual<const NuiMsg2C00C*>(
+          buffer_ptr);
   if (cvars::nui_log_messages) {
-    const auto* args =
-        kernel_state_->memory()->TranslateVirtual<const NuiMsg2C00C*>(
-            buffer_ptr);
-    XELOGI("NUI: identity feature '{}' registered with flags {:08X}",
-           ReadGuestString(args->name_ptr, args->name_length),
-           args->flags.get());
+    XELOGI("NUI: identity operation {} with '{}', flags {:08X}",
+           args.operation.get(), ReadGuestString(args.name_ptr, args.name_size),
+           args.unknown_04.get());
   }
-  return X_E_SUCCESS;
+  if (args.operation != kNuiIdentitySettingOperation) {
+    // The other operations were never looked into here; they have always been
+    // accepted, and still are.
+    return X_E_SUCCESS;
+  }
+
+  // Operation 2 follows the console, according to MMagTech's notes: the name
+  // and the buffer are checked, the buffer is emptied, and then the name is
+  // looked up. The size word is left as the title had it, whatever the answer.
+  auto* memory = kernel_state_->memory();
+  if (!args.name_ptr || !args.name_size || !args.out_ptr ||
+      !args.out_size_ptr || args.name_size > kNuiIdentitySettingNameSizeMax ||
+      !IsGuestRangeReadable(args.name_ptr, args.name_size) ||
+      !IsGuestRangeReadable(args.out_size_ptr, sizeof(uint32_t))) {
+    return static_cast<X_HRESULT>(kNuiIdentitySettingInvalidArg);
+  }
+  const uint32_t capacity =
+      xe::load_and_swap<uint32_t>(memory->TranslateVirtual(args.out_size_ptr));
+  if (capacity && !IsGuestRangeWritable(args.out_ptr, capacity)) {
+    return static_cast<X_HRESULT>(kNuiIdentitySettingInvalidArg);
+  }
+  const auto* name = memory->TranslateVirtual<const char*>(args.name_ptr);
+  const uint32_t result = AnswerNuiIdentitySetting(
+      name, args.name_size,
+      std::span<uint8_t>(memory->TranslateVirtual<uint8_t*>(args.out_ptr),
+                         capacity));
+  if (cvars::nui_log_messages) {
+    XELOGI("NUI: identity setting '{}' answered {:08X}",
+           ReadGuestString(args.name_ptr, args.name_size), result);
+  }
+  return static_cast<X_HRESULT>(result);
 }
 
 X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {

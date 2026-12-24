@@ -237,17 +237,22 @@ struct NuiMsg2C009 {
 };
 static_assert(sizeof(NuiMsg2C009) == 4, "Size matters");
 
-// 0x0002C00C: registers one identity feature. 4D5308ED sends about
-// twenty of these, with names such as NuiV1FaceHiRes held in title memory.
+// 0x0002C00C: a service of the identity runtime, an operation on a buffer.
+// Operation 2 asks for a setting by name, such as NuiV1FaceHiRes, which sits in
+// title memory (name_ptr, name_size with the end mark counted in); the text
+// goes into the buffer at out_ptr, whose capacity the title keeps in the word
+// at out_size_ptr. 4D5308ED sends about twenty of these. The layout follows
+// MMagTech's notes on the console's own handler (xenia-edge, from xam 17559);
+// the two last fields were not known here before them.
 struct NuiMsg2C00C {
-  xe::be<uint32_t> version;
-  xe::be<uint32_t> flags;
+  xe::be<uint32_t> operation;
+  xe::be<uint32_t> unknown_04;
   xe::be<uint32_t> reserved;
-  xe::be<uint32_t> unk12;
+  xe::be<uint32_t> parameter_low;
   xe::be<uint32_t> name_ptr;
-  xe::be<uint32_t> name_length;
-  xe::be<uint32_t> unk24;
-  xe::be<uint32_t> unk28;
+  xe::be<uint32_t> name_size;
+  xe::be<uint32_t> out_ptr;
+  xe::be<uint32_t> out_size_ptr;
 };
 static_assert(sizeof(NuiMsg2C00C) == 32, "Size matters");
 

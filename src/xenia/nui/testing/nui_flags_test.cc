@@ -62,13 +62,19 @@ TEST_CASE("The guide gesture's cvars default to the shared defaults",
           "[nui][nui_flags]") {
   CHECK(kGuideAngleMinDefault == 30);
   CHECK(kGuideAngleMaxDefault == 60);
-  CHECK(kGuideHoldMsDefault == 1000);
+  // The console's hold is 3 seconds, according to MMagTech's notes.
+  CHECK(kGuideHoldMsDefault == 3000);
   CHECK(kGuideGapMsDefault == 200);
   CHECK(std::string_view(kGuideArmDefault) == "left");
   CHECK(kGuideRestAngleMaxDefault == 20);
+  // The console's limits on the elbow, on how the body faces the sensor and on
+  // the trunk's lean, from the same notes. They have no cvars.
+  CHECK(kGuideBendMaxDefault == 35);
+  CHECK(kGuideFacingMaxDefault == 32);
+  CHECK(kGuideLeanMaxDefault == 9);
   CHECK(cvars::nui_guide_angle_min == kGuideAngleMinDefault);
   CHECK(cvars::nui_guide_angle_max == kGuideAngleMaxDefault);
-  CHECK(cvars::nui_guide_hold_ms == kGuideHoldMsDefault);
+  CHECK(cvars::nui_guide_hold_time_ms == kGuideHoldMsDefault);
   CHECK(cvars::nui_guide_gap_ms == kGuideGapMsDefault);
   CHECK(cvars::nui_guide_arm == kGuideArmDefault);
   CHECK(cvars::nui_guide_rest_angle_max == kGuideRestAngleMaxDefault);

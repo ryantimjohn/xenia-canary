@@ -34,7 +34,7 @@ NuiGuideGestureSettings NuiGuideGestureSettingsFromCvars() {
   }
   return MakeNuiGuideGestureSettings(
       cvars::nui_guide_angle_min, cvars::nui_guide_angle_max,
-      cvars::nui_guide_hold_ms, cvars::nui_guide_gap_ms,
+      cvars::nui_guide_hold_time_ms, cvars::nui_guide_gap_ms,
       cvars::nui_guide_rest_angle_max, arms);
 }
 

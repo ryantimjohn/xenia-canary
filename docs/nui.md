@@ -98,6 +98,7 @@ which is in `General`.
 | `--nui_tilt_override` | `1000` (off) | Values from -27 to 27 replace the reported tilt; intended for replay and diagnostics. |
 | `--nui_allow_tilt` | `true` | Accept the title's motor requests; `false` refuses them. |
 | `--nui_accelerometer` | `true` | Read the sensor's real tilt; `false` uses the angle read at open, then the last accepted motor target. |
+| `--nui_color_camera` | `true` | Give titles that ask for it the picture of the sensor's colour camera (see [Colour pictures](#colour-pictures)); `false` never switches the camera on, and titles get a black picture. |
 | `--nui_guide_gesture` | `true` | Recognise the Kinect Guide gesture; additional settings are below. |
 | `--allow_avatar_initialization` | `false` | Allow xam's avatar initialisation, required for body-controlled gameplay. |
 | `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Dance Central 3 below 30 FPS". |
@@ -1441,6 +1442,43 @@ the 16.16 exposure limits):
   session id). There is no polling of a shared status block and no notification
   involved: **the transport is request/completion on `PsCamDeviceRequest`.**
 
+#### Colour pictures
+
+The colour ring holds YUV 4:2:2 in **U Y V Y** order. Title `373307D9` (which
+configures the camera with 3, bit 1 set, and queues colour buffers of 0x96000
+bytes) shows its photos of the dancer from it after a song: the bytes 0x10, 0x80
+come out as pure green there, which is what they are with the chroma first.
+
+The camera is only used while a title has bit 1 of code 27 on
+(`NuiSystem::SetColourWanted`); a stop, a configuration without the bit and the
+title's end switch it off. What the backends deliver is already matched to the
+depth picture, pixel by pixel (`xe::nui::ColourFrame`), so the code-14 answer
+stays "move nothing". `NuiCamera::FeedColourFrame` turns the rows round like
+those of a depth frame and gives the title each picture once. Without a picture,
+or with none for a second, the title gets black at the rate of the depth frames.
+
+* **Kinect backend.** A thread of its own opens the runtime's raw YUV stream
+  (640x480, 15 pictures a second), so depth never waits for colour. The runtime's
+  header calls the raw order "YUY2"; the backend tells it from the pictures
+  themselves (`YuvOrderDetector`) and logs it. Where a depth pixel lies in the
+  colour picture is asked of the runtime once, on a grid at six distances
+  (`ColourRegistration`), and applied with the depth frame that is newest when
+  the picture arrives. The runtime cannot close one stream, so three seconds
+  after a title stops using colour the sensor is closed and reopened with depth
+  alone, without telling the title. If the camera cannot be opened or breaks off,
+  depth goes on and the title gets black. Pictures are never logged or
+  recorded; the log has their number, rate and average brightness.
+* **Replay backend.** A recording has no colour. The title gets a drawn test
+  picture (`DrawTestPicture`): coloured fields, a grid and arrows wherever the
+  depth frame shows something nearer than 3 m, dark grey everywhere else.
+
+**Numbered settings.** Title `373307D9` sends code 35 about three times a second.
+A finished code-35 request gets a number, a byte that counts up, at `+24`, and
+every colour frame carries at `+44` of its request the number of the settings it
+was taken with; the runtime uses it to drop frames from before a change (from
+MMagTech's notes on the console, `docs/kinect-console.md` in xenia-edge). The
+settings themselves are not applied: the host camera exposes itself.
+
 #### Pixel format
 
 The ring holds 16-bit values that the ST shaders turn into depth through the
@@ -1637,11 +1675,10 @@ appear to be its `freenect_reg_info` in order, `ax` at `+12` **[inference]**.
 xenia answers code 13 with version 5.1 and therefore takes the code-14 path, and
 answers it with the geometry of a sensor whose two cameras sit in the same place
 (`xe::nui::kRegistrationParameters`: `a = 0.1042`, `b = 120`, `c = 0`, `d = 0`,
-`w = 1280`, `h = 10`), with the integers zeroed, so every shift is 0. The guest
-gets no real colour image, so the depth camera's view is the only geometry its
-pictures can agree on. A Kinect's own cameras are about 2.4 cm apart, which
-moves a player at 2.5 m by 6 pixels; once the sensor's colour image is
-delivered, its calibration belongs in this answer.
+`w = 1280`, `h = 10`), with the integers zeroed, so every shift is 0. A Kinect's
+own cameras are about 2.4 cm apart, which moves a player at 2.5 m by several
+pixels, but the colour pictures the guest gets have been moved onto the depth
+picture already (see "Colour pictures").
 
 Until 2026-12-23 the table was taken for a depth in sixteenths of a centimetre,
 which moved a player at 2.5 m by 256 of the 640 columns. Title `4D5308ED` does
@@ -1841,7 +1878,8 @@ tracker reports no player at all.
   authored 30 fps. Other samples show varying slowdown; a uniform exact
   half-speed error has not been established, and the text clock's rate has not
   been measured. The cause remains unresolved.
-* **Colour and identity.** The colour ring receives constant black YUV 4:2:2.
+* **Colour and identity.** The colour settings a title sends are numbered but
+  not applied, and there is no zoomed picture of a face.
   Identity messages provide the success answers needed for startup, without
   biometric enrolment, matching or callback delivery.
 * **Guest object lifetime.** Xenia counts guest opens separately from pointer
@@ -1909,9 +1947,8 @@ tracker reports no player at all.
 ## Open questions
 
 1. **Registration integers and timing.** Do the code-14 integers follow
-   libfreenect's `freenect_reg_info` in every field? xenia zeroes them, so a
-   title that matched depth to a real colour image would be off by the lens
-   part of the registration. Also unknown are the thirteen code-11 doubles and
+   libfreenect's `freenect_reg_info` in every field? xenia zeroes them, which
+   is right only because it delivers colour already matched to depth. Also unknown are the thirteen code-11 doubles and
    the code-25 timing values other than `+36`.
 2. **The console guide.** What does xam draw from 0x2B002's locked depth and
    player-index textures? Does it fill the second engaged id? The runtime saves

@@ -40,6 +40,12 @@ DEFINE_bool(nui_accelerometer, true,
             "keeps the requested-angle model.",
             "Kinect");
 
+DEFINE_bool(nui_color_camera, true,
+            "Give titles that ask for it the picture of the Kinect's color "
+            "camera, such as the photos some take of the players. Off never "
+            "switches the camera on, and titles get a black picture.",
+            "Kinect");
+
 DEFINE_bool(nui_show_depth_preview, false,
             "Show an overlay with the depth frames fed to the guest.",
             "Kinect");

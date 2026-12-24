@@ -20,6 +20,7 @@ DECLARE_bool(nui_observe_tracking);
 DECLARE_int32(nui_log_play_frames);
 DECLARE_int32(nui_tilt_override);
 DECLARE_bool(nui_accelerometer);
+DECLARE_bool(nui_color_camera);
 DECLARE_bool(nui_show_depth_preview);
 DECLARE_string(nui_record);
 DECLARE_string(nui_replay);

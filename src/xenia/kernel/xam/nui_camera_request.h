@@ -80,6 +80,42 @@ inline uint64_t NuiCameraFrameTimestampMillis(uint64_t guest_uptime_ms) {
   return std::max<uint64_t>(guest_uptime_ms, 1);
 }
 
+// Colour settings are numbered, with a byte that counts up. A finished
+// settings request (code 35) gets the number of the settings it made at +24,
+// and every colour frame carries, in the byte at +44 of its request, the number
+// of the settings it was taken with. The runtime uses the difference to drop
+// the pictures from before a change. From MMagTech's notes on the console
+// (xenia-edge, docs/kinect-console.md, "Color settings").
+constexpr uint32_t kNuiCameraSettingsNumberOffset = 24;
+constexpr uint32_t kNuiCameraFrameSettingsNumberOffset = 44;
+
+// What the feed does with a queued colour buffer when a depth frame arrives.
+enum class NuiColourFeed {
+  // There is no camera picture: fill the buffer with black, so that the
+  // runtime's colour ring keeps turning over.
+  kPlaceholder,
+  // A picture the title has not had yet.
+  kPicture,
+  // The title has the newest picture already, and the camera, which is slower
+  // than the depth camera, will have another shortly.
+  kWait,
+};
+
+// How old the newest picture may get before the camera counts as gone.
+constexpr uint64_t kNuiColourStaleUs = 1000000;
+
+// Chooses from the newest picture's sequence number, 0 for none, the last one
+// the title was given, and the picture's age.
+inline NuiColourFeed ChooseNuiColourFeed(uint64_t newest_sequence,
+                                         uint64_t fed_sequence,
+                                         uint64_t age_us) {
+  if (!newest_sequence || age_us > kNuiColourStaleUs) {
+    return NuiColourFeed::kPlaceholder;
+  }
+  return newest_sequence == fed_sequence ? NuiColourFeed::kWait
+                                         : NuiColourFeed::kPicture;
+}
+
 // Writes the result of a delivered frame into a queued frame request, given
 // the host address of the block's first byte: the sequence number at +64 and
 // the timestamp at +72, both big-endian. Nothing else in the block changes.

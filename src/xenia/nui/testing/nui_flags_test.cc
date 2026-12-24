@@ -58,6 +58,11 @@ TEST_CASE("The accelerometer is read unless the user turns it off",
   CHECK(cvars::nui_accelerometer);
 }
 
+TEST_CASE("The colour camera is allowed unless the user turns it off",
+          "[nui][nui_flags]") {
+  CHECK(cvars::nui_color_camera);
+}
+
 TEST_CASE("The guide gesture's cvars default to the shared defaults",
           "[nui][nui_flags]") {
   CHECK(kGuideAngleMinDefault == 30);

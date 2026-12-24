@@ -26,7 +26,9 @@ namespace api {
 // libraries are needed to build or link; the DLL is loaded at runtime and
 // every entry point below is resolved by name.
 
-// Subsystems that NuiInitialize should bring up. We only ever want depth.
+// Subsystems that NuiInitialize should bring up. Naming colour here only
+// allows its stream to be opened later; it does not start the camera.
+inline constexpr DWORD kInitializeUsesColor = 0x00000002;
 inline constexpr DWORD kInitializeUsesDepth = 0x00000020;
 
 // Image types accepted by NuiImageStreamOpen.
@@ -45,6 +47,7 @@ inline constexpr int kResolution1280x960 = 3;
 
 // Number of frames the runtime may buffer for us before it drops one.
 inline constexpr DWORD kDepthFrameLimit = 2;
+inline constexpr DWORD kColorFrameLimit = 2;
 
 // A depth pixel is (distance in millimetres << 3) | player index, so the
 // distance needs shifting out of the low bits.
@@ -180,12 +183,19 @@ using PFNNuiImageStreamReleaseFrame = HRESULT(WINAPI*)(HANDLE stream,
                                                        const ImageFrame* frame);
 using PFNNuiCameraElevationGetAngle = HRESULT(WINAPI*)(LONG* degrees);
 using PFNNuiCameraElevationSetAngle = HRESULT(WINAPI*)(LONG degrees);
+// depth_value is a depth pixel as the runtime delivers it: the distance in
+// millimetres shifted up by kDepthPixelDistanceShift.
+using PFNNuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution =
+    HRESULT(WINAPI*)(int color_resolution, int depth_resolution,
+                     const ImageViewArea* view_area, LONG depth_x, LONG depth_y,
+                     USHORT depth_value, LONG* color_x, LONG* color_y);
 using PFNNuiCreateSensorByIndex = HRESULT(WINAPI*)(int index, ISensor** sensor);
 
 // Every entry point the backend needs, as resolved from a loaded Kinect10.dll.
-// The last one is optional: it is null on a runtime that is too old to have
-// the accelerometer, and the backend then reports the tilt angle it asked the
-// motor for instead of a measured one.
+// The last two are optional. Without the mapping from depth to colour the
+// colour picture is passed on as the camera sees it. NuiCreateSensorByIndex is
+// null on a runtime that is too old to have the accelerometer, and the backend
+// then reports the tilt angle it asked the motor for instead of a measured one.
 struct Exports {
   PFNNuiInitialize NuiInitialize = nullptr;
   PFNNuiShutdown NuiShutdown = nullptr;
@@ -195,6 +205,8 @@ struct Exports {
   PFNNuiImageStreamReleaseFrame NuiImageStreamReleaseFrame = nullptr;
   PFNNuiCameraElevationGetAngle NuiCameraElevationGetAngle = nullptr;
   PFNNuiCameraElevationSetAngle NuiCameraElevationSetAngle = nullptr;
+  PFNNuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution
+      NuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution = nullptr;
   PFNNuiCreateSensorByIndex NuiCreateSensorByIndex = nullptr;
 };
 

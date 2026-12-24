@@ -21,12 +21,18 @@ std::shared_ptr<DepthFrame> MakeFrame() {
   return frame;
 }
 
-}  // namespace
+std::shared_ptr<ColourFrame> MakeColourFrame() {
+  auto frame = std::make_shared<ColourFrame>();
+  frame->uyvy.resize(ColourFrame::kBytes);
+  return frame;
+}
 
-std::shared_ptr<DepthFrame> DepthFramePool::Acquire() {
-  for (auto& slot : frames_) {
+// Hands out a frame of the pool that nobody else is reading, or a fresh one.
+template <typename Frames, typename MakeFunction>
+auto AcquireFrom(Frames& frames, MakeFunction make) {
+  for (auto& slot : frames) {
     if (!slot) {
-      slot = MakeFrame();
+      slot = make();
       return slot;
     }
     // Only the pool is holding this one, so nobody can see us rewrite it.
@@ -36,7 +42,17 @@ std::shared_ptr<DepthFrame> DepthFramePool::Acquire() {
   }
   // Every pooled frame is still being read somewhere. Give this one its own
   // storage rather than stalling the backend.
-  return MakeFrame();
+  return make();
+}
+
+}  // namespace
+
+std::shared_ptr<DepthFrame> DepthFramePool::Acquire() {
+  return AcquireFrom(frames_, MakeFrame);
+}
+
+std::shared_ptr<ColourFrame> ColourFramePool::Acquire() {
+  return AcquireFrom(frames_, MakeColourFrame);
 }
 
 }  // namespace nui

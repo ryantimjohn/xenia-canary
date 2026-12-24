@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 
+#include "xenia/nui/colour_frame.h"
 #include "xenia/nui/depth_frame.h"
 #include "xenia/xbox.h"
 
@@ -68,6 +69,20 @@ class NuiSystem {
   // stream, and once for every stream the title starts, so an override must
   // return at once rather than do the work itself. Does nothing by default.
   virtual void OnGuestStreamStarted();
+
+  // The title turns the colour camera on or off. A backend only has the camera
+  // running while the title wants it, and a title that never asks never gets it
+  // switched on. Turning it off also forgets the last picture. Called on the
+  // guest's threads, so nothing here waits for a backend.
+  void SetColourWanted(bool wanted);
+
+  // True while the title wants colour pictures and the user allows them with
+  // the nui_color_camera cvar.
+  bool IsColourWanted() const;
+
+  // The most recently published colour picture, or null when there is none: the
+  // title has not asked for any, or the backend has no colour camera.
+  std::shared_ptr<const ColourFrame> AcquireLatestColourFrame() const;
 
   DeviceStatus device_status() const {
     return device_status_.load(std::memory_order_acquire);
@@ -135,6 +150,11 @@ class NuiSystem {
   // backend must not touch the frame again after handing it over.
   void PublishFrame(std::shared_ptr<DepthFrame> frame);
 
+  // The same for a colour picture, which nobody waits for. One that arrives
+  // when the title no longer wants any is dropped. Colour pictures are never
+  // recorded.
+  void PublishColourFrame(std::shared_ptr<ColourFrame> frame);
+
   // Records the new device status, invoking the status callback if the value
   // actually changed.
   void SetDeviceStatus(DeviceStatus status);
@@ -168,6 +188,12 @@ class NuiSystem {
   std::condition_variable frame_published_;
   std::shared_ptr<const DepthFrame> latest_frame_;
   std::atomic<uint64_t> latest_sequence_ = {0};
+  // Guarded by frame_mutex_ like the depth frame.
+  std::shared_ptr<const ColourFrame> latest_colour_frame_;
+  uint64_t latest_colour_sequence_ = 0;
+  // Written with frame_mutex_ held, so that a picture cannot be published
+  // behind the back of a title that has just turned the camera off.
+  std::atomic<bool> colour_wanted_ = {false};
   // Set by Shutdown() so that waiters leave instead of parking on an object
   // that is about to be destroyed. Guarded by frame_mutex_.
   bool shutting_down_ = false;

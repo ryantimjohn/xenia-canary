@@ -16,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <span>
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -24,6 +25,7 @@
 #include "xenia/kernel/util/guest_range.h"
 #include "xenia/kernel/xam/nui_camera.h"
 #include "xenia/kernel/xam/nui_guide_frame.h"
+#include "xenia/kernel/xam/nui_identity_settings.h"
 #include "xenia/kernel/xam/nui_messages.h"
 #include "xenia/kernel/xam/nui_player_mask.h"
 #include "xenia/kernel/xam/nui_tracking_observer.h"
@@ -973,22 +975,53 @@ X_HRESULT NuiState::HandleIdentityRegisterCallback(uint32_t buffer_ptr,
 
 X_HRESULT NuiState::HandleIdentityRegisterFeature(uint32_t buffer_ptr,
                                                   uint32_t buffer_length) {
-  // A feature registration names one of the classifiers the identity database
-  // holds. Nothing is kept: the tracker runs inside the title, so xam only has
-  // to accept the registration.
+  // The title asks the identity runtime's service for a setting by name,
+  // NuiV1FaceHiRes for one. Nothing is kept: the tracker runs inside the
+  // title, so xam only has to answer.
   if (!NuiMessageBufferFits(buffer_length, sizeof(NuiMsg2C00C)) ||
       !IsGuestRangeReadable(buffer_ptr, sizeof(NuiMsg2C00C))) {
     return X_E_INVALIDARG;
   }
+  // Copy the guest's request once.
+  const NuiMsg2C00C args =
+      *kernel_state_->memory()->TranslateVirtual<const NuiMsg2C00C*>(
+          buffer_ptr);
   if (cvars::nui_log_messages) {
-    const auto* args =
-        kernel_state_->memory()->TranslateVirtual<const NuiMsg2C00C*>(
-            buffer_ptr);
-    XELOGI("NUI: identity feature '{}' registered with flags {:08X}",
-           ReadGuestString(args->name_ptr, args->name_length),
-           args->flags.get());
+    XELOGI("NUI: identity operation {} with '{}', flags {:08X}",
+           args.operation.get(), ReadGuestString(args.name_ptr, args.name_size),
+           args.unknown_04.get());
   }
-  return X_E_SUCCESS;
+  if (args.operation != kNuiIdentitySettingOperation) {
+    // The other operations were never looked into here; they have always been
+    // accepted, and still are.
+    return X_E_SUCCESS;
+  }
+
+  // Operation 2 follows the console, according to MMagTech's notes: the name
+  // and the buffer are checked, the buffer is emptied, and then the name is
+  // looked up. The size word is left as the title had it, whatever the answer.
+  auto* memory = kernel_state_->memory();
+  if (!args.name_ptr || !args.name_size || !args.out_ptr ||
+      !args.out_size_ptr || args.name_size > kNuiIdentitySettingNameSizeMax ||
+      !IsGuestRangeReadable(args.name_ptr, args.name_size) ||
+      !IsGuestRangeReadable(args.out_size_ptr, sizeof(uint32_t))) {
+    return static_cast<X_HRESULT>(kNuiIdentitySettingInvalidArg);
+  }
+  const uint32_t capacity =
+      xe::load_and_swap<uint32_t>(memory->TranslateVirtual(args.out_size_ptr));
+  if (capacity && !IsGuestRangeWritable(args.out_ptr, capacity)) {
+    return static_cast<X_HRESULT>(kNuiIdentitySettingInvalidArg);
+  }
+  const auto* name = memory->TranslateVirtual<const char*>(args.name_ptr);
+  const uint32_t result = AnswerNuiIdentitySetting(
+      name, args.name_size,
+      std::span<uint8_t>(memory->TranslateVirtual<uint8_t*>(args.out_ptr),
+                         capacity));
+  if (cvars::nui_log_messages) {
+    XELOGI("NUI: identity setting '{}' answered {:08X}",
+           ReadGuestString(args.name_ptr, args.name_size), result);
+  }
+  return static_cast<X_HRESULT>(result);
 }
 
 X_STATUS NuiState::HandleCameraRequest(uint32_t request_ptr) {

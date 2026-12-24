@@ -797,7 +797,7 @@ tracked skeleton to one of its two player feeds (see "The engagement chain").
 | 0x2C003, 0x2C004 | `XMsgSystemProcessCall` (0x831b31f0, 0x831b3238) | 24 bytes `{u32, u32, u32, u32, u64}` | identity | unhandled |
 | 0x2C005 | `XMsgSystemProcessCall` (0x831b3280) | 12 bytes `{u32, u32, u32}` | identity | unhandled |
 | 0x2C009 | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32c0, sent from 0x82d35948 at the end of the identity init) | `{u32 callback}` (0x82d31f18 in this title) | registers the identity event callback; **its result is the identity init's result**, so it must return `S_OK` for `NuiInitialize` to succeed | `NuiState::HandleIdentityRegisterCallback` stores the callback and returns `X_E_SUCCESS`; nothing calls it back yet |
-| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | registers an identity feature/classifier | `NuiState::HandleIdentityRegisterFeature` logs the name and returns `X_E_SUCCESS` |
+| 0x2C00C | `XMsgInProcessCall(0xFE, id, buf, 0)` (0x831b32f8; ~20 calls during identity init from 0x82d2f140.., 0x82d3692c.., 0x82d3749c..) | 32 bytes `{u32 2, u32 flags (0x40000180, 0x11, 0x13, ...), u32 0, u32 0x0101, char* name, u32 name length, ptr, ptr}` with names such as `NuiV1FaceHiRes`, `NuiV1FaceSample`, `NuiV1BHSample` | a setting by name (operation 2): `u32 2`, then a flags word (`KXA0` in Dance Central 3), `u64` parameter 0x0101, the name's pointer and size (terminator counted in), the answer's buffer and the pointer to its capacity word. The layout is MMagTech's, from xam 17559 (0x8180DB88): xenia first took the message for a registration of "features" | `NuiState::HandleIdentityRegisterFeature` follows the console, according to MMagTech's notes: it checks the name ("Nui", at most 0x13 bytes with its end mark) and the buffer (`E_INVALIDARG` otherwise), empties the buffer for its whole capacity, answers `NuiV1FaceLoRes`, `NuiV1FaceHiRes`, `NuiV1UpFaceLoRes`, `NuiV1UpFaceHiRes` and `NuiIdCfgVer` with the console's texts (`nui_identity_settings.h`), `0x8007007A` when a text and its end mark do not fit and `0x80151802` for every other name, with the buffer left empty. The capacity word is left as it was. Other operations are accepted as before. |
 | 0x2C00D | `XMsgInProcessCall` (0x831b3348) | 32 bytes `{u32, u64 at +8, u32 at +16, u32 at +20}` | identity | unhandled |
 
 xam routes the 0x2Bxxx and 0x2Cxxx ranges and 0x2A005-0x2A008 to
@@ -1987,9 +1987,12 @@ tracker reports no player at all.
    assignment, tail layout and handling of an unreachable target or a moved
    stand.
 4. **Colour and identity.** Must the colour ring be fed for progress, or is
-   depth sufficient? What do 0x2C00C, 0x2A005-0x2A008 and 0x2C009 do beyond
-   their present success answers, particularly the cached biometric stamp from
-   0x2A008 and the callback registered at 0x82d31f18?
+   depth sufficient? What do 0x2A005-0x2A008 and 0x2C009 do beyond their
+   present success answers, particularly the cached biometric stamp from 0x2A008
+   and the callback registered at 0x82d31f18? (0x2C00C operation 2 is answered
+   as MMagTech's notes say the console does, but nothing of ours has confirmed
+   it; operations 0 and 1, which the notes say copy what the identity data
+   store gave back, are still only accepted.)
 5. **One-bit resolves.** Does hardware include a partly covered block row in the
    FGDataHi case above? Which three textures does the tracker lock, and are any
    among its 22 one-bit masks? If none are, GPU-packed one-bit destinations may

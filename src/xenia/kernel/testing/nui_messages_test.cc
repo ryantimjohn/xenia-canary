@@ -168,29 +168,32 @@ TEST_CASE("NuiMsg2C009 parses the identity callback", "[nui][messages]") {
   CHECK(message.callback == 0x82D31F18u);
 }
 
-TEST_CASE("NuiMsg2C00C parses an identity feature registration",
+TEST_CASE("NuiMsg2C00C parses a request for a setting by name",
           "[nui][messages]") {
-  // One of the registrations 4D5308ED sends, as it sits in guest
-  // memory: the feature's name lives elsewhere and is pointed at.
+  // One of the requests 4D5308ED sends, as it sits in guest memory: the
+  // name lives elsewhere and is pointed at, and so are the answer's buffer and
+  // the word that holds its capacity.
   const uint8_t guest_bytes[32] = {
-      0x00, 0x00, 0x00, 0x02,  // version = 2
-      0x40, 0x00, 0x01, 0x80,  // flags = 0x40000180
+      0x00, 0x00, 0x00, 0x02,  // operation = 2, a setting by name
+      0x40, 0x00, 0x01, 0x80,  // unknown_04 = 0x40000180
       0x00, 0x00, 0x00, 0x00,  // reserved = 0
-      0x00, 0x00, 0x01, 0x01,  // unk12 = 0x0101
+      0x00, 0x00, 0x01, 0x01,  // parameter_low = 0x0101
       0x82, 0x01, 0x85, 0xC4,  // name_ptr
-      0x00, 0x00, 0x00, 0x0F,  // name_length, terminator counted in
-      0x00, 0x00, 0x00, 0x00,  // unk24 = 0
-      0x00, 0x00, 0x00, 0x00,  // unk28 = 0
+      0x00, 0x00, 0x00, 0x0F,  // name_size, terminator counted in
+      0x70, 0x00, 0x12, 0x34,  // out_ptr
+      0x70, 0x00, 0x12, 0x30,  // out_size_ptr
   };
 
   NuiMsg2C00C message;
   std::memcpy(&message, guest_bytes, sizeof(message));
 
-  CHECK(message.version == 2u);
-  CHECK(message.flags == 0x40000180u);
-  CHECK(message.unk12 == 0x0101u);
+  CHECK(message.operation == 2u);
+  CHECK(message.unknown_04 == 0x40000180u);
+  CHECK(message.parameter_low == 0x0101u);
   CHECK(message.name_ptr == 0x820185C4u);
-  CHECK(message.name_length == 15u);
+  CHECK(message.name_size == 15u);
+  CHECK(message.out_ptr == 0x70001234u);
+  CHECK(message.out_size_ptr == 0x70001230u);
 }
 
 TEST_CASE("NuiMsgIdentityIoRequest covers the request buffer",

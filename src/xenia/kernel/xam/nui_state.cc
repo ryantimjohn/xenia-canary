@@ -265,8 +265,24 @@ bool NuiState::IsDevicePresent() const {
   return (retail_flags & X_RETAIL_FLAGS::KinectDisabled) == 0;
 }
 
+NuiDeviceState NuiState::GetDeviceState() const {
+  if (IsDevicePresent()) {
+    return NuiDeviceState::kReady;
+  }
+  // A sensor that is still starting is there and not ready, unless the user has
+  // hidden it.
+  auto* system = nui_system();
+  if (system &&
+      system->device_status() ==
+          xe::nui::NuiSystem::DeviceStatus::kInitializing &&
+      !force_off_.load(std::memory_order_relaxed)) {
+    return NuiDeviceState::kStarting;
+  }
+  return NuiDeviceState::kAbsent;
+}
+
 void NuiState::FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const {
-  FillNuiDeviceStatus(out, IsDevicePresent());
+  FillNuiDeviceStatus(out, GetDeviceState());
 }
 
 X_RESULT NuiState::GetTiltDegrees(int32_t* out_degrees) {
@@ -328,10 +344,22 @@ void NuiState::OnDeviceStatusChanged(xe::nui::NuiSystem::DeviceStatus status) {
     // title reading it while handling the notification sees the new value.
     MarkKinectInitialized();
   }
+  // Notice 0x60019 carries the same flags that XamNuiGetDeviceStatus gives: 3
+  // when ready, 1 while the sensor starts and 0 when it is not there, according
+  // to MMagTech's notes on the console's own software (xenia-edge, from xam
+  // 17559: 0x817F96A8 and 0x817FBB68). The console waits about three seconds
+  // before it says 0 for a lost sensor; here it is said at once.
+  NuiDeviceState state = NuiDeviceState::kAbsent;
+  if (ready) {
+    state = NuiDeviceState::kReady;
+  } else if (status == xe::nui::NuiSystem::DeviceStatus::kInitializing) {
+    state = NuiDeviceState::kStarting;
+  }
+  const uint32_t flags = NuiDeviceStatusBits(state);
   XELOGI("NUI: device status is now {}, notifying the guest with {}",
-         DeviceStatusName(status), ready ? 1 : 0);
+         DeviceStatusName(status), flags);
   kernel_state_->BroadcastNotification(
-      kXNotificationSystemNUIHardwareStatusChanged, ready ? 1 : 0);
+      kXNotificationSystemNUIHardwareStatusChanged, flags);
 }
 
 void NuiState::MarkKinectInitialized() {

@@ -810,7 +810,7 @@ its dump, only under `nui_log_messages`.
 
 | export | signature (from the call sites) | behaviour |
 |---|---|---|
-| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 1` and `X_ERROR_SUCCESS` with a sensor, `0xC0050006` with a zeroed struct without. The title only looks at bits 0x2 and 0x4 of `status` (see "`X_NUI_DEVICE_STATUS`"), which xenia never sets, so the call can land before or after the sensor becomes ready with the same outcome. |
+| `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 3` (present and ready) and `X_ERROR_SUCCESS` with a sensor, 1 while the backend still starts the sensor, and `0xC0050006` with flags 0 and each part's status 0xC000009D without; see "`X_NUI_DEVICE_STATUS`". Before 2026-12-24 xenia said 1 for a ready sensor; the title only looks at bits 0x2 and 0x4 of `status`, which xenia then never set, so the call could land before or after the sensor became ready with the same outcome. |
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see "Title startup sequence" | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header). Every failure is `X_ERROR_FILE_NOT_FOUND`: a missing root name or path, a root that is already in use, a path that does not resolve, a directory, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a copy that could not be staged, or a file that is not a mountable package (`xeXamContentOpenFile` in `xam_content.cc`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, logs it under `nui_log_messages` without keeping it, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
@@ -893,6 +893,23 @@ receive the NTSTATUS of xam's camera (`PsCamDeviceRequest`) and microphone-array
 (`McaDeviceRequest`) probes, `status` is set to 0x20 when XStudio is active, and
 one branch ors it with 0x40 or 0x44. The meaning of `unk0`, `unk4`, `unk5` and
 of the status bits other than 0x2/0x4 is unknown.
+
+**What the console answers.** According to MMagTech's notes on the console's own
+software (xenia-edge, "Is the Kinect there?", read from xam 17559 at 0x817FC990,
+0x817FC750 and 0x817F9988), the four words of the block (the code and the
+struct in `nui_abi.h` have four, 0x10 bytes) are the status of the camera, of
+the motor and of the microphones, then the flags. A sensor that is ready gives 0
+for each part and flags **3**: bit 0x1 is "present" and bit 0x2 "ready", and
+"ready" on its own is 2. A sensor that is still starting gives flags 1. An absent
+one gives 0xC000009D for each part and flags 0. Titles that read the flags take
+the sensor as connected only with both bits. xenia now answers so by the
+backend's state (`NuiDeviceState`, `NuiState::GetDeviceState`): ready, starting
+(`NuiSystem::DeviceStatus::kInitializing`) or absent, which includes a sensor the
+user has hidden. The answer of the call itself was not changed. The notes also
+describe the Troubleshooter that opens when a title starts its Kinect code
+(message 0x2B003) and flag 1 is missing or 0x4 or 0x40 is set; xenia does not do
+that.
+
 
 ### The tilt status word
 
@@ -1733,8 +1750,12 @@ parameter is then posted as an internal event (0x82aaa8fc..0x82aaaa28). So bit
 0x4 means "the sensor needs attention"; xenia only ever sends 1 or 0.
 `kXNotificationSystemNUIPause` (0x0006001A) is handled at 0x82aaa9c4 and
 `kXNotificationSystemAvatarChanged` (0x00040017) at 0x82aaa924. xenia broadcasts
-the hardware notification with 1 (ready) or 0 when the backend's status changes;
-nothing in the title waits for it before initialising NUI (that is gated on
+the hardware notification, since 2026-12-24 with the same flags
+`XamNuiGetDeviceStatus` gives: 3 when the sensor is ready, 1 while the backend
+starts it and 0 when it is not there. (Before, it sent 1 for ready and 0 for the
+rest.) The console does the same, according to MMagTech's notes (xam 17559,
+0x817F96A8 and 0x817FBB68), apart from sending 0 only about three seconds after
+it loses the sensor, and sending the notice once at the start of every title. Nothing in the title waits for it before initialising NUI (that is gated on
 `NuiInitialize`, above).
 
 ### The engagement chain: from a tracked skeleton to an engaged player

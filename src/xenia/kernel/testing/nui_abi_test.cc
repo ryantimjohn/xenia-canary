@@ -45,21 +45,48 @@ struct NuiGuardedOutput {
 TEST_CASE("Device status occupies the caller's four-word buffer",
           "[nui][abi]") {
   NuiGuardedOutput<X_NUI_DEVICE_STATUS> buffer;
-  FillNuiDeviceStatus(&buffer.output, true);
+  FillNuiDeviceStatus(&buffer.output, NuiDeviceState::kReady);
+  CHECK(buffer.CanariesIntact());
+  CHECK(buffer.output.camera_status == 0);
+  CHECK(buffer.output.tilt_status == 0);
+  CHECK(buffer.output.mic_status == 0);
+  // Present and ready: 3, as the console gives (MMagTech's notes).
+  CHECK(buffer.output.status_bits == 3);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&buffer.output);
+  CHECK(bytes[12] == 0);
+  CHECK(bytes[13] == 0);
+  CHECK(bytes[14] == 0);
+  CHECK(bytes[15] == 3);
+}
+
+TEST_CASE("A sensor that is starting is present and not ready", "[nui][abi]") {
+  NuiGuardedOutput<X_NUI_DEVICE_STATUS> buffer;
+  FillNuiDeviceStatus(&buffer.output, NuiDeviceState::kStarting);
   CHECK(buffer.CanariesIntact());
   CHECK(buffer.output.camera_status == 0);
   CHECK(buffer.output.tilt_status == 0);
   CHECK(buffer.output.mic_status == 0);
   CHECK(buffer.output.status_bits == 1);
-  const auto* bytes = reinterpret_cast<const uint8_t*>(&buffer.output);
-  CHECK(bytes[12] == 0);
-  CHECK(bytes[13] == 0);
-  CHECK(bytes[14] == 0);
-  CHECK(bytes[15] == 1);
+}
 
-  FillNuiDeviceStatus(&buffer.output, false);
+TEST_CASE("Without a sensor every part is absent and no flag is set",
+          "[nui][abi]") {
+  NuiGuardedOutput<X_NUI_DEVICE_STATUS> buffer;
+  FillNuiDeviceStatus(&buffer.output, NuiDeviceState::kAbsent);
   CHECK(buffer.CanariesIntact());
-  CHECK(buffer.OutputCleared());
+  CHECK(buffer.output.camera_status == 0xC000009D);
+  CHECK(buffer.output.tilt_status == 0xC000009D);
+  CHECK(buffer.output.mic_status == 0xC000009D);
+  CHECK(buffer.output.status_bits == 0);
+}
+
+TEST_CASE("The status bits of each state are the ones notice 0x60019 carries",
+          "[nui][abi]") {
+  CHECK(NuiDeviceStatusBits(NuiDeviceState::kAbsent) == 0);
+  CHECK(NuiDeviceStatusBits(NuiDeviceState::kStarting) == 1);
+  CHECK(NuiDeviceStatusBits(NuiDeviceState::kReady) == 3);
+  CHECK(NuiDeviceStatusBits(NuiDeviceState::kReady) ==
+        (kNuiDeviceFlagPresent | kNuiDeviceFlagReady));
 }
 
 TEST_CASE("Unavailable calibration clears exactly the 0x30-byte output",

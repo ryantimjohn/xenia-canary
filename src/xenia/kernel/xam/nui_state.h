@@ -118,6 +118,11 @@ class NuiState {
 
   void FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const;
 
+  // How far the Kinect is: ready when the backend has a sensor to hand to the
+  // guest, starting while the backend is still starting one, and absent
+  // otherwise, as when the user has hidden the sensor.
+  NuiDeviceState GetDeviceState() const;
+
   X_RESULT GetTiltDegrees(int32_t* out_degrees);
   // Reads the angle without requesting the backend's tilt thread.
   X_RESULT PeekTiltDegrees(int32_t* out_degrees);

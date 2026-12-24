@@ -149,6 +149,40 @@ dword_result_t XamNuiGetDeviceStatus_entry(
 }
 DECLARE_XAM_EXPORT1(XamNuiGetDeviceStatus, kNone, kImplemented);
 
+// The sensor's serial number: twelve characters and an end mark, always the
+// same zeros, never the real sensor's (see FillNuiSerialNumber). Dance Central
+// 3 asks for it in every run; before this the call was undefined. The answer
+// follows MMagTech's notes on xam 17559 (0x817F99A0), which our own runs have
+// not confirmed.
+dword_result_t XamNuiGetDeviceSerialNumber_entry(lpvoid_t buffer_ptr,
+                                                 dword_t buffer_size) {
+  LogNuiCall("NUI: XamNuiGetDeviceSerialNumber({:08X}, {})",
+             buffer_ptr.guest_address(), buffer_size.value());
+
+  const bool has_sensor = nui_state()->IsDevicePresent();
+  if (has_sensor && !buffer_ptr) {
+    return X_E_INVALIDARG;
+  }
+  uint32_t size = buffer_size;
+  if (has_sensor && size &&
+      !nui_state()->IsGuestRangeWritable(buffer_ptr.guest_address(), size)) {
+    return X_E_INVALIDARG;
+  }
+  return FillNuiSerialNumber(has_sensor ? buffer_ptr.as<char*>() : nullptr,
+                             size, has_sensor);
+}
+DECLARE_XAM_EXPORT1(XamNuiGetDeviceSerialNumber, kNone, kImplemented);
+
+// The sensor's fan rate, one byte. On the console xam asks the sensor for its
+// property 0x838 and copies the low byte of the value, and when it cannot read
+// the property the caller's byte is left as it was (xam 17559, 0x816F9BF0,
+// according to MMagTech's notes). Nothing here can read the sensor's
+// properties, so the byte is always left as it was.
+void XamNuiGetFanRate_entry(lpvoid_t rate_ptr) {
+  LogNuiCall("NUI: XamNuiGetFanRate({:08X})", rate_ptr.guest_address());
+}
+DECLARE_XAM_EXPORT1(XamNuiGetFanRate, kNone, kStub);
+
 dword_result_t XamNuiSetForceDeviceOff_entry(dword_t off) {
   LogNuiCall("NUI: XamNuiSetForceDeviceOff({})", off.value());
 

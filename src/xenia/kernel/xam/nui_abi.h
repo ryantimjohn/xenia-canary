@@ -86,6 +86,33 @@ inline void FillNuiDeviceStatus(X_NUI_DEVICE_STATUS* status,
   status->status_bits = NuiDeviceStatusBits(state);
 }
 
+// The sensor's serial number as XamNuiGetDeviceSerialNumber gives it: twelve
+// zero characters and the end mark, whatever the sensor's own number is. The
+// real one would let a title tell one person's sensor from another's; the
+// console gives the same, according to MMagTech's notes (xenia-edge, from xam
+// 17559, 0x817F99A0). Writes the string into buffer when its size holds all
+// thirteen bytes; a smaller buffer gets an empty string, and no error. Returns
+// the answer the notes name: 0x10000000 for a serial number, 0 for the empty
+// string and 0xD000009D when there is no sensor, in which case nothing is
+// written.
+inline constexpr char kNuiSerialNumber[] = "000000000000";
+inline constexpr uint32_t kNuiSerialNumberSuccess = 0x10000000;
+inline constexpr uint32_t kNuiSerialNumberNoSensor = 0xD000009D;
+inline uint32_t FillNuiSerialNumber(char* buffer, uint32_t buffer_size,
+                                    bool has_sensor) {
+  if (!has_sensor) {
+    return kNuiSerialNumberNoSensor;
+  }
+  if (buffer_size < sizeof(kNuiSerialNumber)) {
+    if (buffer_size) {
+      buffer[0] = 0;
+    }
+    return 0;
+  }
+  std::memcpy(buffer, kNuiSerialNumber, sizeof(kNuiSerialNumber));
+  return kNuiSerialNumberSuccess;
+}
+
 inline void ClearNuiDepthCalibration(X_NUI_DEPTH_CALIBRATION* calibration) {
   std::memset(calibration, 0, sizeof(*calibration));
 }

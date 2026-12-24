@@ -811,6 +811,8 @@ its dump, only under `nui_log_messages`.
 | export | signature (from the call sites) | behaviour |
 |---|---|---|
 | `XamNuiGetDeviceStatus(X_NUI_DEVICE_STATUS* out)` | called once at startup (0x82a5f8ec / 0x82b04320 via 0x831aefe0) | xenia: `status = 3` (present and ready) and `X_ERROR_SUCCESS` with a sensor, 1 while the backend still starts the sensor, and `0xC0050006` with flags 0 and each part's status 0xC000009D without; see "`X_NUI_DEVICE_STATUS`". Before 2026-12-24 xenia said 1 for a ready sensor; the title only looks at bits 0x2 and 0x4 of `status`, which xenia then never set, so the call could land before or after the sensor became ready with the same outcome. |
+| `XamNuiGetDeviceSerialNumber(char* buffer, uint32_t size)` | Dance Central 3 calls it in every run (373307D9, from 0x82CE84FC); it was an undefined call before | twelve `'0'` characters and an end mark, for every sensor, never the sensor's real number (a real one would let a title tell one person's Kinect from another's). Buffer of at least 13 bytes: the text and 0x10000000; a smaller one: an empty string and 0; no sensor: 0xD000009D, nothing written; a null or unwritable buffer: `E_INVALIDARG`. All of it is MMagTech's, from xam 17559 (0x817F99A0); our runs have not confirmed what a console answers. |
+| `XamNuiGetFanRate(uint8_t* rate)` | Dance Central 3 looks it up by ordinal (0x8E1, `GetProcAddressByOrdinal`) when it starts, and used to be told it was not implemented | writes nothing, as the console does when it cannot read the sensor's fan (property 0x838, 0x816F9BF0 in MMagTech's notes). |
 | `XamContentOpenFile(0xFF, root_name, path, 0x43, 0, 0, 0)` | see "Title startup sequence" | mounts the package at `path` under `root_name:`; xenia stages a copy of the guest file under `cache_root/content_files/<title>/<root>/<name>` and mounts it with the content manager (`X_ERROR_SUCCESS`, disposition 2, licence from the package header). Every failure is `X_ERROR_FILE_NOT_FOUND`: a missing root name or path, a root that is already in use, a path that does not resolve, a directory, a root name that is not a plain identifier (`IsSafeContentRootName`, since it becomes a host directory name), a copy that could not be staged, or a file that is not a mountable package (`xeXamContentOpenFile` in `xam_content.cc`). |
 | `XamContentClose(root_name, 0)` | after init | closes the mount |
 | `XamNuiCameraTiltSetCallback(void (*cb)(uint32_t id, float* data))` | 0x82d2d528, `cb = 0x82d2d150` | registers the title's tilt callback (see 0x2B005–0x2B00B). xenia takes the one argument, logs it under `nui_log_messages` without keeping it, and reports whether a sensor is present. It never calls it: the callback is xam's channel for telling the title that something outside it moved the sensor, and xenia never does. |
@@ -876,6 +878,14 @@ Checked against the call sites:
   dialog it would show. That guard comes from a decompile, not from a call site,
   and is left alone: the export has not been seen called, and answering it would
   put up xenia's blocking Troubleshooter message box.
+
+Two more calls of MMagTech's list are left undefined on purpose:
+`XamNuiGetTrueColorInfo` (ordinal 0x8DF) and `XamFitnessInitialize` (0x4CC),
+which Dance Central 3 also looks up by ordinal and is told are not implemented.
+His code does not say what the console answers; his notes only say that Dance
+Central 2 and 3 are told fitness is not available (in the log, `XamFitnessInitialize:
+0x80004001`), and a guess would give a title an empty body profile with a
+weight of 0.
 
 ### `X_NUI_DEVICE_STATUS`
 

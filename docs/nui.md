@@ -815,6 +815,13 @@ Checked against the call sites:
   and is left alone: the export has not been seen called, and answering it would
   put up xenia's blocking Troubleshooter message box.
 
+Title `373307D9` calls two of them when KINECT TUNER is chosen in its menus:
+`XamShowNuiTroubleshooterUI(255, 0, 0)` on the title screen, and in the pause
+menu `XamShowNuiControllerRequiredUI(tracking_id, 255)` first and the
+Troubleshooter once that is closed. xenia answers each with a message box, which
+A or B on a controller closes. The title goes on behind the first and stands
+still behind the second, because that call comes from its main thread.
+
 ### `X_NUI_DEVICE_STATUS`
 
 The 24-byte block `XamNuiGetDeviceStatus` fills

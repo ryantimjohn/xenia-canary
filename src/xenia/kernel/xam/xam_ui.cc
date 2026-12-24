@@ -1250,23 +1250,19 @@ dword_result_t XamShowNuiTroubleshooterUI_entry(dword_t user_index,
     return 0;
   }
 
-  const Emulator* emulator = kernel_state()->emulator();
-  xe::ui::Window* display_window = emulator->display_window();
-  xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
-  if (display_window && imgui_drawer) {
-    xe::threading::Fence fence;
-    if (display_window->app_context().CallInUIThreadSynchronous([&]() {
-          xe::ui::ImGuiDialog::ShowMessageBox(
-              imgui_drawer, "NUI Troubleshooter",
-              "The game has indicated there is a problem with NUI (Kinect).")
-              ->Then(&fence);
-        })) {
-      kernel_state()->xam_state()->SetUIActive(true);
-      fence.Wait();
-      kernel_state()->xam_state()->SetUIActive(false);
-    }
-  }
+  std::string title = "NUI Troubleshooter";
+  std::string desc =
+      "The game has indicated there is a problem with NUI (Kinect).";
 
+  const Emulator* emulator = kernel_state()->emulator();
+  xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
+  // The title's thread waits here until the dialog is closed.
+  xeXamDispatchDialog<ui::MessageBoxDialog>(
+      [&]() {
+        return new ui::MessageBoxDialog(imgui_drawer, title, desc,
+                                        std::vector<std::string>{"OK"}, 0);
+      },
+      [](ui::MessageBoxDialog*) -> X_RESULT { return X_ERROR_SUCCESS; }, 0);
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamShowNuiTroubleshooterUI, kNone, kStub);

@@ -344,6 +344,33 @@ TEST_CASE("MAX with complementary blend factors is not worse on the host",
   CHECK(host.alpha_comb_fcn == BlendOp::kAdd);
 }
 
+TEST_CASE("MAX with complementary factors is kept if they may be above 1",
+          "[gpu][blend]") {
+  using xenos::BlendFactor;
+  using xenos::BlendOp;
+  // max(4 * 4, 10 * (1 - 4)) = 16, the maximum without the factors is 10, but
+  // the sum is -14.
+  BlendFactor src_factor =
+      GENERATE(BlendFactor::kSrcColor, BlendFactor::kOneMinusSrcColor,
+               BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha,
+               BlendFactor::kDstColor, BlendFactor::kOneMinusDstColor,
+               BlendFactor::kConstantColor, BlendFactor::kConstantAlpha);
+  auto format = GENERATE(
+      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16);
+  reg::RB_BLENDCONTROL blend_control = MakeTestBlendControl(
+      src_factor, BlendOp::kMax, BlendFactor(uint32_t(src_factor) ^ 1));
+  CHECK(draw_util::GetHostFixedFunctionBlendControl(blend_control, format)
+            .value == blend_control.value);
+  // A zero factor is still exact.
+  blend_control =
+      MakeTestBlendControl(BlendFactor::kZero, BlendOp::kMax, src_factor);
+  reg::RB_BLENDCONTROL host =
+      draw_util::GetHostFixedFunctionBlendControl(blend_control, format);
+  CHECK(host.color_comb_fcn == BlendOp::kAdd);
+  CHECK(host.alpha_comb_fcn == BlendOp::kAdd);
+}
+
 TEST_CASE("Other blending is passed to the host unchanged", "[gpu][blend]") {
   using xenos::BlendFactor;
   using xenos::BlendOp;

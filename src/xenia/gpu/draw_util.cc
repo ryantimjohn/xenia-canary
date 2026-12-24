@@ -1222,7 +1222,8 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
 
 static void ReplaceFactoredMinMaxBlend(xenos::BlendFactor& src_factor,
                                        xenos::BlendOp& op,
-                                       xenos::BlendFactor& dest_factor) {
+                                       xenos::BlendFactor& dest_factor,
+                                       bool factors_may_exceed_one) {
   if (op != xenos::BlendOp::kMin && op != xenos::BlendOp::kMax) {
     return;
   }
@@ -1238,26 +1239,33 @@ static void ReplaceFactoredMinMaxBlend(xenos::BlendFactor& src_factor,
     return;
   }
   // The factors with an inverse are in pairs differing only in the lowest bit.
-  if (op == xenos::BlendOp::kMax &&
+  if (op == xenos::BlendOp::kMax && !factors_may_exceed_one &&
       src_factor >= xenos::BlendFactor::kSrcColor &&
       src_factor <= xenos::BlendFactor::kOneMinusConstantAlpha &&
       (uint32_t(src_factor) ^ uint32_t(dest_factor)) == 1) {
     // max(s * f, d * (1 - f)) <= s * f + d * (1 - f) <= max(s, d), so though
     // the sum is not exact unless the factor is 0 or 1, it's never further from
-    // the needed value than the maximum without the factors.
+    // the needed value than the maximum without the factors. This needs f to be
+    // between 0 and 1 - otherwise 1 - f is negative, and the sum may be below
+    // both.
     op = xenos::BlendOp::kAdd;
   }
 }
 
 reg::RB_BLENDCONTROL GetHostFixedFunctionBlendControl(
     reg::RB_BLENDCONTROL blend_control, xenos::ColorRenderTargetFormat format) {
+  bool factors_may_exceed_one = false;
   switch (format) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8:
     case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      // The host render targets are floating-point, so nothing used as a factor
+      // is clamped to 1, including the alpha.
+      factors_may_exceed_one = true;
       break;
     default:
       // The values may be negative.
@@ -1266,14 +1274,16 @@ reg::RB_BLENDCONTROL GetHostFixedFunctionBlendControl(
   xenos::BlendFactor src_factor = blend_control.color_srcblend;
   xenos::BlendOp op = blend_control.color_comb_fcn;
   xenos::BlendFactor dest_factor = blend_control.color_destblend;
-  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor);
+  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor,
+                             factors_may_exceed_one);
   blend_control.color_srcblend = src_factor;
   blend_control.color_comb_fcn = op;
   blend_control.color_destblend = dest_factor;
   src_factor = blend_control.alpha_srcblend;
   op = blend_control.alpha_comb_fcn;
   dest_factor = blend_control.alpha_destblend;
-  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor);
+  ReplaceFactoredMinMaxBlend(src_factor, op, dest_factor,
+                             factors_may_exceed_one);
   blend_control.alpha_srcblend = src_factor;
   blend_control.alpha_comb_fcn = op;
   blend_control.alpha_destblend = dest_factor;

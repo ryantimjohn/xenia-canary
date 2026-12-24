@@ -50,12 +50,74 @@ Copy-Item ".\config-presets\kinect.config.toml" "$testRoot\kinect.config.toml" -
 The preset sets `allow_avatar_initialization=true`, which is needed for
 body-controlled gameplay. You can instead pass
 `--allow_avatar_initialization=true` explicitly if you do not use the preset.
-Title ID `4D5308ED` is the only title with established live gameplay
-in the current test record; one tester reported live completion of all five
-activities. D3D12 is the recommended first graphics backend because it is the
+For title ID `4D5308ED`, one tester reported live completion of all five
+activities. For title ID `373307D9`, see [below](#dance-central-3). D3D12 is the recommended first graphics backend because it is the
 route used for that gameplay evidence. For diagnostics, add
 `--nui_log_messages=true`. See [nui.md](nui.md) for additional flags and
 placement advice.
+
+## Dance Central 3
+
+Title `373307D9` runs from an image of the original disc. In addition to the
+live setup above it needs a title-key file, because its songs are encrypted
+with keys that a console derives by itself. The file is not included and the
+project doesn't provide it; the `title_keys_file` setting describes its format.
+Without it the title starts, but its songs don't play.
+
+The settings are in the
+[Dance Central 3 preset](../config-presets/dance-central-3.config.toml). From
+the extracted archive directory:
+
+```powershell
+$dance = ".\dance-central-3"
+New-Item -ItemType Directory -Path $dance -ErrorAction Stop | Out-Null
+Copy-Item ".\config-presets\dance-central-3.config.toml" $dance -ErrorAction Stop
+.\xenia_canary.exe "<path-to-game-image>" --storage_root="$dance" --config="$dance\dance-central-3.config.toml" --title_keys_file="<path-to-your-key-file>"
+```
+
+Run only the last line, with `$dance` set, from the second time on. Your progress
+is in that folder. Connect an Xbox controller as well: the title can be steered
+by hand, but a window of the emulator can only be closed with a controller,
+keyboard or mouse.
+
+### Slow and fast computers
+
+The title aims at 30 frames per second. Two things matter: that the rate is
+steady, and that the graphics card doesn't get so hot that it slows itself down.
+
+| Computer | `framerate_limit` in your copy of the preset |
+| --- | --- |
+| Slow, or a laptop that gets hot | `20`, the preset's value. Tested on a laptop with a Core i7-8750H and a GeForce RTX 2080: a steady 20, while 30 overheated it. |
+| Fast | `30`. If the graphics card stays cool, `0` removes the extra limit. Not tested yet on a faster computer. |
+
+If the rate falls below your limit during a song, choose a lower limit and close
+the browser and other programs first; the processor has little to spare on the
+computer above. Below about 11 frames per second the music can't keep up. The
+first time an effect appears, the picture may stand still for a moment while it
+is prepared; the result is kept for the next time.
+
+### Two players
+
+Stand side by side, about 2.2 to 2.4 m from the sensor and 1.2 m apart, and
+stand still until both boxes at the top have a color. During a song, raise one
+hand above your head to join.
+
+## Updating
+
+`tools\kinect_update.ps1` in the package installs the newest release into the
+folder it was unpacked to:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\kinect_update.ps1
+```
+
+It asks no questions, so a start script can call it before the emulator. It
+installs a package only if it arrived completely and its SHA-256 matches the
+release's checksum file. Without a network, or while the emulator is running, it
+changes nothing. The version before is kept as `xenia_canary-previous.exe`; add
+`-Back` to return to it. The version you left is then not installed again, but
+the next newer one is. What happened is in `update\update.log`. Files from the
+package are replaced, so change only copies of the presets.
 
 ## Replay a recording on Windows
 

@@ -30,14 +30,20 @@ two have not been verified enabled together. Follow the version-matched
 image (`FEF1C9FF272B3BD9`). The patches are maintained separately and are not
 bundled with this emulator.
 
+Title ID `373307D9` (Dance Central 3) plays from an image of the original disc,
+with one or two players. It needs a title-key file that is not included. See
+[its section in the setup guide](docs/kinect-setup.md#dance-central-3), which has
+settings for slow and fast computers.
+
 The translucent loading figure stands in for unavailable avatar assets.
 Tutorial movies can run slowly, color frames are black and microphone support
 is incomplete. See the setup guide and NUI notes before testing.
 
 Experimental Windows builds are distributed from the durable
 [releases index](https://github.com/ryantimjohn/xenia-canary/releases). Each
-candidate is prepared as a draft and published after its archive, checksum and
-startup have been checked. You can also [build from source](docs/building.md).
+candidate is prepared as a draft and published after the packaged program has
+been checked and played with recorded input. The package has a
+[script for updating](docs/kinect-setup.md#updating). You can also [build from source](docs/building.md).
 
 The opt-in [Kinect launch preset](config-presets/kinect.config.toml) enables
 avatar initialization for body-controlled play. Copy it into a fresh test

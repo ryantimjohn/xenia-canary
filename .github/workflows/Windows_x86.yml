@@ -170,7 +170,9 @@ jobs:
             throw 'Executable is too small.'
           }
 
-          $archive = 'xenia_canary_kinect_windows.7z'
+          # A zip, because Windows and the update script can unpack it without
+          # further software.
+          $archive = 'xenia_canary_kinect_windows.zip'
           $archivePath = Join-Path $env:GITHUB_WORKSPACE $archive
           if (Test-Path -LiteralPath $archivePath) {
             throw "Archive already exists: $archivePath"
@@ -180,7 +182,7 @@ jobs:
           }
           $stage = Join-Path $env:RUNNER_TEMP ("xenia_canary_kinect_windows_{0}" -f [guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $stage | Out-Null
-          foreach ($directory in @('docs', '.github', 'config-presets')) {
+          foreach ($directory in @('docs', '.github', 'config-presets', 'tools')) {
             New-Item -ItemType Directory -Path (Join-Path $stage $directory) | Out-Null
           }
           Copy-Item $exe (Join-Path $stage 'xenia_canary.exe')
@@ -188,7 +190,9 @@ jobs:
             'LICENSE', 'README.md', '.github/CONTRIBUTING.md',
             'docs/kinect-setup.md', 'docs/nui.md', 'docs/building.md',
             'docs/kinect-fork-plan.md', 'docs/style_guide.md',
-            'config-presets/kinect.config.toml'
+            'config-presets/kinect.config.toml',
+            'config-presets/dance-central-3.config.toml',
+            'tools/kinect_update.ps1'
           )) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
               throw "Required package file is missing: $file"
@@ -245,11 +249,13 @@ jobs:
             '.github/CONTRIBUTING.md', 'docs/kinect-setup.md', 'docs/nui.md',
             'docs/building.md', 'docs/kinect-fork-plan.md', 'docs/style_guide.md',
             'config-presets/kinect.config.toml',
+            'config-presets/dance-central-3.config.toml',
+            'tools/kinect_update.ps1',
             'third-party-notices/README.txt'
           ) + $includedNotices
           Push-Location $stage
           try {
-            & 7z a $archivePath @packageFiles -mx9 -bb3
+            & 7z a -tzip $archivePath @packageFiles -mx9 -bb3
             if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
           } finally {
             Pop-Location
@@ -275,7 +281,7 @@ jobs:
         with:
           name: xenia-canary-kinect-windows
           path: |
-            xenia_canary_kinect_windows.7z
-            xenia_canary_kinect_windows.7z.sha256
+            xenia_canary_kinect_windows.zip
+            xenia_canary_kinect_windows.zip.sha256
           if-no-files-found: error
           retention-days: 7

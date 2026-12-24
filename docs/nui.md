@@ -889,7 +889,7 @@ still behind the second, because that call comes from its main thread.
 Two more calls of MMagTech's list are left undefined on purpose:
 `XamNuiGetTrueColorInfo` (ordinal 0x8DF) and `XamFitnessInitialize` (0x4CC),
 which Dance Central 3 also looks up by ordinal and is told are not implemented.
-His code does not say what the console answers; his notes only say that Dance
+That code does not say what the console answers; the notes only say that Dance
 Central 2 and 3 are told fitness is not available (in the log, `XamFitnessInitialize:
 0x80004001`), and a guess would give a title an empty body profile with a
 weight of 0.
@@ -898,8 +898,9 @@ weight of 0.
 
 The 24-byte block `XamNuiGetDeviceStatus` fills
 (`src/xenia/kernel/xam/nui_state.h`) is six big-endian dwords: `unk0`, `unk1`,
-`unk2`, `status` (+12), `unk4`, `unk5`. xenia zeroes it and sets `status = 1`
-when a sensor is present. The title's wrapper (0x831aefe0) discards the return
+`unk2`, `status` (+12), `unk4`, `unk5`. xenia used to set `status = 1` for a
+sensor that was present; what it answers now is described below. The title's
+wrapper (0x831aefe0) discards the return
 value and returns only `status`; its two callers test `status & 0x2`
 (0x82a5f8f0: takes an alternate path through 0x82a5fd30 and returns without
 setting up NUI) and `status & 0x4` (0x82b04324:
@@ -1130,7 +1131,7 @@ console; see "What the console does with the floor", next.
 
 All of this is from MMagTech's notes on the console's own software (xenia-edge,
 `kinect-console.md`, "Tilt motor and floor", read from xam 17559 and from the
-Kinect library in Fruit Ninja Kinect, 58410B79), with the addresses he names.
+Kinect library in Fruit Ninja Kinect, 58410B79), with the addresses given there.
 Our own runs have not confirmed any of it, and the code was **not** changed for
 it, because a title that sees one of these bits can aim the motor differently
 and John's sensor is a real one that moves.

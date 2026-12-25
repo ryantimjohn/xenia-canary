@@ -185,8 +185,8 @@ jobs:
 
           - The photos Dance Central 3 takes of you are plain green shapes.
           - Voice commands don't work.
-          - KINECT TUNER in Dance Central 3 opens windows of the emulator that stop the
-            game. Keep a controller at hand: press down, then A.
+          - KINECT TUNER in Dance Central 3 opens a window of the emulator, and the game
+            waits until you close it. Keep a controller at hand and press A.
           - About once in 25 starts, Dance Central 3 freezes on its logo. Start it again.
 
           ### Download and update

@@ -102,6 +102,14 @@ Stand side by side, about 2.2 to 2.4 m from the sensor and 1.2 m apart, and
 stand still until both boxes at the top have a color. During a song, raise one
 hand above your head to join.
 
+### Photos
+
+The game takes photos of you with the Kinect's color camera and shows them after
+the song. The camera is on only while a game asks for it, and goes off a few
+seconds after the game stops asking. The emulator gives the pictures only to the
+game and does not save them itself. Start it with `--nui_color_camera=false` to
+keep the camera off; the photos are then black.
+
 ## Updating
 
 `tools\kinect_update.ps1` in the package installs the newest release into the
@@ -154,8 +162,8 @@ One tester reported live completion of all five activities in title
 patch described below. A separate optional startup workaround skips forced
 selection of the introductory activity; enabling both patch entries together
 has not been verified. Neither patch is bundled with the emulator.
-The avatar is a translucent stand-in, the tutorial movies run slowly, color
-frames are black, and microphone support is incomplete. File > Stop Game closes a
+The avatar is a translucent stand-in, the tutorial movies run slowly,
+and microphone support is incomplete. File > Stop Game closes a
 title without closing the emulator, and the same title can be opened again
 afterwards. See [nui.md](nui.md) for the full evidence and open questions.
 

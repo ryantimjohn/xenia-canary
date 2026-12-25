@@ -69,6 +69,39 @@ std::shared_ptr<const DepthFrame> NuiSystem::AcquireLatestDepthFrame() const {
   return latest_frame_;
 }
 
+void NuiSystem::SetColourWanted(bool wanted) {
+  std::shared_ptr<const ColourFrame> forgotten;
+  std::lock_guard<std::mutex> lock(frame_mutex_);
+  colour_wanted_.store(wanted, std::memory_order_release);
+  if (!wanted) {
+    forgotten = std::move(latest_colour_frame_);
+    latest_colour_frame_.reset();
+  }
+}
+
+bool NuiSystem::IsColourWanted() const {
+  return colour_wanted_.load(std::memory_order_acquire) &&
+         cvars::nui_color_camera;
+}
+
+std::shared_ptr<const ColourFrame> NuiSystem::AcquireLatestColourFrame() const {
+  std::lock_guard<std::mutex> lock(frame_mutex_);
+  return latest_colour_frame_;
+}
+
+void NuiSystem::PublishColourFrame(std::shared_ptr<ColourFrame> frame) {
+  assert_true(frame && frame->uyvy.size() == ColourFrame::kBytes);
+  std::lock_guard<std::mutex> lock(frame_mutex_);
+  if (!IsColourWanted()) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  frame->timestamp_us = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+  frame->sequence = ++latest_colour_sequence_;
+  latest_colour_frame_ = std::move(frame);
+}
+
 bool NuiSystem::WaitForFrame(uint64_t after_sequence,
                              std::chrono::milliseconds timeout) {
   std::unique_lock<std::mutex> lock(frame_mutex_);

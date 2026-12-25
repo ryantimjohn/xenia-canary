@@ -44,6 +44,7 @@ class TestNuiSystem : public NuiSystem {
   int tilt_reads = 0;
   bool SetTiltDegrees(int32_t degrees) override { return false; }
 
+  using NuiSystem::PublishColourFrame;
   using NuiSystem::PublishFrame;
   using NuiSystem::SetDeviceStatus;
 };
@@ -89,6 +90,33 @@ TEST_CASE("NuiSystem publishes frames with increasing sequences",
   CHECK(second_frame->sequence == 2);
   CHECK(second_frame != first_frame);
   CHECK(second_frame->timestamp_us >= first_frame->timestamp_us);
+}
+
+TEST_CASE("NuiSystem keeps colour pictures only while a title wants them",
+          "[nui][nui_system][colour]") {
+  const auto make = [] {
+    auto picture = std::make_shared<ColourFrame>();
+    picture->uyvy.resize(ColourFrame::kBytes);
+    return picture;
+  };
+  TestNuiSystem system;
+  CHECK_FALSE(system.IsColourWanted());
+  system.PublishColourFrame(make());
+  CHECK(system.AcquireLatestColourFrame() == nullptr);
+
+  system.SetColourWanted(true);
+  CHECK(system.IsColourWanted());
+  system.PublishColourFrame(make());
+  system.PublishColourFrame(make());
+  const auto picture = system.AcquireLatestColourFrame();
+  REQUIRE(picture != nullptr);
+  CHECK(picture->sequence == 2);
+  CHECK(picture->timestamp_us != 0);
+  // Depth frames are counted on their own.
+  CHECK(system.latest_sequence() == 0);
+
+  system.SetColourWanted(false);
+  CHECK(system.AcquireLatestColourFrame() == nullptr);
 }
 
 TEST_CASE("NuiSystem::WaitForFrame reports new frames and timeouts",

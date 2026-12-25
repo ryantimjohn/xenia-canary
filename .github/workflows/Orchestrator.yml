@@ -51,6 +51,10 @@ jobs:
       !(github.repository == 'ryantimjohn/xenia-canary' &&
         github.event_name == 'push' && github.ref == 'refs/heads/kinect') }}
     uses: ./.github/workflows/Windows_x86.yml
+    with:
+      # The fork's branch for release changes builds and tests the package too,
+      # so that a mistake shows before it is in kinect.
+      kinect_release: ${{ github.repository == 'ryantimjohn/xenia-canary' && github.ref == 'refs/heads/kinect-releases' }}
 
   build-linux:
     name: Linux (x86-64)

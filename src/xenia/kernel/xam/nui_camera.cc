@@ -28,7 +28,9 @@
 #include "xenia/kernel/xam/nui_state.h"
 #include "xenia/kernel/xam/nui_tracking_observer.h"
 #include "xenia/kernel/xam/paired_capture.h"
+#include "xenia/nui/colour_frame.h"
 #include "xenia/nui/depth_frame.h"
+#include "xenia/nui/nui_colour_convert.h"
 #include "xenia/nui/nui_depth_convert.h"
 #include "xenia/nui/nui_flags.h"
 #include "xenia/nui/nui_system.h"
@@ -98,6 +100,10 @@ void FlushTrackingRow(uint64_t now_us) {
 // ring host-endian instead.
 constexpr bool kRingIsBigEndian = true;
 
+// Whether the rows of a colour picture are turned round on their way to the
+// guest, as those of a depth frame are.
+constexpr bool kMirrorColourColumns = true;
+
 // The firmware version the kernel reports for the camera. Major 5 with minor
 // 1 is what makes the runtime ask for the depth calibration as parameters
 // (code 14), which is the path the kernel can answer.
@@ -108,12 +114,6 @@ constexpr uint8_t kCameraFirmwareMinor = 1;
 // has this many entries, one per 13-bit raw value; anything else means the
 // request is not the one this kernel knows.
 constexpr uint32_t kRawToDepthTableEntries = 8192;
-
-// One YUY2 pixel pair is Y U Y V, and black is a luma of 16 with both chroma
-// channels at 128. Written as bytes, so the pattern does not depend on the
-// host's byte order.
-constexpr uint8_t kColourBlackLuma = 0x10;
-constexpr uint8_t kColourBlackChroma = 0x80;
 
 // One frame of a 30 Hz depth stream, in microseconds. The runtime multiplies
 // every code-25 value by 50 to reach the Xenon timebase of 49.875 MHz, so this
@@ -242,6 +242,7 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
         if (!(flags & kNuiCameraStreamColour)) {
           CancelQueuedFrames(&colour_requests_);
         }
+        SetHostColourWanted((flags & kNuiCameraStreamColour) != 0);
         result = X_STATUS_SUCCESS;
       } break;
       case kNuiCameraRequestStop: {
@@ -253,6 +254,7 @@ X_STATUS NuiCamera::HandleRequest(uint32_t request_ptr) {
         // would fill the queues when it starts again.
         CancelQueuedFrames(&depth_requests_);
         CancelQueuedFrames(&colour_requests_);
+        SetHostColourWanted(false);
         result = X_STATUS_SUCCESS;
       } break;
       case kNuiCameraRequestSetMode: {
@@ -570,7 +572,10 @@ X_STATUS NuiCamera::HandleAsyncRequest(uint32_t request_ptr) {
   const auto* request =
       kernel_state_->memory()->TranslateVirtual<const NuiCameraRequest*>(
           request_ptr);
-  const NuiPendingRequest pending = {request_ptr, 0, 0, 0, request->completion};
+  // Nothing here needs the first word again, so the code travels in the place
+  // of a frame's image type and tells the feed which of the two this is.
+  const NuiPendingRequest pending = {request_ptr, request->code, 0, 0,
+                                     request->completion};
   if (!pending.completion) {
     // There is nothing to call back, so the request is already finished. The
     // runtime treats any non-negative answer that is not X_STATUS_PENDING as
@@ -744,6 +749,9 @@ NuiCameraTermination NuiCamera::OnTitleTerminated() {
   colour_requests_.Reopen();
   async_requests_.Reopen();
   stream_flags_.store(0, std::memory_order_relaxed);
+  SetHostColourWanted(false);
+  last_colour_picture_ = 0;
+  colour_settings_number_ = 0;
   configured_.store(false, std::memory_order_release);
   stream_start_announced_.store(false, std::memory_order_release);
   last_logged_state_.store(0, std::memory_order_relaxed);
@@ -1020,7 +1028,26 @@ void NuiCamera::FeedDepthFrame(const xe::nui::DepthFrame& frame) {
   }
 }
 
+void NuiCamera::SetHostColourWanted(bool wanted) {
+  if (auto* system = nui_system()) {
+    system->SetColourWanted(wanted);
+  }
+}
+
 void NuiCamera::FeedColourFrame() {
+  std::shared_ptr<const xe::nui::ColourFrame> picture;
+  if (auto* system = nui_system()) {
+    picture = system->AcquireLatestColourFrame();
+  }
+  const uint64_t now_us = TrackingNowUs();
+  const NuiColourFeed feed = ChooseNuiColourFeed(
+      picture ? picture->sequence : 0, last_colour_picture_,
+      picture && now_us > picture->timestamp_us ? now_us - picture->timestamp_us
+                                                : 0);
+  if (feed == NuiColourFeed::kWait) {
+    return;
+  }
+
   NuiPendingRequest request = {};
   if (!colour_requests_.TakeOldest(&request)) {
     return;
@@ -1030,22 +1057,27 @@ void NuiCamera::FeedColourFrame() {
     return;
   }
 
-  // There is no colour camera behind the host NUI system, and the tracker
-  // only consumes depth; a constant black image keeps the runtime's colour
-  // ring turning over instead of starving.
   auto* memory = kernel_state_->memory();
   auto* bytes = memory->TranslateVirtual<uint8_t*>(request.buffer);
-  for (uint32_t i = 0; i + 1 < request.length; i += 2) {
-    bytes[i] = kColourBlackLuma;
-    bytes[i + 1] = kColourBlackChroma;
+  if (feed == NuiColourFeed::kPicture &&
+      request.length == xe::nui::ColourFrame::kBytes) {
+    xe::nui::CopyUyvyPicture(picture->uyvy.data(), bytes, kMirrorColourColumns);
+    last_colour_picture_ = picture->sequence;
+  } else {
+    // Without a colour camera behind the host NUI system the tracker still
+    // gets all it needs from depth; a black image keeps the runtime's colour
+    // ring turning over instead of starving.
+    xe::nui::FillBlackUyvy(bytes, request.length);
   }
 
   const uint32_t sequence =
       colour_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
   // Stamped from the same clock as the depth frames, as a camera stamps both
   // of its streams.
+  auto* block = memory->TranslateVirtual<uint8_t*>(request.request);
+  block[kNuiCameraFrameSettingsNumberOffset] = colour_settings_number_;
   WriteNuiCameraFrameResult(
-      memory->TranslateVirtual<uint8_t*>(request.request), sequence,
+      block, sequence,
       NuiCameraFrameTimestampMillis(Clock::QueryGuestUptimeMillis()));
   CompleteRequest(request, X_STATUS_SUCCESS, request.length);
 }
@@ -1084,6 +1116,15 @@ bool NuiCamera::IsRequestStillWritable(const NuiPendingRequest& request) {
 void NuiCamera::CompletePendingRequests() {
   NuiPendingRequest request = {};
   while (async_requests_.TakeOldest(&request)) {
+    if (request.image_type == kNuiCameraRequestSetExposure &&
+        nui_state_->IsGuestRangeWritable(
+            request.request + kNuiCameraSettingsNumberOffset,
+            sizeof(uint32_t))) {
+      xe::store_and_swap<uint32_t>(
+          kernel_state_->memory()->TranslateVirtual(
+              request.request + kNuiCameraSettingsNumberOffset),
+          ++colour_settings_number_);
+    }
     CompleteRequest(request, X_STATUS_SUCCESS, 0);
   }
 

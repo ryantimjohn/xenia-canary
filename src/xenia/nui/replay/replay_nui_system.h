@@ -31,6 +31,11 @@ namespace replay {
 // makes a Kinect session repeatable: record once with somebody standing in
 // front of the sensor, then run the title over and over with nobody there.
 //
+// A recording holds no colour. A title that asks for the colour camera gets a
+// picture drawn from the depth frame instead (DrawTestPicture), at the 15
+// pictures a second of the sensor's YUV mode, so that what a title does with
+// the camera can be seen without one.
+//
 // The recording is streamed from disk a frame at a time - a minute of depth is
 // well over a gigabyte - on one worker thread, which also does the waiting
 // that paces the frames at the speed they were captured at.
@@ -98,6 +103,7 @@ class ReplayNuiSystem : public NuiSystem {
   // Touched by the worker thread only.
   uint64_t published_frame_count_ = 0;
   DepthFramePool frame_pool_;
+  ColourFramePool colour_frame_pool_;
 
   // The angle a title last asked the motor for. There is no motor behind a
   // recording, so this is also the angle the title reads back.

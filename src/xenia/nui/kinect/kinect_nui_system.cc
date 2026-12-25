@@ -11,14 +11,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/logging.h"
 #include "xenia/nui/kinect/kinect_api.h"
 #include "xenia/nui/nui_accelerometer.h"
+#include "xenia/nui/nui_colour_convert.h"
 #include "xenia/nui/nui_flags.h"
 
 namespace xe {
@@ -50,6 +53,9 @@ static constexpr std::chrono::milliseconds kTiltPollInterval{50};
 // more to leave.
 static constexpr std::chrono::milliseconds kTiltThreadStopTimeout{3000};
 static constexpr std::chrono::milliseconds kTiltThreadExitTimeout{1000};
+// How long closing the sensor waits for the colour thread. Its waits are
+// bounded by kFrameWaitMilliseconds; only opening the stream takes longer.
+static constexpr std::chrono::milliseconds kColourThreadStopTimeout{2500};
 // An export that only a runtime new enough to have the sensor interface's
 // depth-filter methods carries. It is looked up, never called: see
 // ResolveExports.
@@ -96,15 +102,8 @@ X_STATUS KinectNuiSystem::Setup(kernel::KernelState* kernel_state) {
     return result;
   }
 
-  library_ = LoadLibraryW(kRuntimeLibraryName);
-  if (!library_) {
-    XELOGE(
-        "NUI: Kinect10.dll could not be loaded. Install the Kinect for "
-        "Windows runtime, or pick another backend with --nui.");
-    return X_STATUS_UNSUCCESSFUL;
-  }
   exports_ = std::make_unique<api::Exports>();
-  if (!ResolveExports()) {
+  if (!LoadRuntime(exports_.get())) {
     ReleaseRuntime();
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -115,7 +114,12 @@ X_STATUS KinectNuiSystem::Setup(kernel::KernelState* kernel_state) {
   shutdown_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   // Signalled to get the tilt thread out of its wait between readings.
   tilt_stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!next_frame_event_ || !shutdown_event_ || !tilt_stop_event_) {
+  // Signalled by the runtime for a colour picture, and by the pump to end the
+  // colour thread.
+  next_colour_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  colour_stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (!next_frame_event_ || !shutdown_event_ || !tilt_stop_event_ ||
+      !next_colour_event_ || !colour_stop_event_) {
     XELOGE("NUI: failed to create the Kinect pump's events.");
     ReleaseRuntime();
     return X_STATUS_UNSUCCESSFUL;
@@ -144,6 +148,9 @@ void KinectNuiSystem::Shutdown() {
     // never gets there, so that its tilt thread at least stops reading.
     SetEvent(static_cast<HANDLE>(tilt_stop_event_));
   }
+  if (colour_stop_event_) {
+    SetEvent(static_cast<HANDLE>(colour_stop_event_));
+  }
   if (worker_thread_) {
     if (shutdown_event_) {
       SetEvent(static_cast<HANDLE>(shutdown_event_));
@@ -166,16 +173,27 @@ void KinectNuiSystem::Shutdown() {
     // The worker closes the sensor on its way out, so this only has work to do
     // when the thread never ran.
     CloseSensor();
-    // A tilt thread left inside the driver keeps the library and the events,
-    // just as a stuck pump does.
-    if (!tilt_abandoned_.load(std::memory_order_acquire)) {
+    // A tilt or colour thread left inside the driver keeps the library and the
+    // events, just as a stuck pump does.
+    if (!IsDriverCallStuck()) {
       ReleaseRuntime();
     }
   }
   NuiSystem::Shutdown();
 }
 
-bool KinectNuiSystem::ResolveExports() {
+bool KinectNuiSystem::LoadRuntime(api::Exports* exports) {
+  library_ = LoadLibraryW(kRuntimeLibraryName);
+  if (!library_) {
+    XELOGE(
+        "NUI: Kinect10.dll could not be loaded. Install the Kinect for "
+        "Windows runtime, or pick another backend with --nui.");
+    return false;
+  }
+  return ResolveExports(exports);
+}
+
+bool KinectNuiSystem::ResolveExports(api::Exports* exports) {
   bool resolved = true;
   auto resolve = [this, &resolved](const char* symbol) -> FARPROC {
     FARPROC address = GetProcAddress(static_cast<HMODULE>(library_), symbol);
@@ -185,38 +203,44 @@ bool KinectNuiSystem::ResolveExports() {
     }
     return address;
   };
-  exports_->NuiInitialize =
+  exports->NuiInitialize =
       reinterpret_cast<api::PFNNuiInitialize>(resolve("NuiInitialize"));
-  exports_->NuiShutdown =
+  exports->NuiShutdown =
       reinterpret_cast<api::PFNNuiShutdown>(resolve("NuiShutdown"));
-  exports_->NuiGetSensorCount =
+  exports->NuiGetSensorCount =
       reinterpret_cast<api::PFNNuiGetSensorCount>(resolve("NuiGetSensorCount"));
-  exports_->NuiImageStreamOpen = reinterpret_cast<api::PFNNuiImageStreamOpen>(
+  exports->NuiImageStreamOpen = reinterpret_cast<api::PFNNuiImageStreamOpen>(
       resolve("NuiImageStreamOpen"));
-  exports_->NuiImageStreamGetNextFrame =
+  exports->NuiImageStreamGetNextFrame =
       reinterpret_cast<api::PFNNuiImageStreamGetNextFrame>(
           resolve("NuiImageStreamGetNextFrame"));
-  exports_->NuiImageStreamReleaseFrame =
+  exports->NuiImageStreamReleaseFrame =
       reinterpret_cast<api::PFNNuiImageStreamReleaseFrame>(
           resolve("NuiImageStreamReleaseFrame"));
-  exports_->NuiCameraElevationGetAngle =
+  exports->NuiCameraElevationGetAngle =
       reinterpret_cast<api::PFNNuiCameraElevationGetAngle>(
           resolve("NuiCameraElevationGetAngle"));
-  exports_->NuiCameraElevationSetAngle =
+  exports->NuiCameraElevationSetAngle =
       reinterpret_cast<api::PFNNuiCameraElevationSetAngle>(
           resolve("NuiCameraElevationSetAngle"));
 
-  // The ninth is optional. The accelerometer is only reachable through the
+  // The last two are optional. The accelerometer is only reachable through the
   // sensor's own interface, and its slot is only there on a runtime whose
   // interface goes on past it: one that exports the depth-filter entry point
   // has the depth-filter methods, which the interface lays out after the
   // accelerometer. On an older runtime the slot might not exist at all, so
   // the backend goes on reporting the angle it asked the motor for.
   auto* library = static_cast<HMODULE>(library_);
+  exports->NuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution =
+      reinterpret_cast<
+          api::PFNNuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution>(
+          GetProcAddress(
+              library,
+              "NuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution"));
   auto create_sensor = reinterpret_cast<api::PFNNuiCreateSensorByIndex>(
       GetProcAddress(library, "NuiCreateSensorByIndex"));
   if (create_sensor && GetProcAddress(library, kDepthFilterExportName)) {
-    exports_->NuiCreateSensorByIndex = create_sensor;
+    exports->NuiCreateSensorByIndex = create_sensor;
   } else {
     XELOGI(
         "NUI: this Kinect runtime cannot read the sensor's accelerometer; the "
@@ -238,6 +262,14 @@ void KinectNuiSystem::ReleaseRuntime() {
     CloseHandle(static_cast<HANDLE>(tilt_stop_event_));
     tilt_stop_event_ = nullptr;
   }
+  if (next_colour_event_) {
+    CloseHandle(static_cast<HANDLE>(next_colour_event_));
+    next_colour_event_ = nullptr;
+  }
+  if (colour_stop_event_) {
+    CloseHandle(static_cast<HANDLE>(colour_stop_event_));
+    colour_stop_event_ = nullptr;
+  }
   exports_.reset();
   if (library_) {
     FreeLibrary(static_cast<HMODULE>(library_));
@@ -247,6 +279,9 @@ void KinectNuiSystem::ReleaseRuntime() {
 
 void KinectNuiSystem::WorkerThreadMain() {
   while (worker_running_.load(std::memory_order_acquire)) {
+    if (stream_handle_) {
+      ManageColour();
+    }
     if (!stream_handle_ && !OpenSensor()) {
       continue;
     }
@@ -330,9 +365,11 @@ void KinectNuiSystem::LogOpenFailure(const char* call, int32_t result) {
 }
 
 bool KinectNuiSystem::OpenSensor() {
-  if (tilt_abandoned_.load(std::memory_order_acquire)) {
-    // A call of the tilt thread's is still inside this sensor's runtime, so
-    // the runtime is never initialized again in this process; see
+  // Only the first attempt after a close that switched colour off is quiet.
+  const bool quiet = std::exchange(quiet_reopen_, false);
+  if (IsDriverCallStuck()) {
+    // A call of the tilt or the colour thread's is still inside this sensor's
+    // runtime, so the runtime is never initialized again in this process; see
     // AbandonTiltThread.
     SetDeviceStatus(DeviceStatus::kError);
     SleepWhileRunning(kErrorInterval);
@@ -350,8 +387,27 @@ bool KinectNuiSystem::OpenSensor() {
     return false;
   }
 
-  SetDeviceStatus(DeviceStatus::kInitializing);
-  result = exports_->NuiInitialize(api::kInitializeUsesDepth);
+  if (!quiet) {
+    SetDeviceStatus(DeviceStatus::kInitializing);
+  }
+  initialized_flags_ = api::kInitializeUsesDepth;
+  if (cvars::nui_color_camera) {
+    initialized_flags_ |= api::kInitializeUsesColor;
+  }
+  result = exports_->NuiInitialize(initialized_flags_);
+  if (FAILED(result) && (initialized_flags_ & api::kInitializeUsesColor)) {
+    // Depth matters more. What is really wrong with the sensor, if anything
+    // is, shows without colour too.
+    initialized_flags_ = api::kInitializeUsesDepth;
+    const HRESULT with_colour = result;
+    result = exports_->NuiInitialize(initialized_flags_);
+    if (SUCCEEDED(result)) {
+      XELOGW(
+          "NUI: the Kinect would not start with its colour camera ({:08X}); "
+          "going on with depth alone.",
+          static_cast<uint32_t>(with_colour));
+    }
+  }
   if (FAILED(result)) {
     LogOpenFailure("NuiInitialize", result);
     SetDeviceStatus(DeviceStatus::kError);
@@ -372,6 +428,8 @@ bool KinectNuiSystem::OpenSensor() {
     return false;
   }
   stream_handle_ = stream_handle;
+  colour_failed_.store(false, std::memory_order_release);
+  colour_unwanted_ = false;
   // The sensor is up, so the next thing to go wrong deserves to be heard.
   last_open_failure_ = 0;
   repeated_open_failures_ = 0;
@@ -384,8 +442,11 @@ bool KinectNuiSystem::OpenSensor() {
   // motor for rather than one read back from it - unless the accelerometer
   // can be read, in which case what it measures is reported instead. The
   // accelerometer is left alone here: the tilt thread reads it once the
-  // sensor is ready and a tilt call has asked for it.
-  ReadTiltAngle();
+  // sensor is ready and a tilt call has asked for it. After a quiet reopen the
+  // head is where it was, and the angle is kept (ManageColour).
+  if (!quiet) {
+    ReadTiltAngle();
+  }
 
   SetDeviceStatus(DeviceStatus::kReady);
   XELOGI("NUI: Kinect sensor ready");
@@ -394,15 +455,20 @@ bool KinectNuiSystem::OpenSensor() {
 
 void KinectNuiSystem::CloseSensor() {
   // The tilt thread lets go of the sensor's interface on its way out, so it
-  // is stopped first, while the runtime is still up.
+  // is stopped first, while the runtime is still up. So is the colour thread,
+  // which is told before either is waited for.
+  if (colour_thread_) {
+    SetEvent(static_cast<HANDLE>(colour_stop_event_));
+  }
   StopTiltThread();
+  StopColourThread();
   // The runtime owns the stream handle; shutting it down closes the stream.
   stream_handle_ = nullptr;
   if (runtime_initialized_) {
-    // Never under a call the tilt thread was left inside: the runtime is then
+    // Never under a call another thread was left inside: the runtime is then
     // left exactly as it is, as it would be under a stuck pump. See
     // AbandonTiltThread.
-    if (!tilt_abandoned_.load(std::memory_order_acquire)) {
+    if (!IsDriverCallStuck()) {
       exports_->NuiShutdown();
     }
     runtime_initialized_ = false;
@@ -510,6 +576,223 @@ bool KinectNuiSystem::PumpFrame() {
     XELOGI("NUI: {} depth frames published", published_frame_count_);
   }
   return true;
+}
+
+void KinectNuiSystem::ManageColour() {
+  if (IsColourWanted()) {
+    colour_unwanted_ = false;
+    if (colour_thread_ || colour_failed_.load(std::memory_order_acquire) ||
+        !(initialized_flags_ & api::kInitializeUsesColor)) {
+      return;
+    }
+    ResetEvent(static_cast<HANDLE>(colour_stop_event_));
+    if (!worker_running_.load(std::memory_order_acquire)) {
+      return;  // As in StartTiltThread: a stop must not be undone.
+    }
+    colour_thread_ =
+        threading::Thread::Create({}, [this]() { ColourThreadMain(); });
+    if (!colour_thread_) {
+      XELOGW("NUI: failed to start the Kinect colour thread.");
+      colour_failed_.store(true, std::memory_order_release);
+      return;
+    }
+    colour_thread_->set_name("NUI Kinect Colour");
+    return;
+  }
+
+  if (!colour_thread_) {
+    colour_failed_.store(false, std::memory_order_release);
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (!colour_unwanted_) {
+    colour_unwanted_ = true;
+    colour_unwanted_since_ = now;
+  }
+  if (now - colour_unwanted_since_ < colour_off_delay_) {
+    return;
+  }
+  if (IsDriverCallStuck() || tilt_requests_.IsMoving()) {
+    // Closing the sensor would have to wait for the motor command, and with a
+    // call stuck in the driver the sensor could not be opened again, which
+    // would cost the title its depth. No picture is published meanwhile.
+    return;
+  }
+  XELOGI(
+      "NUI: the title no longer uses the colour camera; reopening the Kinect "
+      "without it.");
+  const bool had_tilt_degrees =
+      has_tilt_degrees_.load(std::memory_order_acquire);
+  CloseSensor();
+  // CloseSensor forgets the angle and OpenSensor would ask the motor for it,
+  // which is best done as seldom as possible (see OpenSensor).
+  has_tilt_degrees_.store(had_tilt_degrees, std::memory_order_release);
+  quiet_reopen_ = true;
+}
+
+void KinectNuiSystem::StopColourThread() {
+  if (!colour_thread_) {
+    return;
+  }
+  SetEvent(static_cast<HANDLE>(colour_stop_event_));
+  if (threading::Wait(colour_thread_.get(), false, kColourThreadStopTimeout) !=
+      threading::WaitResult::kSuccess) {
+    colour_abandoned_.store(true, std::memory_order_release);
+    XELOGE(
+        "NUI: the Kinect colour thread did not stop within {} ms and is stuck "
+        "in the sensor's driver. The sensor is neither shut down nor opened "
+        "again, so it stays claimed until it is unplugged and plugged back in.",
+        kColourThreadStopTimeout.count());
+  }
+  colour_thread_.reset();
+}
+
+bool KinectNuiSystem::ReadColourPicture(void* stream, bool* copied) {
+  *copied = false;
+  const api::ImageFrame* image_frame = nullptr;
+  // As patient as PumpFrame, for the same reason.
+  HRESULT result = exports_->NuiImageStreamGetNextFrame(
+      static_cast<HANDLE>(stream), kFrameWaitMilliseconds, &image_frame);
+  if (result == api::kErrorFrameNoData) {
+    return true;
+  }
+  if (FAILED(result) || !image_frame) {
+    XELOGW("NUI: reading a colour picture failed with {:08X}.",
+           static_cast<uint32_t>(result));
+    return false;
+  }
+  if (image_frame->texture &&
+      image_frame->resolution == api::kResolution640x480) {
+    api::LockedRect locked_rect = {};
+    if (SUCCEEDED(
+            image_frame->texture->LockRect(0, &locked_rect, nullptr, 0))) {
+      if (locked_rect.bits &&
+          locked_rect.pitch >= static_cast<INT>(ColourFrame::kRowBytes) &&
+          locked_rect.size >= 0 &&
+          size_t(locked_rect.size) >=
+              size_t(locked_rect.pitch) * ColourFrame::kHeight) {
+        // Copied first, so that the runtime gets its buffer back before the
+        // work on it.
+        const auto* source = static_cast<const uint8_t*>(locked_rect.bits);
+        for (uint32_t y = 0; y < ColourFrame::kHeight; ++y) {
+          std::memcpy(colour_raw_.data() + size_t(y) * ColourFrame::kRowBytes,
+                      source + size_t(y) * size_t(locked_rect.pitch),
+                      ColourFrame::kRowBytes);
+        }
+        *copied = true;
+      }
+      image_frame->texture->UnlockRect(0);
+    }
+  }
+  result = exports_->NuiImageStreamReleaseFrame(static_cast<HANDLE>(stream),
+                                                image_frame);
+  if (!*copied) {
+    XELOGW("NUI: a colour picture arrived in a form that cannot be used.");
+    return false;
+  }
+  if (FAILED(result)) {
+    XELOGW("NUI: releasing a colour picture failed with {:08X}.",
+           static_cast<uint32_t>(result));
+    return false;
+  }
+  return true;
+}
+
+void KinectNuiSystem::ColourThreadMain() {
+  ResetEvent(static_cast<HANDLE>(next_colour_event_));
+  HANDLE stream = nullptr;
+  const HRESULT open_result = exports_->NuiImageStreamOpen(
+      api::kImageTypeColorRawYuv, api::kResolution640x480, 0,
+      api::kColorFrameLimit, static_cast<HANDLE>(next_colour_event_), &stream);
+  if (FAILED(open_result) || !stream) {
+    XELOGW(
+        "NUI: the Kinect's colour camera could not be opened ({:08X}); the "
+        "title gets a black picture, and depth goes on as before.",
+        static_cast<uint32_t>(open_result));
+    colour_failed_.store(true, std::memory_order_release);
+    return;
+  }
+  XELOGI("NUI: the title uses the colour camera; it is on now.");
+
+  ColourRegistration registration;
+  const auto map =
+      exports_->NuiImageGetColorPixelCoordinatesFromDepthPixelAtResolution;
+  if (!map || !registration.Build([map](int32_t x, int32_t y, uint16_t depth_mm,
+                                        int32_t* colour_x, int32_t* colour_y) {
+        LONG x_out = 0;
+        LONG y_out = 0;
+        const HRESULT result =
+            map(api::kResolution640x480, api::kResolution640x480, nullptr, x, y,
+                static_cast<USHORT>(depth_mm << api::kDepthPixelDistanceShift),
+                &x_out, &y_out);
+        *colour_x = static_cast<int32_t>(x_out);
+        *colour_y = static_cast<int32_t>(y_out);
+        return SUCCEEDED(result);
+      })) {
+    XELOGW(
+        "NUI: the runtime does not say how its colour picture lies on the "
+        "depth picture; passing it on unmatched.");
+  }
+
+  colour_raw_.resize(ColourFrame::kBytes);
+  YuvOrderDetector order_detector;
+  uint64_t picture_count = 0;
+  auto count_started = std::chrono::steady_clock::now();
+  HANDLE wait_handles[] = {static_cast<HANDLE>(colour_stop_event_),
+                           static_cast<HANDLE>(next_colour_event_)};
+  while (true) {
+    const DWORD wait_result =
+        WaitForMultipleObjects(static_cast<DWORD>(std::size(wait_handles)),
+                               wait_handles, FALSE, kFrameWaitMilliseconds);
+    if (wait_result == WAIT_TIMEOUT) {
+      continue;
+    }
+    if (wait_result != WAIT_OBJECT_0 + 1) {
+      return;
+    }
+    ResetEvent(static_cast<HANDLE>(next_colour_event_));
+    bool copied = false;
+    if (!ReadColourPicture(stream, &copied)) {
+      XELOGW(
+          "NUI: the Kinect's colour camera is no longer read; the title gets a "
+          "black picture, and depth goes on as before.");
+      colour_failed_.store(true, std::memory_order_release);
+      return;
+    }
+    const auto depth = AcquireLatestDepthFrame();
+    if (!copied || !depth || !IsColourWanted()) {
+      continue;
+    }
+    if (order_detector.order() == YuvOrder::kUnknown) {
+      const YuvOrder order =
+          order_detector.Look(colour_raw_.data(), ColourFrame::kRowBytes);
+      if (order == YuvOrder::kUnknown) {
+        continue;
+      }
+      XELOGI("NUI: the colour camera's bytes are in {} order{}.",
+             order == YuvOrder::kUyvy ? "U Y V Y" : "Y U Y V",
+             order_detector.was_assumed() ? " (assumed)" : "");
+    }
+    auto picture = colour_frame_pool_.Acquire();
+    registration.Apply(*depth, colour_raw_.data(), ColourFrame::kRowBytes,
+                       order_detector.order(), picture->uyvy.data());
+    // Numbers only: what the camera sees is never logged or saved.
+    const uint32_t luma =
+        (picture_count + 1) % kFrameLogInterval == 0
+            ? AverageLuma(picture->uyvy.data(), picture->uyvy.size())
+            : 0;
+    PublishColourFrame(std::move(picture));
+    if (++picture_count % kFrameLogInterval == 0) {
+      const auto now = std::chrono::steady_clock::now();
+      const double seconds =
+          std::chrono::duration<double>(now - count_started).count();
+      XELOGI(
+          "NUI: {} colour pictures published, {:.1f} a second, average "
+          "brightness {}",
+          picture_count, kFrameLogInterval / seconds, luma);
+      count_started = now;
+    }
+  }
 }
 
 void KinectNuiSystem::ReadTiltAngle() {
@@ -763,14 +1046,15 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
   }
 
   // Two questions with known answers, asked before the accelerometer ever
-  // is: which sensor this is, and the flags the flat NuiInitialize gave it.
+  // is: which sensor this is, and the flags the flat NuiInitialize gave it
+  // (0x20 for depth, 0x22 with colour).
   // They catch an instance that is not the sensor the flat entry points
   // drive - a separate, uninitialized one answers flags of 0 - and a table
-  // whose slot 27 does not answer 0x20. They cannot prove the table's layout,
-  // since they are called through that same layout; what makes these calls
-  // and the accelerometer's safe is the slot order, checked against the 1.8
-  // interface, and the depth-filter gate in ResolveExports, which ensures
-  // the table reaches slot 33 at all.
+  // whose slot 27 does not answer those flags. They cannot prove the table's
+  // layout, since they are called through that same layout; what makes these
+  // calls and the accelerometer's safe is the slot order, checked against
+  // the 1.8 interface, and the depth-filter gate in ResolveExports, which
+  // ensures the table reaches slot 33 at all.
   if (!BeginTiltCall("the sensor interface's self-check", kTiltReadDue)) {
     return false;
   }
@@ -779,14 +1063,14 @@ bool KinectNuiSystem::OpenSensorInterface(api::ISensor** out_sensor) {
   if (!EndTiltCall()) {
     return false;
   }
-  if (index != api::kDefaultSensorIndex || flags != api::kInitializeUsesDepth) {
+  if (index != api::kDefaultSensorIndex || flags != initialized_flags_) {
     XELOGW(
         "NUI: the Kinect sensor's interface says it is sensor {} initialized "
         "with {:08X}, not sensor {} with {:08X}; leaving its accelerometer "
         "unread, so the tilt angle reported is the one the motor last "
         "accepted.",
         index, static_cast<uint32_t>(flags), api::kDefaultSensorIndex,
-        static_cast<uint32_t>(api::kInitializeUsesDepth));
+        initialized_flags_);
     TurnAccelerometerOff();
     return ReleaseSensorInterface(sensor);
   }

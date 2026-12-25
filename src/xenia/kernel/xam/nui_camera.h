@@ -22,6 +22,7 @@
 
 namespace xe {
 namespace nui {
+struct ColourFrame;
 struct DepthFrame;
 class NuiSystem;
 }  // namespace nui
@@ -154,11 +155,14 @@ class NuiCamera {
   bool IsRequestStillWritable(const NuiPendingRequest& request);
 
   void FeedThreadMain();
-  // Hands the newest host frame to the oldest queued depth request, and a
-  // constant black image to the oldest queued colour request. Frames with
-  // nothing queued are dropped: the runtime only ever wants the newest one.
+  // Hands the newest host frame to the oldest queued depth request, and the
+  // newest colour picture, or a black one when there is none, to the oldest
+  // queued colour request. Frames with nothing queued are dropped: the runtime
+  // only ever wants the newest one.
   void FeedDepthFrame(const xe::nui::DepthFrame& frame);
   void FeedColourFrame();
+  // Tells the host NUI system whether the title has the colour stream on.
+  void SetHostColourWanted(bool wanted);
   // Answers the requests that carry no frame: the asynchronous ones with
   // success, and the ones a stop took back with X_STATUS_CANCELLED.
   void CompletePendingRequests();
@@ -174,7 +178,8 @@ class NuiCamera {
   NuiPendingRequestQueue depth_requests_;
   NuiPendingRequestQueue colour_requests_;
   // Requests that carry no frame but still have to be completed (codes 15 and
-  // 35); only the request address and the completion routine are used.
+  // 35); only the request address, the completion routine and, in place of the
+  // image type, the request code are used.
   NuiPendingRequestQueue async_requests_;
   // Frame requests a stop took back, waiting to be completed as cancelled.
   // A plain list rather than a queue, because a stop can hand over both rings
@@ -207,6 +212,12 @@ class NuiCamera {
   // Owned by the feed thread alone: the host-endian frame on its way to a
   // ring slot.
   std::vector<uint16_t> staging_;
+
+  // Owned by the feed thread alone while it runs: the host sequence number of
+  // the last colour picture the title was given, and the number of the colour
+  // settings in force (see kNuiCameraSettingsNumberOffset).
+  uint64_t last_colour_picture_ = 0;
+  uint8_t colour_settings_number_ = 0;
 
   // The stream bits the runtime configured with request code 27.
   std::atomic<uint32_t> stream_flags_ = {0};

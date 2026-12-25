@@ -17,6 +17,7 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/nui/depth_recording.h"
+#include "xenia/nui/nui_colour_convert.h"
 #include "xenia/nui/nui_flags.h"
 #include "xenia/nui/replay/replay_deadline.h"
 
@@ -332,6 +333,13 @@ void ReplayNuiSystem::WorkerThreadMain() {
     }
     if (deadline_timing && first_frame_of_phase) {
       deadline.Anchor(std::chrono::steady_clock::now());
+    }
+    if (published_frame_count_ % 2 == 0 && IsColourWanted()) {
+      // Before the depth frame, which is what the guest's feed waits for, so
+      // that both reach the title together.
+      auto picture = colour_frame_pool_.Acquire();
+      DrawTestPicture(*frame, picture->uyvy.data());
+      PublishColourFrame(std::move(picture));
     }
     PublishFrame(std::move(frame));
     if (observed_frame) {

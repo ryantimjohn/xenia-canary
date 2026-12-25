@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <memory>
 
+#include "xenia/nui/colour_frame.h"
 #include "xenia/nui/depth_frame.h"
 
 namespace xe {
@@ -42,6 +43,17 @@ class DepthFramePool {
 
  private:
   std::array<std::shared_ptr<DepthFrame>, kSize> frames_;
+};
+
+// The same for the pictures of the colour camera, with the same rules.
+class ColourFramePool {
+ public:
+  static constexpr size_t kSize = 3;
+
+  std::shared_ptr<ColourFrame> Acquire();
+
+ private:
+  std::array<std::shared_ptr<ColourFrame>, kSize> frames_;
 };
 
 }  // namespace nui

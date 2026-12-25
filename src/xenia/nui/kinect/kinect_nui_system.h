@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "xenia/base/threading.h"
 #include "xenia/nui/depth_frame_pool.h"
@@ -52,6 +53,15 @@ struct ISensor;
 // request lasts for the process, so a title opened after one that asked finds
 // the thread running. The title's tilt calls ask; PeekTiltDegrees, used by the
 // depth preview and play frame log, does not.
+//
+// The colour camera is on a third thread, the colour thread, so that opening
+// it, waiting for its pictures and matching them to the depth picture never
+// hold up a depth frame. The pump starts it only while a title has the colour
+// stream on and nui_color_camera allows it. The runtime has no call that closes
+// one stream, so when the title no longer wants colour the pump stops the
+// thread and closes and reopens the sensor with depth alone, without telling
+// the title. A colour camera that fails leaves depth as it is; the title's
+// colour buffers are then filled with black.
 class KinectNuiSystem : public NuiSystem {
  public:
   KinectNuiSystem();
@@ -68,12 +78,13 @@ class KinectNuiSystem : public NuiSystem {
   X_STATUS Setup(kernel::KernelState* kernel_state) override;
   void Shutdown() override;
 
-  // False once the pump or the tilt thread has been abandoned: that thread is
+  // False once the pump, the tilt or the colour thread has been abandoned: that
+  // thread is
   // still inside the driver and will come back to touch this object if the
   // call ever returns.
   bool IsSafeToDestroy() const override {
     return !worker_abandoned_.load(std::memory_order_acquire) &&
-           !tilt_abandoned_.load(std::memory_order_acquire);
+           !IsDriverCallStuck();
   }
 
   // The angle the accelerometer measures once it has been read, and the angle
@@ -93,11 +104,20 @@ class KinectNuiSystem : public NuiSystem {
     return tilt_wanted_.load(std::memory_order_acquire);
   }
 
+  // Loads Kinect10.dll and looks up its entry points. Returns false, having
+  // logged why, when it cannot be used. A test puts its own functions here.
+  virtual bool LoadRuntime(api::Exports* exports);
+
+  // How long the title must have had the colour stream off before the sensor
+  // is reopened without it. A title that only configures its streams anew
+  // turns it off and on within moments. Shorter in a test.
+  std::chrono::milliseconds colour_off_delay_{3000};
+
  private:
   // How often the pump says that it is still alive, in frames.
   static constexpr uint64_t kFrameLogInterval = 300;
 
-  bool ResolveExports();
+  bool ResolveExports(api::Exports* exports);
   void ReleaseRuntime();
 
   // Reports a failure to bring the sensor up, quietly when it is the same
@@ -118,6 +138,29 @@ class KinectNuiSystem : public NuiSystem {
   // Reads one frame from the open stream and publishes it. Returns false when
   // the sensor should be torn down and probed for again.
   bool PumpFrame();
+
+  // Pump side of the colour thread. ManageColour starts the thread when the
+  // title wants colour. Once the title has not wanted it for
+  // colour_off_delay_ it closes the sensor, which is what switches the camera
+  // off, and leaves it to the pump to open it again. StopColourThread waits a
+  // limited time and gives up on a thread that is stuck in the driver, with the
+  // same consequences for the sensor as a stuck tilt thread
+  // (AbandonTiltThread).
+  void ManageColour();
+  void StopColourThread();
+  // Colour thread side: opens the stream, then copies, matches and publishes
+  // pictures until it is stopped or the stream fails.
+  void ColourThreadMain();
+  // Copies the next picture into colour_raw_. Returns false when the stream
+  // has failed; copied says whether there was a picture.
+  bool ReadColourPicture(void* stream, bool* copied);
+
+  // True once a call of the tilt or the colour thread was left inside the
+  // driver. The runtime is then never shut down or opened again.
+  bool IsDriverCallStuck() const {
+    return tilt_abandoned_.load(std::memory_order_acquire) ||
+           colour_abandoned_.load(std::memory_order_acquire);
+  }
 
   void ReadTiltAngle();
 
@@ -207,6 +250,29 @@ class KinectNuiSystem : public NuiSystem {
   int32_t last_open_failure_ = 0;
   uint32_t repeated_open_failures_ = 0;
   DepthFramePool frame_pool_;
+  // What NuiInitialize was called with for the current sensor session. Set
+  // before the tilt and colour threads start.
+  uint32_t initialized_flags_ = 0;
+  // Set while the sensor is closed only to switch the colour camera off, so
+  // that the title is not told of a sensor that went away and came back.
+  bool quiet_reopen_ = false;
+
+  // The colour thread and the event that ends its waits. The thread object is
+  // the pump's alone, as are the two values after it.
+  std::unique_ptr<threading::Thread> colour_thread_;
+  void* colour_stop_event_ = nullptr;
+  bool colour_unwanted_ = false;
+  std::chrono::steady_clock::time_point colour_unwanted_since_;
+  // Set by the colour thread when it gives up. The pump does not start another
+  // one until the title has turned colour off and on or the sensor has been
+  // opened again.
+  std::atomic<bool> colour_failed_ = {false};
+  // Set when the colour thread was left inside a call that did not return.
+  std::atomic<bool> colour_abandoned_ = {false};
+  // Touched by the colour thread only.
+  void* next_colour_event_ = nullptr;
+  std::vector<uint8_t> colour_raw_;
+  ColourFramePool colour_frame_pool_;
 
   // The title's tilt requests on their way to the motor, which also says
   // whether a move is in progress (IsTiltMotorMoving), and which of them

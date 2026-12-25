@@ -65,6 +65,27 @@ TEST_CASE("NuiCameraRequest parses a big-endian queue-buffer request",
   CHECK(request.length == 0x96000u);
 }
 
+TEST_CASE("A colour buffer gets each camera picture once",
+          "[nui][camera][colour]") {
+  // No picture yet, or none for longer than a slow camera takes: black.
+  CHECK(ChooseNuiColourFeed(0, 0, 0) == NuiColourFeed::kPlaceholder);
+  CHECK(ChooseNuiColourFeed(7, 7, kNuiColourStaleUs + 1) ==
+        NuiColourFeed::kPlaceholder);
+  CHECK(ChooseNuiColourFeed(8, 7, kNuiColourStaleUs + 1) ==
+        NuiColourFeed::kPlaceholder);
+  // A new one is handed over, and then the title waits for the next.
+  CHECK(ChooseNuiColourFeed(8, 7, 1000) == NuiColourFeed::kPicture);
+  CHECK(ChooseNuiColourFeed(8, 8, kNuiColourStaleUs) == NuiColourFeed::kWait);
+}
+
+TEST_CASE("The colour settings' number lies outside the frame's result",
+          "[nui][camera][colour]") {
+  CHECK(kNuiCameraSettingsNumberOffset ==
+        offsetof(NuiCameraRequest, image_type));
+  CHECK(kNuiCameraFrameSettingsNumberOffset >= sizeof(NuiCameraRequest));
+  CHECK(kNuiCameraFrameSettingsNumberOffset < kNuiCameraFrameSequenceOffset);
+}
+
 TEST_CASE("The per-code request blocks match the runtime's builders",
           "[nui][camera]") {
   // Every offset below was read off the function that builds the block; the

@@ -355,7 +355,12 @@ function(xe_test_suite name base_path)
 
   if(MSVC)
     # Disable Edit and Continue - breaks Catch2 __LINE__ usage
-    target_compile_options(${name} PRIVATE /Zi)
+    if(CMAKE_CXX_COMPILER_LAUNCHER)
+      # Not /Zi in Release: see the compiler cache note in CMakeLists.txt
+      target_compile_options(${name} PRIVATE $<IF:$<CONFIG:Release>,/Z7,/Zi>)
+    else()
+      target_compile_options(${name} PRIVATE /Zi)
+    endif()
   endif()
 
   catch_discover_tests(${name})

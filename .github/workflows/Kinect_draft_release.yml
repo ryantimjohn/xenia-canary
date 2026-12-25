@@ -169,6 +169,8 @@ jobs:
           - Your own game image. None is included.
           - For Dance Central 3 also a title-key file, without which its songs can't be
             decrypted. It is not included, and please don't ask for it here.
+          - A signed-in profile, or games save nothing. Create it once in the emulator's
+            window, under Profile > Show Profile Menu.
 
           The [setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kinect-setup.md)
           explains the rest, with settings for slow and fast computers.

@@ -25,6 +25,12 @@ in the depth preview. The tested setup places the sensor about 0.6–1.2 m high
 and the player about 2.0–2.5 m away. The motor can move the sensor head during
 automatic tilt. Do not force it if it resists movement.
 
+## Sign in, or nothing is saved
+
+A title saves your progress only while a profile is signed in: create one, or
+sign in, under **Profile > Show Profile Menu** in the emulator's window. The
+settings file you pass with `--config` remembers it for the next start.
+
 ## Run a live test
 
 Keep this build in its own directory, separate from an existing Xenia setup.
@@ -76,7 +82,8 @@ Copy-Item ".\config-presets\dance-central-3.config.toml" $dance -ErrorAction Sto
 ```
 
 Run only the last line, with `$dance` set, from the second time on. Your progress
-is in that folder. Connect an Xbox controller as well: the title can be steered
+is in that folder, provided that you are
+[signed in](#sign-in-or-nothing-is-saved). Connect an Xbox controller as well: the title can be steered
 by hand, but a window of the emulator can only be closed with a controller,
 keyboard or mouse.
 

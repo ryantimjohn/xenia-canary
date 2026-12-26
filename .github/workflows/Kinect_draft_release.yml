@@ -183,17 +183,19 @@ jobs:
             computers. Two players were tested only with recordings, and most songs only
             for their first 20 seconds, both with earlier builds.
 
-          ### The color camera
+          ### The camera and the microphones
 
-          The Kinect's color camera is on only while a game asks for it, and goes off a
-          few seconds after the game stops asking. The emulator gives the pictures only to
-          the game and does not save them itself. Start it with
-          \`--nui_color_camera=false\` to keep the camera off; the photos Dance Central 3
-          takes of you are then black.
+          The Kinect's color camera and its microphones are on only while a game asks for
+          them, and go off a few seconds after the game stops asking. The emulator gives
+          the pictures and the sound only to the game and does not save them itself. Start
+          it with \`--nui_color_camera=false\` to keep the camera off; the photos Dance
+          Central 3 takes of you are then black. Start it with \`--nui_microphone=false\` to
+          keep the microphones off; voice commands then don't work.
 
           ### Known problems
 
-          - Voice commands don't work.
+          - Voice commands are missed when the music is as loud as your voice at the
+            Kinect.
           - KINECT TUNER in Dance Central 3 opens a window of the emulator, and the game
             waits until you close it. Keep a controller at hand and press A.
           - About once in 25 starts, Dance Central 3 freezes on its logo. Start it again.

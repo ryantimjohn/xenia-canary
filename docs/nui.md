@@ -493,8 +493,9 @@ device try 1. Sound that would get louder than -18 dB of full scale gets less
 gain; see [Microphones](#microphones-xamvoicegetmicarray-and-the-echo-cancellation-client).
 
 A title takes its own music out of what the microphones hear, but only partly:
-the music has to be clearly quieter than the voice at the Kinect. Nobody has
-tried it with a live Kinect yet; all checks used recorded speech.
+the music has to be clearly quieter than the voice at the Kinect. One tester
+has used it with a live Kinect, on one computer; the other checks used recorded
+speech.
 
 ## Recording and replaying
 

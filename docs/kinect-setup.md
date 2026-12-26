@@ -117,6 +117,17 @@ seconds after the game stops asking. The emulator gives the pictures only to the
 game and does not save them itself. Start it with `--nui_color_camera=false` to
 keep the camera off; the photos are then black.
 
+### Voice commands
+
+On a screen that shows "Say Xbox", say "Xbox" and then one of the words on the
+screen, such as "Dance" or "Perform". The music has to be clearly quieter than
+your voice at the Kinect.
+
+The microphones are on only while a game listens, and go off five seconds after
+it stops. The emulator gives the sound only to the game and does not save it.
+Start it with `--nui_microphone=false` to keep them off. If the game doesn't
+react, see [Voice commands](nui.md#voice-commands) in the notes.
+
 ## Updating
 
 `tools\kinect_update.ps1` in the package installs the newest release into the

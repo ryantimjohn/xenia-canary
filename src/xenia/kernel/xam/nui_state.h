@@ -40,6 +40,7 @@ namespace kernel {
 namespace xam {
 
 class NuiCamera;
+class NuiMicrophones;
 struct NuiCameraStats;
 
 // What the last HUD skeleton frame (message 0x2B002) said, kept so that the
@@ -117,6 +118,14 @@ class NuiState {
   bool IsDevicePresent() const;
 
   void FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const;
+
+  // The microphone array behind XamVoiceGetMicArray* and the echo cancellation
+  // client of the render driver.
+  NuiMicrophones* microphones() const { return microphones_.get(); }
+  // True when the sensor is present and its microphones can be used: with a
+  // live Kinect, or with a sound file in their place, unless nui_microphone is
+  // off.
+  bool HasMicrophones() const;
 
   // How far the Kinect is: ready when the backend has a sensor to hand to the
   // guest, starting while the backend is still starting one, and absent
@@ -328,6 +337,7 @@ class NuiState {
 
   // The depth and colour camera transport behind PsCamDeviceRequest.
   std::unique_ptr<NuiCamera> camera_;
+  std::unique_ptr<NuiMicrophones> microphones_;
 
   std::atomic<bool> force_off_ = {false};
 

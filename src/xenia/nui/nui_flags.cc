@@ -106,6 +106,30 @@ DEFINE_int32(nui_guide_rest_angle_max, xe::nui::kGuideRestAngleMaxDefault,
              "hang at most this many degrees from straight down.",
              "Kinect");
 
+DEFINE_bool(nui_microphone, true,
+            "Let titles that ask for the Kinect's microphones hear them, for "
+            "voice commands. They are open only while a title listens. Needs a "
+            "live Kinect, or nui_microphone_file.",
+            "Kinect");
+
+DEFINE_string(nui_microphone_device, "Kinect USB Audio",
+              "The recording device that is the Kinect's microphone array, by "
+              "its name or a part of it that no other one has. No other device "
+              "is used if it is missing.",
+              "Kinect");
+
+DEFINE_string(nui_microphone_file, "",
+              "Play this WAV file (16 kHz PCM, 16 or 32 bits, 1 or 4 channels) "
+              "to titles once, from when they start to listen, in place of the "
+              "microphones, which then stay closed.",
+              "Kinect");
+
+DEFINE_int32(nui_microphone_gain, 8,
+             "Multiply the sound of the microphones, or of the file in their "
+             "place, by this, up to a limit. The Kinect's own are quieter than "
+             "titles expect; for another device try 1.",
+             "Kinect");
+
 namespace xe {
 namespace nui {
 

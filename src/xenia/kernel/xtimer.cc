@@ -21,10 +21,13 @@
 #include "xenia/kernel/xthread.h"
 
 DEFINE_bool(
-    private_native_timer_candidate, false,
-    "Windows private relative one-shot null-DPC native timer candidate. "
-    "Requires time scalar 1 and process restart. Unsupported arms fail.",
+    private_native_timer_candidate, true,
+    "Windows: run the timers that titles set with KeSetTimer, if they are "
+    "relative, one-shot and without a DPC. Dance Central 3 needs one for voice "
+    "commands. Takes effect at the next start; needs time_scalar 1.",
     "Kernel");
+// Off was the default while nothing was known to need it.
+UPDATE_from_bool(private_native_timer_candidate, 2026, 12, 24, 22, false);
 
 namespace xe {
 namespace kernel {

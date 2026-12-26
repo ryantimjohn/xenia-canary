@@ -156,7 +156,8 @@ Known limitations to keep visible:
 
 - Tutorial animations may run slowly; investigation is deferred to separate
   game-patches work and no fix is claimed.
-- Color camera output is a placeholder, and microphone support is incomplete.
+- Color camera output is a placeholder. Voice commands have been checked in
+  Dance Central 3 only, with recorded speech.
 - Full activity coverage on Vulkan and broader Kinect-title compatibility are
   not established by the existing D3D12 checks.
 - Existing unrelated base-test and Windows trace-tool issues must be described

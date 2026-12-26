@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/base/cvar.h"
 #include "xenia/kernel/xobject.h"
+
+DECLARE_bool(private_native_timer_candidate);
 
 namespace xe::kernel::util::test {
 
@@ -66,6 +69,12 @@ TEST_CASE(
 #if defined(NDEBUG)
 TEST_CASE("Ke resolver diagnostics distinguish unsupported native first use",
           "[ke_wait_failure_trace]") {
+  // Timers are unsupported only with this off.
+  struct TimersOff {
+    const bool before = cvars::private_native_timer_candidate;
+    TimersOff() { cvars::private_native_timer_candidate = false; }
+    ~TimersOff() { cvars::private_native_timer_candidate = before; }
+  } timers_off;
   constexpr uint32_t signature = 0x11223344;
   constexpr uint32_t unrelated_blink = 0x55667788;
   for (auto type : {TimerNotificationObject, TimerSynchronizationObject,
@@ -90,8 +99,7 @@ TEST_CASE("Ke resolver diagnostics distinguish unsupported native first use",
     CHECK_FALSE(failure.stashed_handle_read);
     CHECK(failure.stashed_handle == 0);
     CHECK(std::memcmp(&before, &header, sizeof(header)) == 0);
-    // The default-disabled resolver path remains valid without diagnostic
-    // output.
+    // The resolver path remains valid without diagnostic output.
     CHECK_FALSE(bool(XObject::GetNativeObject(nullptr, &header)));
     CHECK(std::memcmp(&before, &header, sizeof(header)) == 0);
   }

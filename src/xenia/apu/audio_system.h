@@ -12,6 +12,7 @@
 
 #include <atomic>
 
+#include "xenia/apu/played_frames.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/processor.h"
@@ -49,6 +50,13 @@ class AudioSystem {
   void UnregisterClient(size_t index);
   void UnregisterAllClients();
   void SubmitFrame(size_t index, float* samples);
+
+  // The sound being played, for a title that takes it out of what the Kinect's
+  // microphones hear. See PlayedFrames.
+  void SetPlayedFrameCapture(bool enabled) {
+    played_frames_.SetEnabled(enabled);
+  }
+  void CapturePlayedFrame(float* out) { played_frames_.Capture(out); }
 
   // Creates an independent, non-registered driver instance.
   virtual AudioDriver* CreateDriver(xe::threading::Semaphore* semaphore,
@@ -94,6 +102,9 @@ class AudioSystem {
     bool in_use;
     std::mutex lock;
   } clients_[kMaximumClientCount];
+
+  PlayedFrames played_frames_;
+  static_assert(kMaximumClientCount == PlayedFrames::kMaximumClientCount);
 
   int FindFreeClient();
 

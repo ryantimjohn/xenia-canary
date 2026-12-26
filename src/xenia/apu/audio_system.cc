@@ -580,6 +580,7 @@ void AudioSystem::SubmitFrame(size_t index, float* samples) {
     }
     return;
   }
+  played_frames_.Submit(index, samples);
   (clients_[index].driver)->SubmitFrame(samples);
 }
 

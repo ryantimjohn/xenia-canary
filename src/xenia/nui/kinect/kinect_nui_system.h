@@ -96,6 +96,8 @@ class KinectNuiSystem : public NuiSystem {
   bool SetTiltDegrees(int32_t degrees) override;
   bool GetGravityVector(float* xyz) override;
   bool IsTiltMotorMoving() override;
+  // Windows records from the array as from any microphone.
+  bool HasMicrophones() const override { return true; }
 
  protected:
   // Whether a tilt call has asked for the tilt thread (tilt_wanted_). Only a

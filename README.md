@@ -36,8 +36,8 @@ with one or two players. It needs a title-key file that is not included. See
 settings for slow and fast computers.
 
 The translucent loading figure stands in for unavailable avatar assets.
-Tutorial movies can run slowly, color frames are black and microphone support
-is incomplete. See the setup guide and NUI notes before testing.
+Tutorial movies can run slowly and color frames are black. Voice commands have
+been checked in Dance Central 3 only, with recorded speech. See the setup guide and NUI notes before testing.
 
 Experimental Windows builds are distributed from the durable
 [releases index](https://github.com/ryantimjohn/xenia-canary/releases). Each

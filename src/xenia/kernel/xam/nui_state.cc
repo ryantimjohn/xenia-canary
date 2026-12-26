@@ -27,6 +27,7 @@
 #include "xenia/kernel/xam/nui_guide_frame.h"
 #include "xenia/kernel/xam/nui_identity_settings.h"
 #include "xenia/kernel/xam/nui_messages.h"
+#include "xenia/kernel/xam/nui_microphones.h"
 #include "xenia/kernel/xam/nui_player_mask.h"
 #include "xenia/kernel/xam/nui_tracking_observer.h"
 #include "xenia/kernel/xconfig.h"
@@ -148,6 +149,7 @@ NuiState::NuiState(KernelState* kernel_state) : kernel_state_(kernel_state) {
   // Note that the kernel's xconfig does not exist yet at this point, so the
   // constructor must not read any settings.
   camera_ = std::make_unique<NuiCamera>(this, kernel_state);
+  microphones_ = std::make_unique<NuiMicrophones>(kernel_state);
   auto* system = nui_system();
   if (system) {
     system->SetDeviceStatusCallback(
@@ -170,16 +172,20 @@ NuiState::~NuiState() {
   }
 }
 
-void NuiState::Shutdown() { camera_->Shutdown(); }
+void NuiState::Shutdown() {
+  microphones_->Shutdown();
+  camera_->Shutdown();
+}
 
 void NuiState::OnTitleTerminating() {
-  // Only the camera has anything to quiesce: it is the part with a thread of
-  // its own, and that thread is the only one here that runs guest code. The
+  // Only the camera and the microphones have anything to quiesce: they are the
+  // parts with threads of their own, which run guest code. The
   // rest of this object is data the title left behind, which cannot be put
   // back until the title's threads have stopped reading it - that is the
   // second half, OnTitleTerminated() below. Nothing here calls into the guest,
   // and no lock of this class is held while the camera waits for its feed.
   camera_->OnTitleTerminating();
+  microphones_->OnTitleTerminating();
 }
 
 void NuiState::OnTitleTerminated() {
@@ -188,6 +194,7 @@ void NuiState::OnTitleTerminated() {
   // title's threads were still alive, so nothing below can be racing a frame
   // delivery or a completion routine.
   const NuiCameraTermination termination = camera_->OnTitleTerminated();
+  microphones_->OnTitleTerminated();
 
   ResetRuntime(false);
 
@@ -283,6 +290,12 @@ NuiDeviceState NuiState::GetDeviceState() const {
 
 void NuiState::FillDeviceStatus(X_NUI_DEVICE_STATUS* out) const {
   FillNuiDeviceStatus(out, GetDeviceState());
+}
+
+bool NuiState::HasMicrophones() const {
+  return cvars::nui_microphone && IsDevicePresent() &&
+         (!cvars::nui_microphone_file.empty() ||
+          nui_system()->HasMicrophones());
 }
 
 X_RESULT NuiState::GetTiltDegrees(int32_t* out_degrees) {

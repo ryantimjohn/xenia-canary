@@ -105,7 +105,7 @@ which is in `General`.
 | `--nui_microphone_file` | empty | WAV file to play to the title in place of the microphones. |
 | `--nui_microphone_gain` | `8` | Multiply the sound by this, up to a limit. |
 | `--allow_avatar_initialization` | `false` | Allow xam's avatar initialisation, required for body-controlled gameplay. |
-| `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Dance Central 3 below 30 FPS". |
+| `--builtin_patches` | `true` | Correct known code of some titles without a patch file; see "Dance Central 3 below 30 FPS" and "Dance Central 3 on its logo". |
 
 ### Depth preview and dashboard state
 
@@ -268,6 +268,23 @@ filled it (0x82484B78). The second stream is not ready if the clock went back
 just before that. When it plays past what is filled of the first lap, the loop
 that looks for an earlier lap (0x8262BFD8) never ends, and the title freezes.
 With the patch the position in the first lap is returned as it is.
+
+### Dance Central 3 on its logo
+
+Without the built-in patches, about one start of title `373307D9` in 25 to 46
+stops on its logo for good, about 11 seconds in, while the sound goes on. The
+title loads on its main thread while a second thread draws the logo. For every
+picture that thread walks the renderer's list of post processors (0x825533C8),
+and loading puts post processors into that list (0x82557FB0) and takes them out
+(0x82557900), which frees a node. When the logo thread reads a node that was
+just freed, it crashes at 0x82553440, and the main thread waits for it forever.
+The title has a call that pauses the logo thread between two pictures, and its
+renderer already uses it around its own work while loading. With
+`--builtin_patches=true` the title pauses the logo the same way while it changes
+the list on its main thread. The code for that goes to the empty end of the last
+page of code (0x82CFC100). While the logo runs the title changes the list three
+times, so the logo pauses for no more than a few pictures. With the patch, 140
+starts in a row went on past the logo, and they took as long as before.
 
 ### The avatar
 

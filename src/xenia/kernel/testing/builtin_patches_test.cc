@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -40,10 +41,41 @@ constexpr uint32_t kSamplesPerFrameCompare = 0x82C57280;
 // what it has filled of the ring buffer, and goes back a lap if not.
 constexpr uint32_t kPositionChecks = 0x8262BFCC;
 
+// The functions that take a post processor out of the renderer's list and put
+// one in, the ones they call, and the empty end of the last page of code.
+constexpr uint32_t kUnregister = 0x82557900;
+constexpr uint32_t kRegister = 0x82557FB0;
+constexpr uint32_t kMainThread = 0x823C1C60;
+constexpr uint32_t kPauseLogo = 0x82537750;
+constexpr uint32_t kLetLogoGoOn = 0x82537770;
+constexpr uint32_t kCodeEnd = 0x82CFC100;
+constexpr uint32_t kCodeEndWords = 40;
+
 struct Word {
   uint32_t address;
   uint32_t value;
 };
+
+std::vector<Word> PostProcessorWords() {
+  std::vector<Word> words = {
+      {kUnregister, 0x7D8802A6},       // mflr r12
+      {0x82557904, 0x9181FFF8},        // stw r12, -0x8(r1)
+      {0x82557914, 0x3863015C},        // addi r3, r3, 0x15C
+      {kRegister, 0x7D8802A6},         // mflr r12
+      {0x82557FB4, 0x9181FFF8},        // stw r12, -0x8(r1)
+      {0x82557FC8, 0x3BE3015C},        // addi r31, r3, 0x15C
+      {0x823C1C70, 0x3FE082D1},        // lis r31, 0x82D1
+      {0x823C1C74, 0x817FEDD8},        // lwz r11, -0x1228(r31)
+      {kPauseLogo, 0x3D6082EA},        // lis r11, 0x82EA
+      {kPauseLogo + 4, 0x814B107C},    // lwz r10, 0x107C(r11)
+      {kLetLogoGoOn, 0x3D6082EA},      // lis r11, 0x82EA
+      {kLetLogoGoOn + 4, 0x814B1080},  // lwz r10, 0x1080(r11)
+  };
+  for (uint32_t i = 0; i < kCodeEndWords; ++i) {
+    words.push_back({kCodeEnd + 4 * i, 0});
+  }
+  return words;
+}
 
 // The words of the main executable that matter for the patches, one list for
 // each patch.
@@ -70,6 +102,7 @@ const std::vector<std::vector<Word>> kPatchWords = {
         {0x8262BFE0, 0x4098FFF8},       // bge cr6, 0x8262BFD8
         {0x8262BFE4, 0x4E800020},       // blr
     },
+    PostProcessorWords(),
 };
 
 // No patch relies on this one, but the title loads 0.08f with it.
@@ -83,8 +116,9 @@ std::vector<Word> Image() {
   return image;
 }
 
-constexpr uint32_t kPages[] = {0x82090000, 0x820C0000, 0x82620000, 0x82760000,
-                               0x82C50000};
+constexpr uint32_t kPages[] = {0x82090000, 0x820C0000, 0x823C0000,
+                               0x82530000, 0x82550000, 0x82620000,
+                               0x82760000, 0x82C50000, 0x82CF0000};
 
 class TitleImage {
  public:
@@ -185,6 +219,121 @@ class TitleImage {
     return std::nullopt;
   }
 
+  struct Call {
+    uint32_t function;
+    uint32_t r3;
+    uint32_t r4;
+    bool operator==(const Call&) const = default;
+  };
+  struct Run {
+    std::vector<Call> calls;
+    uint32_t result = 0;
+    bool registers_kept = false;
+  };
+
+  // Runs the title's code from `function` with r3 and r4, for the kinds of
+  // instructions there are at kCodeEnd. Code outside it is only called and
+  // returns at once: "is this the main thread?" with `main_thread`, the
+  // original Register or Unregister with kOriginalResult, the others with
+  // garbage.
+  static constexpr uint32_t kOriginalResult = 0x600D;
+  Run RunFrom(uint32_t function, uint32_t r3, uint32_t r4, bool main_thread) {
+    constexpr uint32_t kReturn = 0x12345678;
+    constexpr uint32_t kStack = 0x70000000;
+    uint32_t r[32] = {};
+    r[1] = kStack;
+    r[3] = r3;
+    r[4] = r4;
+    for (uint32_t i = 13; i < 32; ++i) {
+      r[i] = r[i] ? r[i] : 0xA0000000 + i;
+    }
+    std::map<uint32_t, uint32_t> stack;
+    uint32_t lr = kReturn;
+    uint32_t ctr = 0;
+    bool equal = false;
+    Run run;
+    const auto outside = [](uint32_t address) {
+      return address < kCodeEnd || address >= kCodeEnd + 4 * kCodeEndWords;
+    };
+    const auto called = [&](uint32_t target) {
+      run.calls.push_back({target, r[3], r[4]});
+      r[3] = target == kMainThread ? uint32_t(main_thread) | 0x100
+             : target == kRegister + 4 || target == kUnregister + 4
+                 ? kOriginalResult
+                 : 0xBAD;
+      for (uint32_t i : {0, 4, 5, 6, 7, 8, 9, 10, 11, 12}) {
+        r[i] = 0xBAD;
+      }
+    };
+    uint32_t pc = function;
+    for (int i = 0; i < 1000 && pc != kReturn; ++i) {
+      if (outside(pc) && pc != function) {
+        called(pc);
+        pc = lr;
+        continue;
+      }
+      const uint32_t code = Read(pc);
+      const uint32_t op = code >> 26;
+      const uint32_t d = (code >> 21) & 31;
+      const uint32_t a = (code >> 16) & 31;
+      const int32_t imm = int16_t(code & 0xFFFF);
+      const uint32_t ea = (a ? r[a] : 0) + imm;
+      const uint32_t ds = r[a] + int16_t(code & 0xFFFC);
+      pc += 4;
+      if (code == 0x7D8802A6) {  // mflr r12
+        r[12] = lr;
+      } else if (code == 0x7D8803A6) {  // mtlr r12
+        lr = r[12];
+      } else if ((code & 0xFC1FFFFF) == 0x7C0903A6) {  // mtctr
+        ctr = r[d];
+      } else if (code == 0x4E800421) {  // bctrl
+        lr = pc;
+        pc = ctr;
+      } else if (code == 0x4E800020) {  // blr
+        pc = lr;
+      } else if (op == 18) {  // b, bl
+        uint32_t target = pc - 4 + (code & 0x3FFFFFC);
+        target -= (code & 0x2000000) ? 0x4000000 : 0;
+        if (code & 1) {
+          lr = pc;
+        }
+        if (outside(target) && (code & 1)) {
+          called(target);
+        } else {
+          pc = target;
+        }
+      } else if (op == 16 && (code & 0xFFFF0003) == 0x419A0000) {  // beq cr6
+        pc = equal ? pc - 4 + imm : pc;
+      } else if (op == 10 && d == 24) {  // cmplwi cr6
+        equal = r[a] == (code & 0xFFFF);
+      } else if (op == 14 || op == 15) {  // addi, addis
+        r[d] = (a ? r[a] : 0) + (op == 15 ? uint32_t(imm) << 16 : imm);
+      } else if (op == 31 && ((code >> 1) & 0x3FF) == 444 &&
+                 d == ((code >> 11) & 31)) {  // mr
+        r[a] = r[d];
+      } else if (op == 21 && (code & 0xFFFF) == 0x063E) {  // clrlwi 24
+        r[a] = r[d] & 0xFF;
+      } else if (op == 36 || op == 37) {  // stw, stwu
+        stack[ea] = r[d];
+        r[a] = op == 37 ? ea : r[a];
+      } else if (op == 32) {  // lwz
+        r[d] = stack.at(ea);
+      } else if (op == 62 && (code & 3) == 0) {  // std
+        stack[ds] = r[d];
+      } else if (op == 58 && (code & 3) == 0) {  // ld
+        r[d] = stack.at(ds);
+      } else {
+        FAIL("unknown instruction");
+      }
+    }
+    run.result = r[3];
+    run.registers_kept = pc == kReturn && r[1] == kStack;
+    for (uint32_t i = 13; i < 32; ++i) {
+      run.registers_kept &= r[i] == 0xA0000000 + i;
+    }
+    return run;
+  }
+
   bool Unchanged(const std::vector<Word>& words = Image()) {
     return std::ranges::all_of(words, [this](const Word& word) {
       return Read(word.address) == word.value;
@@ -277,6 +426,44 @@ TEST_CASE("Dance Central 3 goes on when a stream plays past what is filled",
   }
   CHECK(all_answered);
   CHECK(same_answers);
+}
+
+TEST_CASE("Dance Central 3 pauses its logo while it changes post processors",
+          "[builtin_patches]") {
+  constexpr uint32_t kRenderer = 0x82E9E598;
+  constexpr uint32_t kPostProcessor = 0x40339970;
+  using Call = TitleImage::Call;
+  TitleImage image;
+  for (const uint32_t function : {kUnregister, kRegister}) {
+    CAPTURE(function);
+    const TitleImage::Run original =
+        image.RunFrom(function, kRenderer, kPostProcessor, true);
+    REQUIRE(original.calls ==
+            std::vector<Call>{{function + 4, kRenderer, kPostProcessor}});
+  }
+
+  CHECK(patcher::ApplyBuiltinPatches(image.memory(), kDanceCentral3));
+
+  for (const uint32_t function : {kUnregister, kRegister}) {
+    CAPTURE(function);
+    const TitleImage::Run main =
+        image.RunFrom(function, kRenderer, kPostProcessor, true);
+    CHECK(main.calls.size() == 4);
+    CHECK(main.calls[0].function == kMainThread);
+    CHECK(main.calls[1].function == kPauseLogo);
+    CHECK(main.calls[2] == Call{function + 4, kRenderer, kPostProcessor});
+    CHECK(main.calls[3].function == kLetLogoGoOn);
+    CHECK(main.result == TitleImage::kOriginalResult);
+    CHECK(main.registers_kept);
+    // The logo thread must not wait for itself.
+    const TitleImage::Run other =
+        image.RunFrom(function, kRenderer, kPostProcessor, false);
+    CHECK(other.calls ==
+          std::vector<Call>{{kMainThread, kRenderer, kPostProcessor},
+                            {function + 4, kRenderer, kPostProcessor}});
+    CHECK(other.result == TitleImage::kOriginalResult);
+    CHECK(other.registers_kept);
+  }
 }
 
 TEST_CASE("Built-in patches keep the protection of the title's pages",
